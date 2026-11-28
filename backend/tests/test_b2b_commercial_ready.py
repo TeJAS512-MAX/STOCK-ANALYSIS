@@ -454,5 +454,81 @@ def test_swing_includes_sparkline_15d_and_manual_paper_order_roundtrip(open_clie
     assert sell_resp.json()["order"]["status"] == "FILLED"
 
 
+def test_auto_mode_cycle_allocates_protects_and_exits_swing_positions(open_client, monkeypatch, tmp_path):
+    from intelligence import swing_alpha
+    from services.providers import upstox_market_data
+    from trading import bot_engine
+    from trading.paper_broker import PaperBroker
+
+    ledger_path = tmp_path / "swing_ledger_test.json"
+    monkeypatch.setattr(swing_alpha, "SWING_PAPER_LEDGER_PATH", ledger_path)
+
+    async def fake_quote(sym: str):
+        return {"symbol": sym, "ltp": 1000.0, "close": 1000.0}
+
+    monkeypatch.setattr(upstox_market_data, "get_live_quote", fake_quote)
+    monkeypatch.setattr(bot_engine, "get_live_quote", fake_quote)
+
+    broker = PaperBroker(initial_capital=50_000.0)
+    eng = bot_engine.AITradingEngine()
+    eng.broker = broker
+    monkeypatch.setattr(bot_engine, "engine", eng)
+    import api.routes.bot as bot_route
+    monkeypatch.setattr(bot_route, "engine", eng)
+
+    # First autonomous cycle enters a Swing CNC tranche automatically
+    cycle1 = open_client.post("/api/v1/bot/run-cycle", json={"auto_strategy": "swing_cnc"})
+    assert cycle1.status_code == 200
+    c1_data = cycle1.json()
+    assert c1_data["auto_strategy"] == "swing_cnc"
+    assert len(c1_data["swing_summary"]["entered"]) > 0
+    assert len(c1_data["protected_swing_symbols"]) > 0
+
+    status_resp = open_client.get("/api/v1/bot/status").json()
+    assert status_resp["auto_strategy"] == "swing_cnc"
+    assert status_resp["cycle_count"] >= 1
+    assert status_resp["active_swing_tranches"] == 1
+
+    # Simulate a -2% pullback -> Swing AI must NOT scalp-dump it (catastrophe stop is -8%)
+    held_sym = c1_data["protected_swing_symbols"][0]
+
+    async def dip_quote(sym: str):
+        return {"symbol": sym, "ltp": 980.0, "close": 980.0}
+
+    monkeypatch.setattr(upstox_market_data, "get_live_quote", dip_quote)
+    monkeypatch.setattr(bot_engine, "get_live_quote", dip_quote)
+    cycle2 = open_client.post("/api/v1/bot/run-cycle", json={"auto_strategy": "hybrid"})
+    assert cycle2.status_code == 200
+    assert cycle2.json()["swing_summary"]["exited"] == []
+    assert held_sym in cycle2.json()["protected_swing_symbols"]
+
+    # Simulate catastrophic -10% drop on one held name -> Auto stop-loss exits cleanly
+    async def crash_quote(sym: str):
+        px = 890.0 if sym == held_sym else 1000.0
+        return {"symbol": sym, "ltp": px, "close": px}
+
+    monkeypatch.setattr(upstox_market_data, "get_live_quote", crash_quote)
+    monkeypatch.setattr(bot_engine, "get_live_quote", crash_quote)
+    cycle3 = open_client.post("/api/v1/bot/run-cycle", json={"auto_strategy": "swing_cnc"})
+    assert cycle3.status_code == 200
+    exited_syms = [e["symbol"] for e in cycle3.json()["swing_summary"]["exited"]]
+    assert held_sym in exited_syms
+
+
+def test_merge_candle_series_deduplicates_chronologically():
+    from intelligence.swing_alpha import _merge_candle_series
+
+    a = [{"timestamp": "2026-11-25T00:00:00+05:30", "close": 100.0}]
+    b = [
+        {"timestamp": "2026-11-25T00:00:00+05:30", "close": 102.0},
+        {"timestamp": "2026-11-26T00:00:00+05:30", "close": 105.0},
+    ]
+    merged = _merge_candle_series(a, b)
+    assert len(merged) == 2
+    assert merged[0]["close"] == 102.0
+    assert merged[1]["close"] == 105.0
+
+
+
 
 

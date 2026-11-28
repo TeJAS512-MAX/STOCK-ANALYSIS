@@ -839,3 +839,66 @@ def get_swing_paper_ledger_stats() -> dict:
             "gross_loss_inr": round(gross_loss, 2),
         },
     }
+
+
+def _merge_candle_series(existing: list[dict[str, Any]], incoming: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Merge OHLCV bars chronologically by trading date, preferring newer bars on overlap."""
+    by_day: dict[str, dict[str, Any]] = {}
+    for candle in existing:
+        day_key = str(candle.get("timestamp", ""))[:10]
+        if day_key:
+            by_day[day_key] = candle
+    for candle in incoming:
+        day_key = str(candle.get("timestamp", ""))[:10]
+        if day_key:
+            by_day[day_key] = candle
+    return [by_day[k] for k in sorted(by_day.keys())]
+
+
+async def refresh_daily_cache_from_upstox(days_back: int = 30) -> dict[str, Any]:
+    """Incrementally refresh daily Upstox V3 candles into DAILY_CACHE_PATH."""
+    import asyncio
+    from services.providers.upstox_market_data import (
+        INSTRUMENT_KEYS,
+        get_daily_history_v3,
+        get_market_data_token,
+    )
+
+    if not get_market_data_token():
+        return {"status": "skipped", "reason": "no_token", "updated_symbols": 0}
+    if not DAILY_CACHE_PATH.is_file():
+        return {"status": "skipped", "reason": "no_base_cache", "updated_symbols": 0}
+
+    try:
+        cache: dict[str, list[dict[str, Any]]] = json.loads(DAILY_CACHE_PATH.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        return {"status": "error", "reason": str(exc), "updated_symbols": 0}
+
+    targets = ["NIFTY50"] + [sym for sym in INSTRUMENT_KEYS if sym != "ZOMATO"]
+    sem = asyncio.Semaphore(6)
+    updated_symbols = 0
+
+    async def _fetch_sym(sym: str) -> tuple[str, list[dict[str, Any]] | None]:
+        async with sem:
+            try:
+                bars = await get_daily_history_v3(sym, days_back=days_back)
+                return sym, bars
+            except Exception:
+                return sym, None
+
+    results = await asyncio.gather(*[_fetch_sym(s) for s in targets])
+    for sym, bars in results:
+        if bars:
+            cache[sym] = _merge_candle_series(cache.get(sym, []), bars)
+            updated_symbols += 1
+
+    if updated_symbols > 0:
+        tmp = DAILY_CACHE_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(cache), encoding="utf-8")
+        tmp.replace(DAILY_CACHE_PATH)
+
+    return {
+        "status": "ok" if updated_symbols > 0 else "no_updates",
+        "updated_symbols": updated_symbols,
+        "total_targets": len(targets),
+    }

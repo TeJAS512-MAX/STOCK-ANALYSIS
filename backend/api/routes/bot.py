@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
@@ -10,6 +10,11 @@ router = APIRouter()
 
 class StartRequest(BaseModel):
     market_mode: Literal["stocks", "crypto"] = "stocks"
+    auto_strategy: Literal["swing_cnc", "hybrid", "intraday"] = "swing_cnc"
+
+
+class RunCycleRequest(BaseModel):
+    auto_strategy: Optional[Literal["swing_cnc", "hybrid", "intraday"]] = None
 
 
 class ManualPaperOrderRequest(BaseModel):
@@ -19,21 +24,37 @@ class ManualPaperOrderRequest(BaseModel):
 
 @router.get("/status", dependencies=[Depends(require_api_access("read:signals"))])
 async def get_status():
+    from datetime import datetime, timezone
+    from intelligence.swing_alpha import _load_ledger
+    from trading.bot_engine import _is_nse_intraday_open
+
+    ledger = _load_ledger()
+    open_tranches = sum(1 for t in ledger.get("tranches", []) if t.get("status") == "open")
+    protected_syms = sorted(engine.get_protected_swing_symbols())
     return {
         "is_running": engine.is_running,
         "market_mode": engine.market_mode,
+        "auto_strategy": engine.auto_strategy,
         "market_provider": "Upstox" if engine.market_mode == "stocks" else "CoinDCX",
         "crypto_ready": False,
-        "logs": engine.logs
+        "cycle_count": engine.cycle_count,
+        "last_cycle_at": engine.last_cycle_at,
+        "active_swing_tranches": open_tranches,
+        "protected_swing_symbols": protected_syms,
+        "recent_decisions_count": len(engine.trade_journal),
+        "market_open_ist": _is_nse_intraday_open(datetime.now(timezone.utc)),
+        "logs": engine.logs,
     }
 
 @router.post("/start", dependencies=[Depends(require_api_access("paper_trade"))])
 async def start_bot(request: StartRequest | None = None):
     market_mode = request.market_mode if request else "stocks"
-    started = engine.start(market_mode=market_mode)
+    auto_strategy = request.auto_strategy if request else "swing_cnc"
+    started = engine.start(market_mode=market_mode, auto_strategy=auto_strategy)
     return {
         "status": "started" if started else "unavailable",
         "market_mode": market_mode,
+        "auto_strategy": engine.auto_strategy,
         "message": "CoinDCX adapter is not configured yet." if market_mode == "crypto" else None,
     }
 
@@ -41,6 +62,14 @@ async def start_bot(request: StartRequest | None = None):
 async def stop_bot():
     engine.stop()
     return {"status": "stopped"}
+
+
+@router.post("/run-cycle", dependencies=[Depends(require_api_access("paper_trade"))])
+async def run_ai_cycle(request: RunCycleRequest | None = None):
+    """Execute one immediate autonomous AI evaluation/execution cycle."""
+    auto_strategy = request.auto_strategy if request else None
+    result = await engine.run_single_cycle(auto_strategy=auto_strategy)
+    return {"status": "ok", **result}
 
 @router.get("/journal", dependencies=[Depends(require_api_access("read:signals"))])
 async def get_journal():

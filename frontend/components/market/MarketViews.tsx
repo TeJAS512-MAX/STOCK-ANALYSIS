@@ -990,8 +990,12 @@ export function TradingBotView() {
   const isRunning = data?.is_running || false
   const logs = data?.logs || []
   const [starting, setStarting] = useState(false)
+  const [runningCycle, setRunningCycle] = useState(false)
+  const [cycleNote, setCycleNote] = useState<string | null>(null)
   const [marketMode, setMarketMode] = useState<'stocks' | 'crypto'>(data?.market_mode || 'stocks')
+  const [autoStrategy, setAutoStrategy] = useState<'swing_cnc' | 'hybrid' | 'intraday'>(data?.auto_strategy || 'swing_cnc')
   const cryptoReady = data?.crypto_ready === true
+  const protectedCount = (data?.protected_swing_symbols || []).length
 
   const toggleBot = async () => {
     if (!isRunning && marketMode === 'crypto' && !cryptoReady) return
@@ -1000,61 +1004,129 @@ export function TradingBotView() {
     await fetch(`${API_BASE}/api/v1/bot/${endpoint}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: endpoint === 'start' ? JSON.stringify({ market_mode: marketMode }) : undefined,
+      body: endpoint === 'start' ? JSON.stringify({ market_mode: marketMode, auto_strategy: autoStrategy }) : undefined,
     })
     await mutate()
     setStarting(false)
   }
 
+  const runSingleCycle = async () => {
+    setRunningCycle(true)
+    setCycleNote(null)
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/bot/run-cycle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ auto_strategy: autoStrategy }),
+      })
+      const body = await res.json().catch(() => ({}))
+      if (res.ok) {
+        const entered = body?.swing_summary?.entered?.length ?? 0
+        const exited = body?.swing_summary?.exited?.length ?? 0
+        const note = `Cycle #${body.cycle} (${body.auto_strategy}): ${body.quotes_refreshed} live quotes synced · ${entered} entered, ${exited} exited`
+        setCycleNote(note)
+        await mutate()
+        globalMutate(`${API_BASE}/api/v1/portfolio`)
+        globalMutate(`${API_BASE}/api/v1/portfolio/positions`)
+        globalMutate(`${API_BASE}/api/v1/orders`)
+        globalMutate(`${API_BASE}/api/v1/bot/swing/ledger`)
+      } else {
+        setCycleNote(body?.detail || 'AI cycle request failed')
+      }
+    } catch {
+      setCycleNote('Unable to reach backend AI cycle endpoint')
+    }
+    setRunningCycle(false)
+  }
+
   return (
-    <div className="card p-0 overflow-hidden animate-fade-in flex flex-col h-full shadow-card border-terminal-border">
-      <div className="px-5 py-4 border-b border-terminal-border bg-terminal-surface/30 flex justify-between items-center">
+    <div className="card p-0 overflow-hidden animate-fade-in flex flex-col h-full">
+      <div className="px-5 py-4 border-b border-blue-100/70 bg-white/55 flex flex-wrap gap-3 justify-between items-center">
         <div>
-          <h3 className="text-sm font-semibold tracking-wide text-text-primary flex items-center gap-2">
-            <Zap size={16} className={isRunning ? "text-accent-primary animate-pulse" : "text-text-muted"} />
-            Live Execution Terminal
+          <h3 className="text-sm font-semibold tracking-wide text-slate-900 flex items-center gap-2">
+            <Zap size={16} className={isRunning ? "text-emerald-600 animate-pulse" : "text-blue-600"} />
+            Autonomous AI Auto-Mode Engine
           </h3>
-          <p className="text-xs text-text-muted mt-1">Direct view into the AI Trading Engine's autonomous operations</p>
+          <p className="text-xs text-slate-500 mt-1">
+            Cycles: {data?.cycle_count ?? 0} · Protected Swing Holdings: {protectedCount} · Tranches: {data?.active_swing_tranches ?? 0}/3 · {data?.market_open_ist ? 'NSE Intraday Open' : 'NSE Off-Hours (Swing CNC Ready)'}
+          </p>
         </div>
-        <div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={runSingleCycle}
+            disabled={runningCycle || marketMode === 'crypto'}
+            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-white border border-blue-200 text-blue-700 hover:bg-blue-50 transition-colors disabled:opacity-50"
+          >
+            {runningCycle ? 'Running AI...' : 'Run 1 AI Cycle Now'}
+          </button>
           <button 
             onClick={toggleBot}
             disabled={starting}
             className={clsx(
-              "px-4 py-2 rounded text-xs font-bold tracking-wider uppercase transition-all duration-300 shadow-md focus:outline-none flex items-center gap-2",
-              starting ? "opacity-50 cursor-not-allowed" : "hover:-translate-y-0.5",
+              "px-4 py-2 rounded-xl text-xs font-bold tracking-wider uppercase transition-all duration-200 shadow-sm flex items-center gap-2 border",
+              starting ? "opacity-50 cursor-not-allowed" : "",
               isRunning 
-                ? "bg-fin-neg/20 text-fin-neg border border-fin-neg/50 hover:bg-fin-neg/30 hover:shadow-fin-neg/20 hover:shadow-lg" 
-                : "bg-fin-pos/20 text-fin-pos border border-fin-pos/50 hover:bg-fin-pos/30 hover:shadow-fin-pos/20 hover:shadow-lg"
+                ? "bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100" 
+                : "bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700"
             )}
           >
-            {starting ? "Processing..." : isRunning ? <><ShieldAlert size={14}/> Stop Engine</> : <><Zap size={14}/> Start Auto Trading</>}
+            {starting ? "Processing..." : isRunning ? <><ShieldAlert size={14}/> Stop Auto Mode</> : <><Zap size={14}/> Start Auto Mode</>}
           </button>
         </div>
       </div>
 
-      <div className="px-5 py-3 border-b border-terminal-border bg-terminal-bg flex flex-wrap items-center gap-2">
-        <span className="text-[10px] uppercase tracking-wider text-text-muted mr-2">Trading mode</span>
-        <button
-          type="button"
-          onClick={() => !isRunning && setMarketMode('stocks')}
-          disabled={isRunning}
-          className={clsx('px-3 py-1.5 text-[11px] font-semibold border rounded', marketMode === 'stocks' ? 'border-accent-primary text-accent-primary bg-accent-primary/10' : 'border-terminal-border text-text-muted', isRunning && 'opacity-60 cursor-not-allowed')}
-        >
-          Stocks · Upstox
-        </button>
-        <button
-          type="button"
-          onClick={() => !isRunning && setMarketMode('crypto')}
-          disabled={isRunning}
-          className={clsx('px-3 py-1.5 text-[11px] font-semibold border rounded', marketMode === 'crypto' ? 'border-fin-warn text-fin-warn bg-fin-warn/10' : 'border-terminal-border text-text-muted', isRunning && 'opacity-60 cursor-not-allowed')}
-        >
-          Crypto · CoinDCX
-        </button>
-        {marketMode === 'crypto' && !cryptoReady && (
-          <span className="text-[10px] text-fin-warn">Adapter not configured · paper start disabled</span>
-        )}
+      <div className="px-5 py-3 border-b border-blue-100/70 bg-white/40 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-medium text-slate-500 mr-1">AI Auto Strategy:</span>
+          {[
+            { id: 'swing_cnc', label: '15d Swing CNC AI (Validated 8/8)' },
+            { id: 'hybrid',    label: 'Hybrid (Swing + Intraday)' },
+            { id: 'intraday',  label: 'Intraday Research (Paper Only)' },
+          ].map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => !isRunning && setAutoStrategy(opt.id as any)}
+              disabled={isRunning}
+              className={clsx(
+                'px-3 py-1.5 text-xs font-medium border rounded-lg transition-colors',
+                autoStrategy === opt.id
+                  ? 'border-blue-300 text-blue-700 bg-blue-50 font-semibold'
+                  : 'border-slate-200 text-slate-600 bg-white/70 hover:bg-white',
+                isRunning && 'opacity-60 cursor-not-allowed'
+              )}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => !isRunning && setMarketMode('stocks')}
+            disabled={isRunning}
+            className={clsx('px-2.5 py-1 text-[11px] font-medium border rounded-lg', marketMode === 'stocks' ? 'border-emerald-200 text-emerald-700 bg-emerald-50' : 'border-slate-200 text-slate-500')}
+          >
+            NSE · Upstox
+          </button>
+          <button
+            type="button"
+            onClick={() => !isRunning && setMarketMode('crypto')}
+            disabled={isRunning}
+            className={clsx('px-2.5 py-1 text-[11px] font-medium border rounded-lg', marketMode === 'crypto' ? 'border-amber-200 text-amber-700 bg-amber-50' : 'border-slate-200 text-slate-500')}
+          >
+            Crypto
+          </button>
+        </div>
       </div>
+
+      {cycleNote && (
+        <div className="px-5 py-2.5 border-b border-emerald-200 bg-emerald-50/70 text-xs font-medium text-emerald-800">
+          {cycleNote}
+        </div>
+      )}
       
       <div className="flex-1 bg-slate-50 border-t border-slate-200 p-5 overflow-y-auto font-mono text-[13px] flex flex-col-reverse">
         <div className="space-y-1">
