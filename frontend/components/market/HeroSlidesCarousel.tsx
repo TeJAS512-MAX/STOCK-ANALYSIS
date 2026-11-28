@@ -81,7 +81,7 @@ export function MarketTickerTape({
     <div className="relative overflow-hidden border-b border-slate-200 bg-white/95 backdrop-blur-md">
       <div className="pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-white to-transparent z-10" />
       <div className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-white to-transparent z-10" />
-      <div className="animate-ticker py-1.5">
+      <div className="animate-ticker py-2">
         {loopItems.map((item, i) => {
           const pos = Number(item.predicted_15d_net_pct) >= 0
           return (
@@ -89,13 +89,13 @@ export function MarketTickerTape({
               key={`${item.symbol}-${i}`}
               type="button"
               onClick={() => onSelectSymbol?.(item.symbol)}
-              className="flex items-center gap-2.5 px-4 border-r border-slate-200/80 font-mono text-[11px] whitespace-nowrap hover:bg-slate-50 transition-colors"
+              className="flex items-center gap-2 px-4 border-r border-slate-100 text-xs whitespace-nowrap hover:bg-slate-50 transition-colors"
             >
-              <span className="font-bold text-slate-900 tracking-wide">{item.symbol}</span>
+              <span className="font-semibold text-slate-900">{item.symbol}</span>
               <span className="text-slate-600 tabular-nums">₹{Number(item.last_close).toFixed(2)}</span>
               <span
                 className={clsx(
-                  'px-1.5 py-0.5 rounded-md text-[10px] font-semibold tabular-nums',
+                  'px-1.5 py-0.5 rounded-md text-[11px] font-semibold tabular-nums',
                   pos ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
                 )}
               >
@@ -163,12 +163,10 @@ export function HeroSlidesCarousel({
     <section
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
-      className="relative rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-[0_14px_40px_-14px_rgba(37,99,235,0.12),0_2px_8px_-2px_rgba(15,23,42,0.04)]"
+      className="relative rounded-2xl border border-slate-200/80 bg-white overflow-hidden shadow-[0_1px_3px_rgba(15,23,42,0.03),0_12px_32px_-16px_rgba(15,23,42,0.1)]"
     >
-      <div className="h-[3px] w-full bg-gradient-to-r from-emerald-500 via-blue-600 to-amber-500" />
-
       {/* Slide Tabs & Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-b border-slate-100 bg-slate-50/70">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-b border-slate-100 bg-slate-50/50">
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           {slideMeta.map((s, idx) => (
             <button
@@ -176,13 +174,13 @@ export function HeroSlidesCarousel({
               type="button"
               onClick={() => setActive(idx)}
               className={clsx(
-                'px-3.5 py-1.5 rounded-full text-[11px] font-semibold transition-all duration-300 whitespace-nowrap',
+                'px-3.5 py-1.5 rounded-full text-xs font-medium transition-all duration-200 whitespace-nowrap',
                 active === idx
-                  ? 'bg-white text-blue-700 border border-blue-200 shadow-[0_4px_14px_-4px_rgba(37,99,235,0.28)]'
+                  ? 'bg-white text-slate-900 font-semibold border border-slate-200 shadow-sm'
                   : 'text-slate-500 hover:text-slate-900 hover:bg-white/70 border border-transparent'
               )}
             >
-              {idx + 1}. {s.label}
+              {s.label}
             </button>
           ))}
         </div>
@@ -223,34 +221,34 @@ export function HeroSlidesCarousel({
           }}
         >
           {/* ── SLIDE 1: Live Paper Desk ── */}
-          <div className="w-full shrink-0 p-6 relative overflow-hidden bg-gradient-to-br from-emerald-50/60 via-white to-blue-50/40">
+          <div className="w-full shrink-0 p-6 relative overflow-hidden bg-gradient-to-br from-emerald-50/35 via-white to-blue-50/25">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
               <div className="lg:col-span-7 space-y-3">
-                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-mono font-semibold">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
-                  LIVE PAPER DESK · DIRECT UPSTOX QUOTES
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200/80 text-emerald-700 text-xs font-medium">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                  Live Paper Portfolio · Direct Upstox
                 </div>
-                <h2 className="text-2xl md:text-[28px] font-extrabold tracking-tight text-slate-900 tabular-nums">
-                  ₹{equity.toLocaleString('en-IN', { maximumFractionDigits: 2 })}{' '}
-                  <span className="text-sm font-medium text-slate-500">Virtual Equity Balance</span>
+                <h2 className="text-2xl md:text-3xl font-bold tracking-tight text-slate-900 tabular-nums">
+                  ₹{equity.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                  <span className="text-sm font-medium text-slate-400 ml-2">Paper Equity</span>
                 </h2>
-                <p className="text-slate-600 text-xs leading-relaxed max-w-xl">
-                  Tranche 1 is live across {positionsCount} sector-diversified NIFTY-50 delivery holdings priced against verified Upstox LTPs with persistent execution tracking.
+                <p className="text-slate-600 text-[13px] leading-relaxed max-w-xl">
+                  Active across {positionsCount} sector-diversified NSE delivery positions priced against live Upstox market quotes.
                 </p>
                 <div className="flex flex-wrap gap-2.5 pt-1">
                   <button
                     type="button"
                     onClick={() => onNavigate('positions')}
-                    className="px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 transition-all shadow-[0_10px_24px_-6px_rgba(5,150,105,0.45)] flex items-center gap-1.5"
+                    className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 transition-colors shadow-sm flex items-center gap-1.5"
                   >
-                    <Wallet size={13} /> Open Positions ({positionsCount})
+                    <Wallet size={13} /> Holdings ({positionsCount})
                   </button>
                   <button
                     type="button"
                     onClick={() => onQuickTrade?.('TECHM')}
-                    className="px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700 transition-all shadow-[0_10px_24px_-6px_rgba(37,99,235,0.4)] flex items-center gap-1.5"
+                    className="px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700 transition-colors shadow-sm flex items-center gap-1.5"
                   >
-                    <Zap size={13} /> Quick Paper Trade
+                    <Zap size={13} /> Place Paper Order
                   </button>
                   <button
                     type="button"
@@ -263,25 +261,25 @@ export function HeroSlidesCarousel({
               </div>
 
               <div className="lg:col-span-5 grid grid-cols-2 gap-3">
-                <div className="glow-card glow-card-emerald rounded-xl p-4">
-                  <div className="text-[10px] font-mono font-semibold text-emerald-700 uppercase">Invested Value</div>
-                  <div className="text-lg font-mono font-bold text-slate-900 mt-1 tabular-nums">₹{marketValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</div>
-                  <div className="text-[10px] font-mono text-slate-500 mt-1">{deployedPct.toFixed(1)}% Deployed</div>
+                <div className="glow-card glow-card-emerald rounded-2xl p-4">
+                  <div className="text-xs font-medium text-emerald-700">Invested</div>
+                  <div className="text-xl font-bold text-slate-900 mt-1 tabular-nums">₹{marketValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</div>
+                  <div className="text-xs text-slate-500 mt-1 tabular-nums">{deployedPct.toFixed(1)}% deployed</div>
                 </div>
-                <div className="glow-card glow-card-blue rounded-xl p-4">
-                  <div className="text-[10px] font-mono font-semibold text-blue-700 uppercase">Available Cash</div>
-                  <div className="text-lg font-mono font-bold text-slate-900 mt-1 tabular-nums">₹{cash.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</div>
-                  <div className="text-[10px] font-mono text-slate-500 mt-1">2 Weekly Tranches Left</div>
+                <div className="glow-card glow-card-blue rounded-2xl p-4">
+                  <div className="text-xs font-medium text-blue-700">Available Cash</div>
+                  <div className="text-xl font-bold text-slate-900 mt-1 tabular-nums">₹{cash.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</div>
+                  <div className="text-xs text-slate-500 mt-1">Ready for tranche 2</div>
                 </div>
-                <div className="glow-card rounded-xl p-4 col-span-2 flex items-center justify-between">
+                <div className="glow-card rounded-2xl px-4 py-3.5 col-span-2 flex items-center justify-between">
                   <div>
-                    <div className="text-[10px] font-mono text-slate-500 uppercase">Unrealised + Slippage P&amp;L</div>
-                    <div className={clsx('text-base font-mono font-bold mt-0.5 tabular-nums', netPnl >= 0 ? 'text-emerald-600' : 'text-rose-600')}>
+                    <div className="text-xs text-slate-500">Mark-to-Market P&amp;L</div>
+                    <div className={clsx('text-base font-bold mt-0.5 tabular-nums', netPnl >= 0 ? 'text-emerald-600' : 'text-rose-600')}>
                       {netPnl >= 0 ? '+' : '-'}₹{Math.abs(netPnl).toFixed(2)}
                     </div>
                   </div>
-                  <span className="px-2.5 py-1 rounded-full bg-slate-100 border border-slate-200 font-mono text-[10px] font-semibold text-slate-700">
-                    0 REAL CAPITAL AT RISK
+                  <span className="px-2.5 py-1 rounded-full bg-slate-100 text-xs font-medium text-slate-600">
+                    Simulated Paper Money
                   </span>
                 </div>
               </div>
@@ -289,18 +287,18 @@ export function HeroSlidesCarousel({
           </div>
 
           {/* ── SLIDE 2: Validated 15d CNC Swing Basket with Real 15d Sparklines ── */}
-          <div className="w-full shrink-0 p-6 relative overflow-hidden bg-gradient-to-br from-blue-50/50 via-white to-indigo-50/40">
+          <div className="w-full shrink-0 p-6 relative overflow-hidden bg-gradient-to-br from-blue-50/35 via-white to-slate-50/40">
             <div className="flex flex-wrap justify-between items-center mb-4 gap-2">
               <div>
-                <div className="text-[11px] font-mono font-semibold text-blue-600 uppercase tracking-wider">15-Session CNC Swing Basket · Real 15d Trends</div>
-                <h2 className="text-xl font-bold text-slate-900 mt-0.5">Highest-Conviction Ranked NSE Leaders</h2>
+                <div className="text-xs font-semibold text-blue-600">15-Session CNC Swing Basket</div>
+                <h2 className="text-xl font-bold text-slate-900 mt-0.5">Top Ranked NSE Delivery Picks</h2>
               </div>
               <button
                 type="button"
                 onClick={() => onNavigate('overview')}
-                className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 transition-colors flex items-center gap-1"
+                className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-white text-slate-700 border border-slate-200 hover:bg-slate-50 transition-colors flex items-center gap-1 shadow-sm"
               >
-                Explore All 67 Stocks <ArrowUpRight size={13} />
+                All 67 Stocks <ArrowUpRight size={13} />
               </button>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
@@ -309,32 +307,32 @@ export function HeroSlidesCarousel({
                   key={r.symbol}
                   onClick={() => onInspectSymbol?.(r.symbol)}
                   className={clsx(
-                    'text-left glow-card rounded-xl p-4 cursor-pointer',
+                    'text-left glow-card rounded-2xl p-4 cursor-pointer',
                     idx === 0 ? 'glow-card-emerald' : 'glow-card-blue'
                   )}
                 >
                   <div className="flex justify-between items-center">
-                    <span className="text-[10px] font-mono text-slate-500 font-semibold">#{r.rank} · {r.sector}</span>
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 font-bold">
+                    <span className="text-xs text-slate-500 font-medium">#{r.rank} · {r.sector}</span>
+                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 font-semibold tabular-nums">
                       +{r.predicted_15d_net_pct}%
                     </span>
                   </div>
-                  <div className="flex items-end justify-between mt-2">
+                  <div className="flex items-end justify-between mt-2.5">
                     <div>
-                      <div className="text-base font-extrabold text-slate-900">{r.symbol}</div>
-                      <div className="text-xs font-mono text-slate-600 tabular-nums">₹{r.last_close}</div>
+                      <div className="text-base font-bold text-slate-900">{r.symbol}</div>
+                      <div className="text-xs text-slate-600 tabular-nums">₹{r.last_close}</div>
                     </div>
-                    <Sparkline values={r.sparkline_15d} positive={(r.sparkline_15d?.[r.sparkline_15d.length - 1] ?? r.last_close) >= (r.sparkline_15d?.[0] ?? r.last_close)} width={74} height={28} />
+                    <Sparkline values={r.sparkline_15d} positive={(r.sparkline_15d?.[r.sparkline_15d.length - 1] ?? r.last_close) >= (r.sparkline_15d?.[0] ?? r.last_close)} width={72} height={26} />
                   </div>
-                  <div className="mt-3 pt-2 border-t border-slate-100 flex justify-between items-center font-mono text-[10px]">
-                    <span className="text-slate-500">RSI {r.rsi14} · {r.suggested_qty} sh</span>
+                  <div className="mt-3 pt-2.5 border-t border-slate-100 flex justify-between items-center text-xs">
+                    <span className="text-slate-500 tabular-nums">RSI {r.rsi14} · {r.suggested_qty} sh</span>
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation()
                         onQuickTrade?.(r.symbol)
                       }}
-                      className="text-blue-600 hover:text-blue-800 font-bold"
+                      className="text-blue-600 hover:text-blue-800 font-semibold"
                     >
                       Trade →
                     </button>
@@ -345,62 +343,62 @@ export function HeroSlidesCarousel({
           </div>
 
           {/* ── SLIDE 3: Out-of-Sample Purged Backtest & Blind Holdout Proof ── */}
-          <div className="w-full shrink-0 p-6 relative overflow-hidden bg-gradient-to-br from-amber-50/50 via-white to-emerald-50/30">
+          <div className="w-full shrink-0 p-6 relative overflow-hidden bg-gradient-to-br from-amber-50/35 via-white to-emerald-50/20">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
               <div className="lg:col-span-6 space-y-3">
-                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-700 text-[11px] font-mono font-semibold">
-                  <TrendingUp size={12} /> 8 / 8 STATISTICAL VALIDATION GATES PASSED
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-50 border border-amber-200/80 text-amber-700 text-xs font-medium">
+                  <TrendingUp size={13} /> 8 of 8 Validation Gates Passed
                 </div>
-                <h2 className="text-2xl font-extrabold text-slate-900 tabular-nums">
-                  Purged 6-Fold Alpha: +₹{(swingSummary?.combined_net_profit ?? 34760).toLocaleString('en-IN')}
+                <h2 className="text-2xl font-bold text-slate-900 tabular-nums">
+                  Purged Walk-Forward Alpha: +₹{(swingSummary?.combined_net_profit ?? 34760).toLocaleString('en-IN')}
                 </h2>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  Schema v3 uses 28 orthogonalized features (`alpha=500`), beating the equal-weight NIFTY-50 benchmark across 10 years of NSE daily sessions and finishing profitable on every blind holdout offset (`+₹${holdout?.mean_net_profit ?? 900}` vs `-₹735` benchmark).
+                <p className="text-[13px] text-slate-600 leading-relaxed">
+                  Schema v3 ranks NIFTY-50 delivery opportunities net of 0.32% round-trip friction across 10 years of NSE daily data, outperforming equal-weight holdings in blind holdout (+₹{holdout?.mean_net_profit ?? 900} vs -₹735).
                 </p>
                 <button
                   type="button"
                   onClick={() => onNavigate('backtest')}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 text-white hover:bg-amber-600 transition-colors shadow-[0_10px_24px_-6px_rgba(217,119,6,0.45)]"
+                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 text-white hover:bg-amber-600 transition-colors shadow-sm"
                 >
-                  Open Full Backtest Audit →
+                  Open Backtest Audit →
                 </button>
               </div>
 
-              <div className="lg:col-span-6 grid grid-cols-2 gap-3 font-mono">
-                <div className="glow-card glow-card-amber rounded-xl p-4">
-                  <div className="text-[10px] text-amber-700 uppercase font-semibold">Combined Profit Factor</div>
+              <div className="lg:col-span-6 grid grid-cols-2 gap-3">
+                <div className="glow-card glow-card-amber rounded-2xl p-4">
+                  <div className="text-xs text-amber-700 font-medium">Profit Factor</div>
                   <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">{swingSummary?.combined_profit_factor ?? '1.54'}</div>
-                  <div className="text-[10px] text-slate-500 mt-1">Net of 0.32% CNC round-trip cost</div>
+                  <div className="text-xs text-slate-500 mt-1">Net of 0.32% CNC costs</div>
                 </div>
-                <div className="glow-card glow-card-emerald rounded-xl p-4">
-                  <div className="text-[10px] text-emerald-700 uppercase font-semibold">Benchmark Outperformance</div>
+                <div className="glow-card glow-card-emerald rounded-2xl p-4">
+                  <div className="text-xs text-emerald-700 font-medium">Benchmark Alpha</div>
                   <div className="text-2xl font-bold text-emerald-600 mt-1 tabular-nums">+₹{(swingSummary?.combined_outperformance_vs_benchmark ?? 12478).toLocaleString('en-IN')}</div>
-                  <div className="text-[10px] text-slate-500 mt-1">Across 5 Dev + 250d Holdout</div>
+                  <div className="text-xs text-slate-500 mt-1">Across Dev &amp; Blind Holdout</div>
                 </div>
-                <div className="glow-card rounded-xl p-4 col-span-2 flex justify-between items-center text-xs">
-                  <span className="text-slate-600">Holdout Min Offset: <strong className="text-emerald-600">+₹{holdout?.min_offset_net_profit ?? 327.8}</strong></span>
-                  <span className="text-slate-600">Worst Holdout DD: <strong className="text-slate-900">{holdout?.worst_offset_max_drawdown_pct ?? 7.21}%</strong></span>
+                <div className="glow-card rounded-2xl px-4 py-3.5 col-span-2 flex justify-between items-center text-xs">
+                  <span className="text-slate-600">Holdout Min Offset: <strong className="text-emerald-600 tabular-nums">+₹{holdout?.min_offset_net_profit ?? 327.8}</strong></span>
+                  <span className="text-slate-600">Max Holdout DD: <strong className="text-slate-900 tabular-nums">{holdout?.worst_offset_max_drawdown_pct ?? 7.21}%</strong></span>
                 </div>
               </div>
             </div>
           </div>
 
           {/* ── SLIDE 4: Direct NSE Upstox Feed & Safety Guard Rails ── */}
-          <div className="w-full shrink-0 p-6 relative overflow-hidden bg-gradient-to-br from-sky-50/50 via-white to-slate-50">
+          <div className="w-full shrink-0 p-6 relative overflow-hidden bg-gradient-to-br from-sky-50/35 via-white to-slate-50/40">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
               <div className="lg:col-span-7 space-y-3">
-                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-[11px] font-mono font-semibold">
-                  <ShieldCheck size={12} /> FAIL-CLOSED BROKER &amp; B2B API SECURITY
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-50 border border-blue-200/80 text-blue-700 text-xs font-medium">
+                  <ShieldCheck size={13} /> Fail-Closed Broker &amp; Risk Limits
                 </div>
-                <h2 className="text-2xl font-extrabold text-slate-900">Upstox V2/V3 Authenticated &amp; Guarded</h2>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  Paired 1-year Analytics JWT and daily trading token, 67 official NSE_EQ instrument keys, JWT/API-key RBAC access control, and non-overridable portfolio risk caps.
+                <h2 className="text-2xl font-bold text-slate-900">Upstox Authenticated &amp; Guarded</h2>
+                <p className="text-[13px] text-slate-600 leading-relaxed">
+                  Paired 1-year Analytics JWT and daily trading session, 67 verified NSE_EQ keys, API access controls, and hard portfolio drawdown limits.
                 </p>
                 <div className="flex gap-2.5">
                   <button
                     type="button"
                     onClick={() => onNavigate('settings')}
-                    className="px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700 transition-colors shadow-[0_10px_24px_-6px_rgba(37,99,235,0.4)]"
+                    className="px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700 transition-colors shadow-sm"
                   >
                     Manage Upstox Keys
                   </button>
@@ -414,19 +412,19 @@ export function HeroSlidesCarousel({
                 </div>
               </div>
 
-              <div className="lg:col-span-5 space-y-2.5 font-mono text-xs">
+              <div className="lg:col-span-5 space-y-2.5 text-xs">
                 {[
-                  ['1-Year Analytics Token', tokenStatus?.analytics_token_valid ? 'ACTIVE' : 'MISSING', tokenStatus?.analytics_token_valid],
-                  ['Daily Trading Token', tokenStatus?.token_valid ? 'ACTIVE' : 'EXPIRED', tokenStatus?.token_valid],
-                  ['OOS Validation Gates', readiness?.swing_oos_ready ? '8 / 8 PASS' : 'BLOCKED', readiness?.swing_oos_ready],
-                  ['Real-Capital Execution', readiness?.live_trading_enabled ? 'ENABLED' : 'LOCKED (PAPER SAFE)', true],
+                  ['1-Year Analytics Token', tokenStatus?.analytics_token_valid ? 'Active' : 'Missing', tokenStatus?.analytics_token_valid],
+                  ['Daily Trading Token', tokenStatus?.token_valid ? 'Active' : 'Expired', tokenStatus?.token_valid],
+                  ['OOS Validation Gates', readiness?.swing_oos_ready ? '8 / 8 Passed' : 'Blocked', readiness?.swing_oos_ready],
+                  ['Real-Money Orders', readiness?.live_trading_enabled ? 'Enabled' : 'Locked (Paper Safe)', true],
                 ].map(([label, val, ok]) => (
                   <div key={String(label)} className="glow-card rounded-xl px-4 py-2.5 flex items-center justify-between">
                     <span className="text-slate-700 flex items-center gap-2 font-medium">
-                      <CheckCircle size={13} className={ok ? 'text-emerald-600' : 'text-amber-600'} />
+                      <CheckCircle size={14} className={ok ? 'text-emerald-600' : 'text-amber-600'} />
                       {label}
                     </span>
-                    <span className={clsx('font-bold text-[11px]', ok ? 'text-emerald-600' : 'text-amber-600')}>{val}</span>
+                    <span className={clsx('font-semibold', ok ? 'text-emerald-600' : 'text-amber-600')}>{val}</span>
                   </div>
                 ))}
               </div>

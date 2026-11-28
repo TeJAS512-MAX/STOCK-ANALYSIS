@@ -125,11 +125,11 @@ export function StatCard({ label, value, sub, trend }: { label: string; value: s
       : 'glow-card-blue'
 
   return (
-    <div className={clsx('glow-card rounded-xl p-4 flex flex-col gap-1.5 animate-slide-up', glowClass)}>
-      <div className="text-[10px] text-text-secondary uppercase tracking-widest font-semibold">{label}</div>
-      <div className="text-xl font-mono font-bold text-text-primary tracking-tight tabular-nums">{value}</div>
+    <div className={clsx('glow-card rounded-2xl p-4 flex flex-col gap-1', glowClass)}>
+      <div className="text-xs text-slate-500 font-medium">{label}</div>
+      <div className="text-xl font-bold text-slate-900 tracking-tight tabular-nums">{value}</div>
       {sub && (
-        <div className={clsx('text-[11px] font-medium font-mono', trend !== undefined ? pnlColor(trend) : 'text-text-muted')}>
+        <div className={clsx('text-[11px] font-medium tabular-nums', trend !== undefined ? pnlColor(trend) : 'text-slate-500')}>
           {sub}
         </div>
       )}
@@ -140,94 +140,78 @@ export function StatCard({ label, value, sub, trend }: { label: string; value: s
 export function Sidebar({ active, onNavigate }: { active: string; onNavigate: (id: string) => void }) {
   const { data: tokenData } = useSWR(`${API_BASE}/api/v1/token/status`, fetcher, { refreshInterval: 5000 })
   const { data: healthDetail } = useSWR(`${API_BASE}/health/detail`, fetcher, { refreshInterval: 15000 })
+  const [showResearch, setShowResearch] = useState(false)
   const tokenOk = tokenData?.token_valid === true
   const tokenExpired = tokenData?.token_expired === true
   const analyticsOk = tokenData?.analytics_token_valid === true
   const showSmeFinance = healthDetail?.features?.sme_finance !== false
 
-  const navGroups = [
+  const primaryGroups = [
     {
-      title: "COMMAND CENTER",
+      title: 'Workspace',
       items: [
-        { id: 'dashboard',  label: 'Dashboard',     icon: LayoutDashboard },
-        { id: 'ai_terminal',label: 'AI Terminal',   icon: BrainCircuit },
-        { id: 'bot',        label: 'Live Terminal', icon: Zap },
-      ]
+        { id: 'dashboard',  label: 'Overview',        icon: LayoutDashboard },
+        { id: 'overview',   label: 'Market Screener', icon: Activity },
+        { id: 'positions',  label: 'Holdings',        icon: Briefcase },
+        { id: 'orders',     label: 'Orders',          icon: ListOrdered },
+        { id: 'paper',      label: 'Swing Ledger',    icon: TrendingUp },
+      ],
     },
     {
-      title: "MARKET INTELLIGENCE",
+      title: 'Research & Intel',
       items: [
-        { id: 'overview',   label: 'Market Overview',icon: Activity },
-        { id: 'event_radar',label: 'Event Radar',    icon: Newspaper },
-        { id: 'news_intel', label: 'News Intelligence',icon: FileText },
-        { id: 'company',    label: 'Company Intel',  icon: Briefcase },
-        { id: 'causal_map', label: 'Causal Map',     icon: Database },
-        { id: 'expectations',label: 'Expectations',  icon: TrendingUp },
-        { id: 'priced_in',  label: 'Priced-In',      icon: TrendingDown },
-      ]
-    },
-    {
-      title: "TRADING",
-      items: [
-        { id: 'opportunities',label: 'Opportunities',icon: Zap },
-        { id: 'ai_debate',  label: 'AI Debate',      icon: BrainCircuit },
-        { id: 'paper',      label: 'Paper Trading',  icon: Briefcase },
-        { id: 'positions',  label: 'Positions',      icon: ListOrdered },
-        { id: 'orders',     label: 'Orders',         icon: ListOrdered },
-      ]
-    },
-    {
-      title: "RESEARCH",
-      items: [
-        { id: 'backtest',   label: 'Backtesting',    icon: Activity },
-        { id: 'strategy',   label: 'Strategy Lab',   icon: BookOpen },
-        { id: 'model_lab',  label: 'Model Lab',      icon: Database },
-        { id: 'journal',    label: 'Trade Journal',  icon: FileText },
-      ]
-    },
-    {
-      title: "RISK & PERFORMANCE",
-      items: [
-        { id: 'portfolio',  label: 'Portfolio',      icon: Wallet },
-        { id: 'risk',       label: 'Risk Center',    icon: Shield },
-        { id: 'performance',label: 'Performance',    icon: Activity },
-      ]
+        { id: 'company',    label: 'Company Intel',   icon: FileText },
+        { id: 'backtest',   label: 'Backtest Audit',  icon: Activity },
+        { id: 'news_intel', label: 'Market News',     icon: Newspaper },
+        { id: 'risk',       label: 'Risk & Guard',    icon: Shield },
+        { id: 'bot',        label: 'Trading Bot',     icon: Zap },
+        { id: 'settings',   label: 'Upstox Keys',     icon: Key },
+      ],
     },
     ...(showSmeFinance ? [{
-      title: "BUSINESS FINANCE",
+      title: 'Business Hub',
       items: [
         { id: 'finance', label: 'SME Finance Hub', icon: Wallet },
-      ]
+      ],
     }] : []),
-    {
-      title: "SYSTEM",
-      items: [
-        { id: 'data_quality',label: 'Data Quality',  icon: Database },
-        { id: 'health',     label: 'System Health',  icon: Activity },
-        { id: 'settings',   label: 'API Token',      icon: Key },
-        { id: 'alerts',     label: 'Alerts',         icon: AlertTriangle },
-      ]
-    }
   ]
 
+  const extraItems = [
+    { id: 'signals',       label: 'Watchlist Signals', icon: BrainCircuit },
+    { id: 'ai_terminal',   label: 'AI Debate',         icon: BookOpen },
+    { id: 'opportunities', label: 'Scan Log',          icon: Zap },
+    { id: 'event_radar',   label: 'Event Radar',       icon: Newspaper },
+    { id: 'causal_map',    label: 'Causal Drivers',    icon: Database },
+    { id: 'expectations',  label: 'Expectations',      icon: TrendingUp },
+    { id: 'priced_in',     label: 'Priced-In',         icon: TrendingDown },
+    { id: 'strategy',      label: 'Strategy Spec',     icon: BookOpen },
+    { id: 'model_lab',     label: 'Model Weights',     icon: Database },
+    { id: 'journal',       label: 'Trade Journal',     icon: FileText },
+    { id: 'portfolio',     label: 'Account Summary',   icon: Wallet },
+    { id: 'performance',   label: 'OOS Validation',    icon: Activity },
+    { id: 'data_quality',  label: 'Data Probe',        icon: Database },
+    { id: 'health',        label: 'System Health',     icon: Activity },
+    { id: 'alerts',        label: 'Alerts',            icon: AlertTriangle },
+  ]
+
+  const isExtraActive = extraItems.some((item) => item.id === active)
+
   return (
-    <aside className="w-60 shrink-0 bg-white/95 backdrop-blur-xl border-r border-slate-200 flex flex-col h-full z-10 shadow-[4px_0_24px_-12px_rgba(15,23,42,0.08)]">
-      <div className="px-5 py-4 border-b border-slate-200">
-        <div className="flex items-center gap-3">
-          <div className="w-8 h-8 flex items-center justify-center border border-emerald-200 bg-gradient-to-br from-emerald-50 via-blue-50 to-white rounded-xl shadow-[0_6px_18px_-6px_rgba(5,150,105,0.35)]">
-            <Activity size={16} className="text-emerald-600" />
-          </div>
-          <div>
-            <div className="text-slate-900 font-bold text-xs tracking-wider">AECE DESK</div>
-            <div className="text-emerald-600 font-mono text-[10px] font-semibold tracking-widest mt-0.5">DIRECT NSE</div>
-          </div>
+    <aside className="w-[232px] shrink-0 bg-white border-r border-slate-200/80 flex flex-col h-full z-10">
+      <div className="px-5 h-14 border-b border-slate-100 flex items-center gap-3 shrink-0">
+        <div className="w-8 h-8 flex items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm">
+          <TrendingUp size={16} />
+        </div>
+        <div className="min-w-0">
+          <div className="text-slate-900 font-bold text-sm tracking-tight leading-tight">AECE Markets</div>
+          <div className="text-[11px] text-slate-400 font-medium">NSE Quant Desk</div>
         </div>
       </div>
 
       <nav className="flex-1 px-3 py-4 space-y-5 overflow-y-auto custom-scrollbar">
-        {navGroups.map((group, i) => (
-          <div key={i}>
-            <div className="text-[9px] font-bold text-text-muted uppercase tracking-widest mb-2 px-2">
+        {primaryGroups.map((group) => (
+          <div key={group.title}>
+            <div className="text-[11px] font-semibold text-slate-400 px-2.5 mb-1.5">
               {group.title}
             </div>
             <div className="space-y-0.5">
@@ -237,42 +221,73 @@ export function Sidebar({ active, onNavigate }: { active: string; onNavigate: (i
                   type="button"
                   onClick={() => onNavigate(id)}
                   className={clsx(
-                    'w-full text-left flex items-center gap-2.5 px-2.5 py-2 rounded-lg cursor-pointer text-xs transition-all duration-200',
+                    'w-full text-left flex items-center gap-2.5 px-2.5 py-2 rounded-xl cursor-pointer text-[13px] transition-all duration-150',
                     active === id
-                      ? 'bg-blue-50 text-blue-700 font-semibold border border-blue-200 shadow-[0_4px_14px_-4px_rgba(37,99,235,0.22)]'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80 border border-transparent'
+                      ? 'bg-blue-50 text-blue-700 font-semibold'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50 font-medium'
                   )}
                 >
-                  <Icon size={13} className={active === id ? 'text-blue-600' : 'text-slate-400'} />
-                  <span className="tracking-wide flex-1">{label}</span>
+                  <Icon size={15} className={active === id ? 'text-blue-600 shrink-0' : 'text-slate-400 shrink-0'} />
+                  <span className="flex-1 truncate">{label}</span>
                   {id === 'settings' && (
                     tokenOk
-                      ? <span title="Token active"><CheckCircle size={10} className="text-fin-pos" /></span>
-                      : <span title="No token set"><XCircle size={10} className="text-fin-neg animate-pulse" /></span>
+                      ? <CheckCircle size={12} className="text-emerald-600 shrink-0" />
+                      : <XCircle size={12} className="text-rose-500 shrink-0" />
                   )}
                 </button>
               ))}
             </div>
           </div>
         ))}
+
+        <div>
+          <button
+            type="button"
+            onClick={() => setShowResearch((v) => !v)}
+            className="w-full flex items-center justify-between px-2.5 py-1.5 text-[11px] font-semibold text-slate-400 hover:text-slate-700 transition-colors"
+          >
+            <span>More Quant Tools</span>
+            <ChevronRight size={13} className={clsx('transition-transform duration-200', (showResearch || isExtraActive) && 'rotate-90')} />
+          </button>
+          {(showResearch || isExtraActive) && (
+            <div className="mt-1 space-y-0.5">
+              {extraItems.map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => onNavigate(id)}
+                  className={clsx(
+                    'w-full text-left flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg cursor-pointer text-xs transition-colors',
+                    active === id
+                      ? 'bg-blue-50 text-blue-700 font-semibold'
+                      : 'text-slate-500 hover:text-slate-900 hover:bg-slate-50'
+                  )}
+                >
+                  <Icon size={13} className={active === id ? 'text-blue-600 shrink-0' : 'text-slate-400 shrink-0'} />
+                  <span className="truncate">{label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </nav>
 
-      <div className="p-4 border-t border-slate-200 bg-slate-50/70">
-        <div className="text-[10px] font-mono space-y-2">
-          <div className="flex justify-between text-text-muted">
-            <span>DATA FEED</span>
+      <div className="p-3.5 border-t border-slate-100 bg-slate-50/70">
+        <div className="text-xs space-y-1.5">
+          <div className="flex items-center justify-between text-slate-500">
+            <span>Market Feed</span>
             {analyticsOk || tokenOk
-              ? <span className="text-fin-pos"><StatusDot status="positive" /> LIVE</span>
-              : <span className="text-fin-neg"><StatusDot status="negative" /> MISSING</span>
+              ? <span className="text-emerald-600 font-semibold flex items-center gap-1.5"><StatusDot status="positive" />Live</span>
+              : <span className="text-rose-600 font-semibold flex items-center gap-1.5"><StatusDot status="negative" />Offline</span>
             }
           </div>
-          <div className="flex justify-between text-text-muted">
-            <span>TRADE TOKEN</span>
+          <div className="flex items-center justify-between text-slate-500">
+            <span>Trading Token</span>
             {tokenOk
-              ? <span className="text-fin-pos"><StatusDot status="positive" /> ACTIVE</span>
+              ? <span className="text-emerald-600 font-semibold flex items-center gap-1.5"><StatusDot status="positive" />Active</span>
               : tokenExpired
-                ? <span className="text-fin-warn"><StatusDot status="warning" /> EXPIRED</span>
-                : <span className="text-fin-neg"><StatusDot status="negative" /> NOT SET</span>
+                ? <span className="text-amber-600 font-semibold flex items-center gap-1.5"><StatusDot status="warning" />Expired</span>
+                : <span className="text-rose-600 font-semibold flex items-center gap-1.5"><StatusDot status="negative" />Not Set</span>
             }
           </div>
         </div>
@@ -901,43 +916,69 @@ export function TokenSettingsView() {
   )
 }
 
-export function NewsSection() {
-  const { data } = useSWR(`${API_BASE}/api/v1/news?limit=10`, fetcher, { refreshInterval: 30000 })
-  const items = data?.items || []
+export function NewsSection({
+  compact = false,
+  onViewAll,
+}: {
+  compact?: boolean
+  onViewAll?: () => void
+} = {}) {
+  const { data } = useSWR(`${API_BASE}/api/v1/news?limit=${compact ? 6 : 12}`, fetcher, { refreshInterval: 30000 })
+  const items = (data?.items || []).slice(0, compact ? 4 : 12)
 
   return (
     <section className="card p-0 overflow-hidden">
-      <div className="px-4 py-3 flex items-center justify-between border-b border-terminal-border bg-terminal-surface/30">
-        <h3 className="text-xs font-semibold uppercase tracking-wider text-text-secondary flex items-center gap-2">
-          <FileText size={14} className="text-accent-primary" />
-          Market Intelligence
+      <div className="px-5 py-3.5 flex items-center justify-between border-b border-slate-100 bg-white">
+        <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+          <Newspaper size={15} className="text-blue-600" />
+          Market Brief
         </h3>
-        <span className="text-[10px] font-mono text-text-muted">LIVE FEED</span>
+        {onViewAll ? (
+          <button
+            type="button"
+            onClick={onViewAll}
+            className="text-xs font-medium text-blue-600 hover:text-blue-700 transition-colors"
+          >
+            All news →
+          </button>
+        ) : (
+          <span className="text-xs font-medium text-emerald-600">Updated</span>
+        )}
       </div>
-      <div className="divide-y divide-terminal-border">
+      <div className="divide-y divide-slate-100">
         {items.length === 0 ? (
-          <div className="p-6 text-center text-text-muted text-xs font-mono">
-            No news in database yet. News will appear here as the system ingests market data.
+          <div className="p-6 text-center text-slate-500 text-xs">
+            No market headlines available yet.
           </div>
         ) : (
-          items.map((n: any) => (
-            <div key={n.id} className="p-4 hover:bg-terminal-cardHover transition-colors flex gap-4 items-start group cursor-pointer">
-              <div className="flex-1 min-w-0">
-                <p className="text-[13px] font-medium text-text-primary leading-relaxed mb-2">{n.headline}</p>
-                <div className="flex items-center gap-x-4 gap-y-2 flex-wrap text-[11px] font-mono text-text-muted">
-                  <span className="flex items-center gap-1.5">
-                    <StatusDot status={n.sentiment_label === 'POSITIVE' ? 'positive' : n.sentiment_label === 'NEGATIVE' ? 'negative' : 'neutral'} />
-                    {n.sentiment_label}
-                  </span>
-                  <span>{n.publisher}</span>
-                  <span>{new Date(n.published_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</span>
-                  <span>CONF: {((n.credibility_score ?? 0) * 100).toFixed(0)}%</span>
-                  <span className="text-text-secondary">{n.event_type}</span>
+          items.map((n: any) => {
+            const sentiment = n.sentiment_label === 'POSITIVE'
+              ? { label: 'Positive', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
+              : n.sentiment_label === 'NEGATIVE'
+                ? { label: 'Negative', cls: 'bg-rose-50 text-rose-700 border-rose-200' }
+                : { label: 'Filing', cls: 'bg-slate-100 text-slate-600 border-slate-200' }
+
+            const dateStr = n.published_at
+              ? new Date(n.published_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
+              : ''
+
+            return (
+              <div key={n.id} className="px-5 py-3.5 hover:bg-slate-50/70 transition-colors flex gap-3 items-start">
+                <div className="flex-1 min-w-0">
+                  <p className="text-[13px] font-medium text-slate-800 leading-snug line-clamp-2">
+                    {n.headline}
+                  </p>
+                  <div className="flex items-center gap-2 mt-2 flex-wrap text-xs text-slate-500">
+                    <span className={clsx('px-2 py-0.5 rounded-full text-[11px] font-medium border', sentiment.cls)}>
+                      {sentiment.label}
+                    </span>
+                    <span className="truncate">{String(n.publisher || 'Market Feed').replace(' RSS', '')}</span>
+                    {dateStr && <span>· {dateStr}</span>}
+                  </div>
                 </div>
               </div>
-              <ChevronRight size={16} className="text-text-muted group-hover:text-text-primary transition-colors mt-1" />
-            </div>
-          ))
+            )
+          })
         )}
       </div>
     </section>
