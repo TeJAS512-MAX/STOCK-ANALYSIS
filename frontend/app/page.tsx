@@ -29,7 +29,7 @@ import {
   AlertsView,
 } from '@/components/market/ExtendedViews'
 import {
-  HeroSlidesCarousel, MarketTickerTape, Sparkline, QuickOrderModal, CommandPaletteModal
+  LiquidStarBackdrop, HeroSlidesCarousel, MarketTickerTape, Sparkline, QuickOrderModal, CommandPaletteModal
 } from '@/components/market/HeroSlidesCarousel'
 
 const QUICK_NAV_ITEMS = [
@@ -136,12 +136,13 @@ export default function DashboardPage() {
   }
 
   return (
-    <div className="flex flex-col h-screen bg-[#F8FAFC] overflow-hidden text-slate-900">
+    <div className="relative flex flex-col h-screen bg-transparent overflow-hidden text-slate-900">
+      <LiquidStarBackdrop />
       <KillSwitchBanner active={systemStatus.emergency_kill_switch_active} />
 
       <MarketTickerTape items={swingRanked} onSelectSymbol={handleInspectSymbol} />
 
-      <div className="flex flex-1 min-h-0 overflow-hidden">
+      <div className="relative z-10 flex flex-1 min-h-0 overflow-hidden">
         <Sidebar active={activePage} onNavigate={setActivePage} />
 
         {activePage === 'finance' ? (
@@ -152,7 +153,7 @@ export default function DashboardPage() {
         <main className="flex-1 min-w-0 overflow-y-auto px-5 py-5 lg:px-8 lg:py-6">
           <div className="max-w-[1440px] mx-auto space-y-6">
           {/* ── Top Bar ── */}
-          <header className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200/80">
+          <header className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-blue-100/80">
             <div className="min-w-0">
               <div className="flex items-center gap-2.5">
                 <h1 className="text-xl font-bold tracking-tight capitalize text-slate-900">
@@ -181,16 +182,16 @@ export default function DashboardPage() {
               <button
                 type="button"
                 onClick={() => setCmdOpen(true)}
-                className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white border border-slate-200 hover:border-slate-300 text-xs text-slate-500 hover:text-slate-900 shadow-sm transition-colors"
+                className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white/80 backdrop-blur-md border border-blue-100/90 hover:border-blue-300 text-xs text-slate-500 hover:text-slate-900 shadow-[0_4px_16px_-6px_rgba(37,99,235,0.12)] transition-all"
               >
                 <Search size={13} className="text-slate-400" />
                 <span>Search stocks...</span>
-                <kbd className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-100 text-slate-500">
+                <kbd className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-100/80 text-slate-500">
                   Ctrl K
                 </kbd>
               </button>
 
-              <div className="hidden sm:flex items-center gap-3 bg-white border border-slate-200 rounded-xl px-3.5 py-1.5 shadow-sm">
+              <div className="hidden sm:flex items-center gap-3 bg-white/80 backdrop-blur-md border border-blue-100/90 rounded-xl px-3.5 py-1.5 shadow-[0_4px_16px_-6px_rgba(37,99,235,0.12)]">
                 <div>
                   <span className="text-[11px] text-slate-400 mr-1.5">Equity</span>
                   <span className="text-xs font-bold text-slate-900 tabular-nums">
@@ -267,7 +268,7 @@ export default function DashboardPage() {
                 <div className="xl:col-span-8 min-w-0 space-y-6">
                   {swingRecs.length > 0 && (
                     <section className="card p-0 overflow-hidden">
-                      <div className="px-5 py-3.5 flex items-center justify-between border-b border-slate-100 bg-white">
+                      <div className="px-5 py-3.5 flex items-center justify-between border-b border-blue-100/70 bg-white/50">
                         <div>
                           <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
                             <TrendingUp size={15} className="text-emerald-600" />

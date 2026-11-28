@@ -197,8 +197,8 @@ export function Sidebar({ active, onNavigate }: { active: string; onNavigate: (i
   const isExtraActive = extraItems.some((item) => item.id === active)
 
   return (
-    <aside className="w-[232px] shrink-0 bg-white border-r border-slate-200/80 flex flex-col h-full z-10">
-      <div className="px-5 h-14 border-b border-slate-100 flex items-center gap-3 shrink-0">
+    <aside className="w-[232px] shrink-0 bg-white/75 backdrop-blur-xl border-r border-blue-100/80 flex flex-col h-full z-10 shadow-[4px_0_28px_-14px_rgba(59,130,246,0.14)]">
+      <div className="px-5 h-14 border-b border-blue-100/70 flex items-center gap-3 shrink-0">
         <div className="w-8 h-8 flex items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm">
           <TrendingUp size={16} />
         </div>
@@ -272,7 +272,7 @@ export function Sidebar({ active, onNavigate }: { active: string; onNavigate: (i
         </div>
       </nav>
 
-      <div className="p-3.5 border-t border-slate-100 bg-slate-50/70">
+      <div className="p-3.5 border-t border-blue-100/70 bg-white/45">
         <div className="text-xs space-y-1.5">
           <div className="flex items-center justify-between text-slate-500">
             <span>Market Feed</span>
@@ -586,7 +586,7 @@ export function RiskMonitorView() {
   return (
     <div className="animate-fade-in flex flex-col h-full space-y-4">
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="glow-card glow-card-rose rounded-2xl p-0 shadow-card">
+        <div className="glow-card glow-card-rose rounded-2xl p-5">
           <h4 className="text-[11px] uppercase tracking-wider font-semibold text-fin-neg mb-3 flex items-center gap-2"><ShieldAlert size={14}/> Live Equity Drawdown</h4>
           <div className="text-2xl font-mono font-bold text-text-primary">{liveDdPct.toFixed(2)}%</div>
           <div className="text-[10px] text-text-muted mt-2 font-mono flex justify-between">
@@ -597,17 +597,17 @@ export function RiskMonitorView() {
             <div className="bg-fin-neg h-full rounded-full" style={{ width: `${Math.min(100, (liveDdPct / maxDdLimit) * 100)}%` }}></div>
           </div>
         </div>
-        <div className="card shadow-card">
+        <div className="glow-card glow-card-blue rounded-2xl p-5">
           <h4 className="text-[11px] uppercase tracking-wider font-semibold text-text-secondary mb-3 flex items-center gap-2"><Activity size={14}/> Deployed Exposure</h4>
           <div className="text-2xl font-mono font-bold text-text-primary">{deployedPct.toFixed(1)}%</div>
           <div className="text-[10px] text-text-muted mt-2 font-mono">₹{deployed.toLocaleString('en-IN', { maximumFractionDigits: 2 })} across {positions.length} positions</div>
         </div>
-        <div className="card shadow-card">
+        <div className="glow-card glow-card-emerald rounded-2xl p-5">
           <h4 className="text-[11px] uppercase tracking-wider font-semibold text-text-secondary mb-3 flex items-center gap-2"><BrainCircuit size={14}/> Max Single Position</h4>
           <div className="text-2xl font-mono font-bold text-text-primary">{maxPosPct.toFixed(2)}%</div>
           <div className="text-[10px] text-text-muted mt-2 font-mono">HARD CAP: {maxPosLimit.toFixed(1)}% per stock</div>
         </div>
-        <div className="card shadow-card">
+        <div className="glow-card glow-card-amber rounded-2xl p-5">
           <h4 className="text-[11px] uppercase tracking-wider font-semibold text-text-secondary mb-3 flex items-center gap-2"><Shield size={14}/> Sector &amp; Velocity Caps</h4>
           <div className="text-2xl font-mono font-bold text-text-primary">{maxSectorLimit.toFixed(0)}% / {limits.max_orders_per_minute ?? 10}</div>
           <div className="text-[10px] text-text-muted mt-2 font-mono flex justify-between"><span>SECTOR CAP</span><span>ORDERS / MIN</span></div>
@@ -928,7 +928,7 @@ export function NewsSection({
 
   return (
     <section className="card p-0 overflow-hidden">
-      <div className="px-5 py-3.5 flex items-center justify-between border-b border-slate-100 bg-white">
+      <div className="px-5 py-3.5 flex items-center justify-between border-b border-blue-100/70 bg-white/50">
         <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
           <Newspaper size={15} className="text-blue-600" />
           Market Brief

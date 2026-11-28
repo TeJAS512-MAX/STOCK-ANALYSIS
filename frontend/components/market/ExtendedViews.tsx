@@ -733,7 +733,7 @@ export function StrategyLabView() {
             ['Upstox Product Type', `CNC Delivery (${rules.product ?? 'D'})`],
             ['Deployment Status', readiness?.swing_oos_ready ? 'VALIDATED 8/8' : 'BLOCKED'],
           ].map(([k, v]) => (
-            <div key={k} className="border border-terminal-border rounded p-3 bg-terminal-bg">
+            <div key={k} className="border border-blue-100/80 rounded-xl p-3 bg-white/75 backdrop-blur-sm shadow-sm">
               <div className="text-[10px] text-text-muted uppercase">{k}</div>
               <div className="text-sm font-bold text-text-primary mt-1">{v}</div>
             </div>
@@ -775,18 +775,18 @@ export function ModelLabView() {
   return (
     <div className="space-y-4 animate-fade-in">
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="card p-4 font-mono text-xs space-y-1.5">
+        <div className="glow-card glow-card-emerald rounded-2xl p-4 font-mono text-xs space-y-1.5">
           <div className="text-accent-primary font-bold">Swing 15d Ridge (Schema v{swing?.schema_version ?? 3})</div>
           <div className="text-text-muted">Features: 28 orthogonalized · alpha=500 · 1–99% winsorizer</div>
           <div className="text-text-primary">Symbols: {swing?.symbols_count ?? 37} · Data through: {swing?.data_through?.slice(0, 10) || '--'}</div>
           <div className="text-fin-pos">Mean Spearman IC: {swing?.summary?.mean_daily_spearman_ic ?? '--'}</div>
         </div>
-        <div className="card p-4 font-mono text-xs space-y-1.5">
+        <div className="glow-card glow-card-amber rounded-2xl p-4 font-mono text-xs space-y-1.5">
           <div className="text-text-primary font-bold">Intraday 30m Meta-Label Tribunal</div>
           <div className="text-text-muted">Features: {intra?.feature_count ?? 18} · Approval threshold: {intra?.approval_threshold ?? 0.58}</div>
           <div className="text-fin-warn">OOS Status: Research Only (-₹{Math.abs(readiness?.walk_forward_oos?.combined_net_profit ?? 0)})</div>
         </div>
-        <div className="card p-4 font-mono text-xs space-y-1.5">
+        <div className="glow-card glow-card-blue rounded-2xl p-4 font-mono text-xs space-y-1.5">
           <div className="text-text-primary font-bold">Daily Next-Session Ridge</div>
           <div className="text-text-muted">Source: {daily?.data_source || 'Upstox v3'} · Through {daily?.trained_through?.slice(0, 10) || '--'}</div>
           <div className="text-text-primary">Test MAE: {daily?.test_mae_pct ?? '--'}% vs Baseline {daily?.baseline_mae_pct ?? '--'}%</div>
@@ -797,7 +797,7 @@ export function ModelLabView() {
         <h3 className="text-sm font-semibold text-text-primary mb-3">Full 28 Standardized Feature Coefficients</h3>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-2 font-mono text-xs">
           {coefs.map(([feat, w]) => (
-            <div key={feat} className="flex justify-between px-3 py-2 rounded border border-terminal-border bg-terminal-bg">
+            <div key={feat} className="flex justify-between px-3 py-2 rounded-xl border border-blue-100/80 bg-white/75 backdrop-blur-sm">
               <span className="text-text-secondary">{feat}</span>
               <span className={clsx('font-bold', pnlColor(Number(w)))}>{Number(w) >= 0 ? '+' : ''}{Number(w).toFixed(4)}</span>
             </div>
@@ -838,7 +838,7 @@ export function TradeJournalView() {
         {tranches.length === 0 ? (
           <p className="text-xs font-mono text-text-muted">No recorded swing tranches yet.</p>
         ) : tranches.map((t) => (
-          <div key={t.tranche_id} className="border border-terminal-border rounded p-4 mb-3 bg-terminal-bg font-mono text-xs">
+          <div key={t.tranche_id} className="glow-card glow-card-blue rounded-2xl p-4 mb-3 font-mono text-xs">
             <div className="flex justify-between items-center mb-2">
               <span className="font-bold text-text-primary">{t.tranche_id} · Entry {t.entry_date?.slice(0, 10)}</span>
               <span className={clsx('px-2 py-0.5 rounded text-[10px] font-bold uppercase', t.status === 'resolved' ? 'bg-fin-pos/15 text-fin-pos' : 'bg-accent-primary/15 text-accent-primary')}>

@@ -8,6 +8,105 @@ import {
 import clsx from 'clsx'
 import { API_BASE } from '@/lib/config'
 
+const STAR_NODES = [
+  { top: '7%',  left: '14%', size: 14, color: '#38BDF8', delay: '0s',   dur: '4.2s' },
+  { top: '13%', left: '42%', size: 10, color: '#818CF8', delay: '0.8s', dur: '5.1s' },
+  { top: '9%',  left: '74%', size: 15, color: '#2563EB', delay: '1.4s', dur: '4.6s' },
+  { top: '21%', left: '89%', size: 11, color: '#10B981', delay: '2.1s', dur: '3.9s' },
+  { top: '28%', left: '24%', size: 9,  color: '#F59E0B', delay: '0.5s', dur: '5.5s' },
+  { top: '36%', left: '62%', size: 12, color: '#38BDF8', delay: '1.9s', dur: '4.8s' },
+  { top: '48%', left: '11%', size: 11, color: '#818CF8', delay: '1.1s', dur: '4.4s' },
+  { top: '54%', left: '82%', size: 14, color: '#0EA5E9', delay: '2.6s', dur: '5.0s' },
+  { top: '68%', left: '34%', size: 10, color: '#10B981', delay: '0.3s', dur: '4.7s' },
+  { top: '74%', left: '68%', size: 13, color: '#6366F1', delay: '1.7s', dur: '5.2s' },
+  { top: '86%', left: '19%', size: 12, color: '#38BDF8', delay: '2.2s', dur: '4.1s' },
+  { top: '88%', left: '91%', size: 10, color: '#F59E0B', delay: '0.9s', dur: '4.9s' },
+]
+
+export function LiquidStarBackdrop() {
+  return (
+    <div
+      aria-hidden="true"
+      className="fixed inset-0 pointer-events-none overflow-hidden z-0 select-none"
+    >
+      {/* Pearl Liquid Starlight Base */}
+      <div
+        className="absolute inset-0"
+        style={{
+          background:
+            'linear-gradient(135deg, #F5F8FF 0%, #EDF3FF 36%, #F2FAFF 68%, #F6F3FF 100%)',
+        }}
+      />
+
+      {/* Drifting Liquid Aurora Ribbons */}
+      <div
+        className="animate-liquid-a absolute -top-32 -left-24 w-[620px] h-[620px] rounded-full blur-[90px]"
+        style={{
+          background:
+            'radial-gradient(circle at 35% 35%, rgba(56, 189, 248, 0.24), rgba(129, 140, 248, 0.14) 52%, transparent 72%)',
+        }}
+      />
+      <div
+        className="animate-liquid-b absolute -top-24 right-[-120px] w-[580px] h-[580px] rounded-full blur-[95px]"
+        style={{
+          background:
+            'radial-gradient(circle at 60% 40%, rgba(167, 139, 250, 0.22), rgba(52, 211, 153, 0.12) 55%, transparent 75%)',
+        }}
+      />
+      <div
+        className="animate-liquid-a absolute -bottom-40 left-[28%] w-[640px] h-[520px] rounded-full blur-[95px]"
+        style={{
+          background:
+            'radial-gradient(circle at 50% 50%, rgba(16, 185, 129, 0.14), rgba(59, 130, 246, 0.12) 50%, transparent 75%)',
+        }}
+      />
+
+      {/* Fluid Translucent Silk Wave */}
+      <svg
+        className="absolute inset-0 w-full h-full opacity-60"
+        viewBox="0 0 1440 900"
+        preserveAspectRatio="none"
+      >
+        <defs>
+          <linearGradient id="liquidWave1" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="#93C5FD" stopOpacity="0.24" />
+            <stop offset="50%" stopColor="#C4B5FD" stopOpacity="0.16" />
+            <stop offset="100%" stopColor="#6EE7B7" stopOpacity="0.18" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M-60,220 C280,90 520,380 860,220 C1140,90 1320,270 1520,160 L1520,440 C1220,560 940,320 620,460 C320,590 120,420 -60,520 Z"
+          fill="url(#liquidWave1)"
+        />
+      </svg>
+
+      {/* Subtle 4-Point Sparkling Stars */}
+      {STAR_NODES.map((star, idx) => (
+        <svg
+          key={idx}
+          width={star.size}
+          height={star.size}
+          viewBox="0 0 24 24"
+          className="absolute animate-twinkle"
+          style={{
+            top: star.top,
+            left: star.left,
+            animationDelay: star.delay,
+            animationDuration: star.dur,
+            filter: `drop-shadow(0 0 6px ${star.color})`,
+          }}
+        >
+          <path
+            d="M12 0 L14.4 9.6 L24 12 L14.4 14.4 L12 24 L9.6 14.4 L0 12 L9.6 9.6 Z"
+            fill={star.color}
+            fillOpacity="0.65"
+          />
+        </svg>
+      ))}
+    </div>
+  )
+}
+
 export function Sparkline({
   values,
   positive,
@@ -78,9 +177,9 @@ export function MarketTickerTape({
   const loopItems = [...topSlice, ...topSlice]
 
   return (
-    <div className="relative overflow-hidden border-b border-slate-200 bg-white/95 backdrop-blur-md">
-      <div className="pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-white to-transparent z-10" />
-      <div className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-white to-transparent z-10" />
+    <div className="relative z-10 overflow-hidden border-b border-blue-100/80 bg-white/70 backdrop-blur-xl">
+      <div className="pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-white/90 to-transparent z-10" />
+      <div className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-white/90 to-transparent z-10" />
       <div className="animate-ticker py-2">
         {loopItems.map((item, i) => {
           const pos = Number(item.predicted_15d_net_pct) >= 0
@@ -163,10 +262,10 @@ export function HeroSlidesCarousel({
     <section
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
-      className="relative rounded-2xl border border-slate-200/80 bg-white overflow-hidden shadow-[0_1px_3px_rgba(15,23,42,0.03),0_12px_32px_-16px_rgba(15,23,42,0.1)]"
+      className="relative rounded-2xl border border-blue-200/70 bg-white/80 backdrop-blur-xl overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.98),0_12px_36px_-12px_rgba(37,99,235,0.20),0_0_32px_-8px_rgba(56,189,248,0.20)]"
     >
       {/* Slide Tabs & Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-b border-slate-100 bg-slate-50/50">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-b border-blue-100/70 bg-white/50">
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           {slideMeta.map((s, idx) => (
             <button
