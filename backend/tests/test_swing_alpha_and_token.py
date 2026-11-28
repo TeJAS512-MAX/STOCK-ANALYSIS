@@ -80,6 +80,8 @@ def test_swing_alpha_trains_evaluates_and_respects_sector_cap(monkeypatch, tmp_p
 
     assert len(report["dev_folds"]) == 5
     assert "blind_holdout" in report
+    assert "combined_oos_net_profit_positive" in report["gates"]
+    assert "blind_holdout_all_offsets_profitable" in report["gates"]
     assert report["strategy_rules"]["product"] == "D"
     assert sa.SWING_MODEL_PATH.is_file()
     assert sa.SWING_REPORT_PATH.is_file()
@@ -241,3 +243,86 @@ def test_winsorizer_clips_outliers_and_sectors_prevent_unmapped_collapse() -> No
     panel = build_swing_panel(custom, include_targets=False)
     sectors = set(panel["sector"].unique())
     assert sectors == {"UNMAPPED:CUSTOM_ALPHA", "UNMAPPED:CUSTOM_BETA", "UNMAPPED:CUSTOM_GAMMA"}
+
+
+def test_swing_panel_deduplicates_renamed_isin_and_builds_excess_target() -> None:
+    from intelligence.swing_alpha import build_swing_panel
+
+    history = _make_synthetic_daily_universe(260)
+    history["ETERNAL"] = history["RELIANCE"]
+    history["ZOMATO"] = history["RELIANCE"]
+    panel = build_swing_panel(history, include_targets=True)
+
+    assert "ZOMATO" not in set(panel["symbol"])
+    assert "ETERNAL" in set(panel["symbol"])
+    valid = panel.dropna(subset=["fwd_15d", "fwd_15d_excess"])
+    centered = valid.groupby("dt")["fwd_15d_excess"].mean()
+    assert np.allclose(centered.to_numpy(), 0.0, atol=1e-10)
+
+
+def test_swing_regime_allocation_is_bounded_and_volatility_aware() -> None:
+    from intelligence.swing_alpha import _regime_allocation_pct
+
+    assert _regime_allocation_pct(0.0, 10.0) == 0.0
+    assert _regime_allocation_pct(1.0, 15.0) == 50.0
+    assert _regime_allocation_pct(1.0, 25.0) == 25.0
+    assert _regime_allocation_pct(1.0, 30.0) == 0.0
+
+
+def test_block_bootstrap_keeps_rebalance_offsets_as_separate_series() -> None:
+    from intelligence.swing_alpha import block_bootstrap_mean_ci
+
+    offsets = [[1.0, 1.0, 100.0, 100.0], [100.0, 100.0, 1.0, 1.0]]
+    result = block_bootstrap_mean_ci(offsets, block_size=2)
+
+    assert result is not None
+    assert result == block_bootstrap_mean_ci(offsets, block_size=2)
+
+
+def test_excess_return_training_uses_one_combined_cross_section() -> None:
+    from intelligence.swing_alpha import train_and_evaluate_swing_alpha
+
+    core = _make_synthetic_daily_universe(1050)
+    extra = {
+        "EXTRA_ALPHA": core["RELIANCE"],
+        "EXTRA_BETA": core["TCS"],
+    }
+    report = train_and_evaluate_swing_alpha(
+        core,
+        holdout_sessions=120,
+        save_artifacts=False,
+        extra_training_data=extra,
+        target_mode="cross_sectional_excess",
+        ridge_alpha=500.0,
+        regime_throttling=True,
+        inverse_volatility=True,
+    )
+
+    assert report["model_configuration"]["target_column"] == "fwd_15d_excess"
+    assert report["training_symbols_count"] == 10
+    assert report["symbols_count"] == 8
+    assert report["training_samples"] > report["labeled_samples"]
+    assert report["model_configuration"]["regime_throttling"] is True
+    assert report["model_configuration"]["inverse_volatility"] is True
+
+
+def test_swing_trailing_stop_locks_small_profit_after_six_percent_runup() -> None:
+    from trading.bot_engine import (
+        _is_swing_entry_gap_acceptable,
+        _update_swing_trailing_stop,
+        SWING_TRAILING_LOCK_PCT,
+        SWING_ENTRY_MAX_GAP_PCT,
+    )
+
+    position: dict = {}
+    assert _update_swing_trailing_stop(position, 100.0, 105.0) is True
+    assert position["trailing_stop_active"] is False
+    assert _update_swing_trailing_stop(position, 100.0, 106.0) is True
+    assert position["trailing_stop_active"] is True
+    expected_stop = round(100.0 * (1.0 + SWING_TRAILING_LOCK_PCT / 100.0), 4)
+    assert position["trailing_stop_price"] == expected_stop
+    assert _update_swing_trailing_stop(position, 100.0, 103.0) is False
+    assert position["highest_price"] == 106.0
+    assert _is_swing_entry_gap_acceptable(100.0 * (1.0 + SWING_ENTRY_MAX_GAP_PCT / 100.0), 100.0) is True
+    assert _is_swing_entry_gap_acceptable(100.0 * (1.0 + (SWING_ENTRY_MAX_GAP_PCT + 0.1) / 100.0), 100.0) is False
+    assert _is_swing_entry_gap_acceptable(0.0, 100.0) is False

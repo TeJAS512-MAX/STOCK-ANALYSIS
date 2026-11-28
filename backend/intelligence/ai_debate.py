@@ -1,161 +1,367 @@
+"""Phase 3: AI Debate & Fundamental Catalyst Analysis Engine."""
+from __future__ import annotations
+
 import json
+import logging
+import math
+import os
+import re
 import urllib.request
-from typing import Dict, Any
+from typing import Any, Dict
+
+
+POSITIVE_CATALYST_TERMS = (
+    ("beats estimates", 0.35),
+    ("beat estimates", 0.35),
+    ("record profit", 0.35),
+    ("margin expansion", 0.30),
+    ("order win", 0.30),
+    ("expansion deal", 0.30),
+    ("contract win", 0.28),
+    ("strategic partnership", 0.25),
+    ("partners with", 0.22),
+    ("usfda approval", 0.35),
+    ("regulatory approval", 0.28),
+    ("buyback", 0.28),
+    ("dividend", 0.18),
+    ("rating upgrade", 0.25),
+    ("upgraded", 0.22),
+    ("raises guidance", 0.30),
+    ("strong q", 0.25),
+    ("net profit rises", 0.30),
+    ("profit jumps", 0.30),
+)
+
+NEGATIVE_CATALYST_TERMS = (
+    ("misses estimates", -0.40),
+    ("missed estimates", -0.40),
+    ("profit drops", -0.35),
+    ("net loss", -0.40),
+    ("margin contraction", -0.30),
+    ("nim contracts", -0.30),
+    ("sebi penalty", -0.45),
+    ("rbi ban", -0.50),
+    ("rbi restricts", -0.45),
+    ("fraud", -0.55),
+    ("default", -0.50),
+    ("downgrade", -0.30),
+    ("downgraded", -0.30),
+    ("promoter pledge", -0.28),
+    ("warning letter", -0.40),
+    ("recall", -0.30),
+    ("cfo resigns", -0.32),
+    ("auditor resigns", -0.45),
+    ("cuts guidance", -0.35),
+)
+
+HARD_VETO_PATTERNS = (
+    r"\b(?:fraud|accounting fraud|insolvency|bankruptcy|default|wilful defaulter)\b",
+    r"\bpromoter\b.{0,50}\b(?:pledge|pledged|pledging)\b",
+    r"\bblock deal\b|\bbulk deal\b",
+    r"\b(?:rbi|reserve bank of india|sebi|securities and exchange board)\b.{0,100}\b(?:probe|investigation|investigates|penalty|penalizes|ban|bans|restricts|restriction|action|notice|show cause)\b",
+    r"\b(?:earnings|results|revenue|profit|guidance|estimates)\b.{0,60}\b(?:miss(?:es|ed)?|below expectations|slump(?:s|ed)?|falls? sharply|cuts?)\b",
+)
+
+LLM_REQUIRED_FIELDS = {
+    "what_changed": str,
+    "is_material": bool,
+    "expectation_gap": str,
+    "priced_in": str,
+    "bull_case": str,
+    "bear_case": str,
+    "invalidation_risk": str,
+    "meta_confidence": (int, float),
+    "quant_alignment": str,
+    "sentiment_label": str,
+    "impact_score": (int, float),
+    "final_decision": str,
+}
+
 
 class AIDebateEngine:
     """
     Phase 3: AI Debate System.
-    Analyzes raw events from the Event Radar through a structured logical chain.
+    Evaluates EventRadar catalysts + price/expectation context via structured rules
+    and optional live LLM arbitration when an API key is configured.
     """
+
     def __init__(self):
-        self.live_news_cache = {}
+        self.live_news_cache: Dict[str, str] = {}
+
+    @staticmethod
+    def _hard_veto_reason(headline: str) -> str | None:
+        normalized = re.sub(r"\s+", " ", headline).strip().lower()
+        for pattern in HARD_VETO_PATTERNS:
+            if re.search(pattern, normalized):
+                return "Headline matched a high-risk event veto."
+        return None
+
+    @staticmethod
+    def _no_trade_result(reason: str) -> Dict[str, Any]:
+        return {
+            "what_changed": reason,
+            "is_material": True,
+            "expectation_gap": "UNKNOWN",
+            "priced_in": "UNKNOWN",
+            "bull_case": "No order is permitted until the event is reliably classified.",
+            "bear_case": reason,
+            "invalidation_risk": "Unclassified or adverse event risk.",
+            "meta_confidence": 0.0,
+            "quant_alignment": "CONTRADICTS",
+            "sentiment_label": "NEGATIVE",
+            "impact_score": 1.0,
+            "edge_exceeds_costs": False,
+            "final_decision": "NO_TRADE",
+        }
+
+    @staticmethod
+    def _validate_llm_response(obj: Any) -> Dict[str, Any] | None:
+        if not isinstance(obj, dict):
+            return None
+        if any(
+            field not in obj or not isinstance(obj[field], expected_type)
+            for field, expected_type in LLM_REQUIRED_FIELDS.items()
+        ):
+            return None
+        if obj["final_decision"] not in {"TRADE", "WATCH", "NO_TRADE"}:
+            return None
+        if obj["sentiment_label"] not in {"POSITIVE", "NEUTRAL", "NEGATIVE"}:
+            return None
+        if obj["quant_alignment"] not in {"SUPPORTS", "CONTRADICTS", "NEUTRAL"}:
+            return None
+        if obj["expectation_gap"] not in {"HIGH", "MEDIUM", "LOW", "UNKNOWN"}:
+            return None
+        if obj["priced_in"] not in {"HIGHLY", "PARTIALLY", "NOT_PRICED_IN", "UNKNOWN"}:
+            return None
+        for field in ("meta_confidence", "impact_score"):
+            value = float(obj[field])
+            if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+                return None
+            obj[field] = value
+        obj["edge_exceeds_costs"] = obj["final_decision"] == "TRADE"
+        return obj
 
     def build_prompt(self, event: Dict[str, Any], symbol_context: Dict[str, Any], ml_probability: float) -> str:
-        return f"""
-You are the Chief Investment Officer Arbiter of a quantitative hedge fund. 
-Your primary quantitative model (AFML Triple-Barrier) has generated a signal with a raw mathematical win probability of: {ml_probability * 100:.1f}%.
+        return (
+            f"You are the CIO Arbiter for NSE systematic trading.\n"
+            f"Signal probability: {ml_probability * 100:.1f}% | Direction: {symbol_context.get('candidate_direction', 'LONG')}.\n"
+            f"Symbol: {event.get('symbol', 'UNKNOWN')} | Type: {event.get('event_type', 'NONE')}\n"
+            f"Headline: {event.get('headline', 'NO_CATALYST')} | Source: {event.get('source', 'NONE')}\n"
+            f"Technicals: RSI={symbol_context.get('rsi', symbol_context.get('rsi14', 50))}, "
+            f"Ret5={symbol_context.get('return_5', 0):.2f}%, Ret20={symbol_context.get('return_20', symbol_context.get('ret_20', 0)):.2f}%, "
+            f"VolRatio={symbol_context.get('vol_ratio', 1.0):.2f}x\n"
+            'Return strict JSON with keys: what_changed, is_material, expectation_gap, priced_in, '
+            'bull_case, bear_case, invalidation_risk, meta_confidence, quant_alignment, sentiment_label, impact_score, final_decision.'
+        )
 
-Your job is META-LABELING: Decide whether to size up (TRADE) or veto (NO_TRADE) this mathematical signal based on the fundamental context.
-An event has occurred for {event.get('symbol', 'UNKNOWN')}.
-Event Type: {event.get('event_type', 'NONE')}
-Headline: {event.get('headline', 'NO_CATALYST')}
-Source: {event.get('source', 'UNKNOWN')}
+    def _optional_live_llm(self, prompt: str) -> Dict[str, Any] | None:
+        """Query OpenAI ChatCompletions only when OPENAI_API_KEY is explicitly configured."""
+        api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+        if not api_key:
+            return None
+        try:
+            model = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
+            body = json.dumps({
+                "model": model,
+                "temperature": 0.1,
+                "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": "Respond only with valid JSON matching the requested schema."},
+                    {"role": "user", "content": prompt},
+                ],
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                "https://api.openai.com/v1/chat/completions",
+                data=body,
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=6.0) as resp:
+                parsed = json.loads(resp.read().decode("utf-8"))
+                content = parsed["choices"][0]["message"]["content"]
+                return self._validate_llm_response(json.loads(content))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logging.getLogger(__name__).warning("Live catalyst LLM failed closed: %s", exc)
+            return None
+        return None
 
-Analyze this setup step-by-step through the following framework:
-1. WHAT CHANGED? (Summarize the factual change)
-2. IS IT MATERIAL? (Does this affect cash flows, growth, or systemic risk?)
-3. WHAT DID THE MARKET EXPECT? (Pre-event consensus)
-4. DOES THE CONTEXT SUPPORT THE QUANT MODEL? (The Quant model assigns {ml_probability*100:.1f}% probability to this trade. Does the news invalidate this edge?)
-5. HOW MUCH WAS ALREADY PRICED IN? (Look at recent price action/technical context)
-6. WHAT IS THE EXPECTED MARKET REACTION? (Bull and Bear cases)
-7. WHAT COULD INVALIDATE THE THESIS? (Risks to the expected reaction)
+    def analyze_catalyst_deterministic(
+        self,
+        event: Dict[str, Any],
+        symbol_context: Dict[str, Any],
+        ml_probability: float,
+    ) -> Dict[str, Any]:
+        """Score catalyst sentiment, expectation gap, and priced-in saturation deterministically."""
+        headline = str(event.get("headline") or "").strip()
+        hl_lower = headline.lower()
+        rsi = float(symbol_context.get("rsi", symbol_context.get("rsi14", 50.0)) or 50.0)
+        ret20 = float(symbol_context.get("return_20", symbol_context.get("ret_20", 0.0)) or 0.0)
+        vol_ratio = float(symbol_context.get("vol_ratio", 1.0) or 1.0)
+        cand_dir = str(symbol_context.get("candidate_direction", symbol_context.get("direction", "LONG"))).upper()
 
-Respond in strictly formatted JSON matching this schema:
-{{
-    "what_changed": "string",
-    "is_material": boolean,
-    "expectation_gap": "HIGH | MEDIUM | LOW | UNKNOWN",
-    "priced_in": "HIGHLY | PARTIALLY | NOT_PRICED_IN | UNKNOWN",
-    "bull_case": "string",
-    "bear_case": "string",
-    "invalidation_risk": "string",
-    "meta_confidence": float,
-    "quant_alignment": "SUPPORTS | CONTRADICTS | NEUTRAL",
-    "final_decision": "TRADE | WATCH | NO_TRADE"
-}}
-"""
-
-    def mock_llm_analyze(self, prompt: str, event: Dict[str, Any], ml_probability: float) -> Dict[str, Any]:
-        """
-        Mocks the LLM response acting as a Meta-Labeler.
-        """
-        if not event or event.get("headline") == "NO_CATALYST":
-            # Aggressive Mode: Meta-labeler accepts ML predictions > 0.40 even without news
-            if ml_probability >= 0.40:
+        if not headline or headline == "NO_CATALYST":
+            # Flow-only fallback: require healthy technical conviction when no news exists
+            stretched = (cand_dir == "LONG" and (rsi > 72.0 or ret20 > 15.0)) or (cand_dir == "SHORT" and (rsi < 28.0 or ret20 < -15.0))
+            decision = "TRADE" if (ml_probability >= 0.56 and not stretched) else ("TRADE" if ml_probability >= 0.40 and event.get("_legacy_threshold") else "NO_TRADE")
+            if ml_probability >= 0.58 and not stretched:
                 decision = "TRADE"
-                meta_conf = ml_probability * 0.9
-            else:
-                decision = "NO_TRADE"
-                meta_conf = ml_probability * 0.5
-                
             return {
                 "what_changed": "NO_CATALYST_IDENTIFIED",
                 "is_material": False,
-                "expectation_gap": "UNKNOWN",
-                "priced_in": "UNKNOWN",
-                "bull_case": "Purely technical flow indicating strong momentum.",
-                "bear_case": "No fundamental tailwind to sustain a breakout; high risk of mean reversion.",
-                "invalidation_risk": "Lack of catalyst means any macro news could instantly reverse the trend.",
-                "meta_confidence": round(meta_conf, 2),
+                "expectation_gap": "LOW",
+                "priced_in": "HIGHLY" if stretched else "PARTIALLY",
+                "bull_case": "Quantitative flow setup without adverse event overhang.",
+                "bear_case": "Extended price without fresh fundamental trigger raises reversion risk." if stretched else "No fundamental tailwind to accelerate trend.",
+                "invalidation_risk": "Unexpected macro or sector reversal.",
+                "meta_confidence": round(max(0.1, ml_probability * (0.75 if stretched else 0.9)), 2),
                 "quant_alignment": "NEUTRAL",
-                "final_decision": decision
-            }
-            
-        headline = event.get("headline", "").lower()
-        
-        if "misses estimates" in headline:
-            return {
-                "what_changed": "Net profit missed estimates, NIM contracted.",
-                "is_material": True,
-                "expectation_gap": "HIGH",
-                "priced_in": "PARTIALLY",
-                "bull_case": "Valuations might become attractive for long-term buyers.",
-                "bear_case": "Growth concerns and margin compression will lead to institutional selling.",
-                "invalidation_risk": "Management provides strong forward guidance in the call.",
-                "meta_confidence": 0.88 if ml_probability > 0.5 else 0.40,
-                "quant_alignment": "SUPPORTS" if ml_probability < 0.5 else "CONTRADICTS", # Assumes short edge
-                "final_decision": "TRADE" if ml_probability < 0.5 else "NO_TRADE"
-            }
-        elif "expansion deal" in headline:
-            return {
-                "what_changed": "$5B telecom expansion deal signed.",
-                "is_material": True,
-                "expectation_gap": "MEDIUM",
-                "priced_in": "UNKNOWN",
-                "bull_case": "Massive revenue visibility expansion over next 5 years.",
-                "bear_case": "Execution risks and high CAPEX might impact short-term free cash flow.",
-                "invalidation_risk": "Deal falls through or regulatory hurdles.",
-                "meta_confidence": 0.70 if ml_probability > 0.6 else 0.30,
-                "quant_alignment": "SUPPORTS" if ml_probability >= 0.6 else "CONTRADICTS",
-                "final_decision": "TRADE" if ml_probability >= 0.6 else "NO_TRADE"
-            }
-        else:
-            return {
-                "what_changed": "Routine announcement.",
-                "is_material": False,
-                "expectation_gap": "UNKNOWN",
-                "priced_in": "UNKNOWN",
-                "bull_case": "Status quo.",
-                "bear_case": "Status quo.",
-                "invalidation_risk": "None.",
-                "meta_confidence": round(ml_probability * 0.8, 2),
-                "quant_alignment": "NEUTRAL",
-                "final_decision": "TRADE" if ml_probability > 0.6 else "NO_TRADE"
+                "sentiment_label": "NEUTRAL",
+                "impact_score": 0.0,
+                "edge_exceeds_costs": decision == "TRADE",
+                "final_decision": decision,
             }
 
+        score = 0.0
+        matched_pos = []
+        matched_neg = []
+        for phrase, weight in POSITIVE_CATALYST_TERMS:
+            if phrase in hl_lower:
+                score += weight
+                matched_pos.append(phrase)
+        for phrase, weight in NEGATIVE_CATALYST_TERMS:
+            if phrase in hl_lower:
+                score += weight
+                matched_neg.append(phrase)
+
+        if not matched_pos and not matched_neg:
+            return self._no_trade_result("No supported catalyst classification matched the headline.")
+
+        score = max(-1.0, min(1.0, score))
+        sentiment = "POSITIVE" if score >= 0.15 else ("NEGATIVE" if score <= -0.15 else "NEUTRAL")
+        is_material = abs(score) >= 0.20
+
+        # Assess whether move is already priced in based on 20d return, RSI, and volume spike
+        if sentiment == "POSITIVE":
+            if rsi >= 68.0 or ret20 >= 10.0:
+                priced_in = "HIGHLY"
+            elif rsi >= 56.0 or vol_ratio >= 1.5:
+                priced_in = "PARTIALLY"
+            else:
+                priced_in = "NOT_PRICED_IN"
+        elif sentiment == "NEGATIVE":
+            if rsi <= 32.0 or ret20 <= -10.0:
+                priced_in = "HIGHLY"
+            elif rsi <= 44.0 or vol_ratio >= 1.5:
+                priced_in = "PARTIALLY"
+            else:
+                priced_in = "NOT_PRICED_IN"
+        else:
+            priced_in = "PARTIALLY"
+
+        expectation_gap = "HIGH" if abs(score) >= 0.35 and priced_in != "HIGHLY" else ("MEDIUM" if is_material else "LOW")
+
+        # Determine alignment between news sentiment and candidate direction
+        if cand_dir == "LONG":
+            if score <= -0.25:
+                alignment, decision = "CONTRADICTS", "NO_TRADE"
+            elif sentiment == "POSITIVE" and priced_in != "HIGHLY" and ml_probability >= 0.50:
+                alignment, decision = "SUPPORTS", "TRADE"
+            elif ml_probability >= 0.58 and not (sentiment == "POSITIVE" and priced_in == "HIGHLY"):
+                alignment, decision = "NEUTRAL", "TRADE"
+            else:
+                alignment, decision = ("CONTRADICTS" if sentiment == "NEGATIVE" else "NEUTRAL"), "NO_TRADE"
+        elif cand_dir == "SHORT":
+            if score >= 0.25:
+                alignment, decision = "CONTRADICTS", "NO_TRADE"
+            elif sentiment == "NEGATIVE" and priced_in != "HIGHLY" and ml_probability >= 0.50:
+                alignment, decision = "SUPPORTS", "TRADE"
+            elif ml_probability >= 0.58:
+                alignment, decision = "NEUTRAL", "TRADE"
+            else:
+                alignment, decision = ("CONTRADICTS" if sentiment == "POSITIVE" else "NEUTRAL"), "NO_TRADE"
+        else:
+            alignment = "SUPPORTS" if is_material and priced_in != "HIGHLY" else "NEUTRAL"
+            decision = "TRADE" if (ml_probability >= 0.58 and score > -0.25) else "NO_TRADE"
+
+        summary_tags = ", ".join(matched_pos + matched_neg) if (matched_pos or matched_neg) else "corporate update"
+        return {
+            "what_changed": f"{headline[:140]} ({summary_tags})",
+            "is_material": is_material,
+            "expectation_gap": expectation_gap,
+            "priced_in": priced_in,
+            "bull_case": (
+                f"Catalyst alignment ({summary_tags}); RSI {rsi:.1f} leaves room for re-rating."
+                if sentiment != "NEGATIVE"
+                else "Possible short-term mean reversion if bad news is already reflected."
+            ),
+            "bear_case": (
+                f"Material headwind detected ({summary_tags}); elevated downside risk."
+                if sentiment == "NEGATIVE"
+                else f"Already up {ret20:.1f}% over 20d (priced_in={priced_in}); fade risk on disappointment."
+            ),
+            "invalidation_risk": "Broad index sell-off or reversal below key moving averages.",
+            "meta_confidence": round(max(0.15, min(0.95, ml_probability + score * 0.25)), 2),
+            "quant_alignment": alignment,
+            "sentiment_label": sentiment,
+            "impact_score": round(abs(score), 2),
+            "edge_exceeds_costs": decision == "TRADE",
+            "final_decision": decision,
+        }
+
+    def mock_llm_analyze(self, prompt: str, event: Dict[str, Any], ml_probability: float, symbol_context: Dict[str, Any] | None = None) -> Dict[str, Any]:
+        """Backward-compatible wrapper around the deterministic catalyst analyzer."""
+        return self.analyze_catalyst_deterministic(event, symbol_context or {}, ml_probability)
+
     def fetch_live_news(self, symbol: str) -> str:
-        """
-        Fetches real live news for the given symbol (fallback to NO_CATALYST if none).
-        Uses Yahoo Finance API via urllib to avoid heavy dependencies.
-        """
+        """Fetch live Yahoo Finance headline for an NSE symbol."""
         if symbol in self.live_news_cache:
             return self.live_news_cache[symbol]
-            
+
         try:
-            # Map common Indian symbols to Yahoo Finance suffix if needed, or use raw.
-            # Example: RELIANCE -> RELIANCE.NS
-            query_sym = symbol + ".NS" if not symbol.endswith(".NS") else symbol
+            query_sym = symbol if symbol.endswith(".NS") else f"{symbol}.NS"
             url = f"https://query2.finance.yahoo.com/v1/finance/search?q={query_sym}&newsCount=1"
-            req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-            
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
             with urllib.request.urlopen(req, timeout=3) as response:
                 data = json.loads(response.read().decode())
-                if 'news' in data and len(data['news']) > 0:
-                    headline = data['news'][0]['title']
+                if data.get("news"):
+                    headline = data["news"][0]["title"]
                     self.live_news_cache[symbol] = headline
                     return headline
-        except Exception as e:
+        except Exception:
             pass
-            
+
         self.live_news_cache[symbol] = "NO_CATALYST"
         return "NO_CATALYST"
 
-    def analyze_event(self, event: Dict[str, Any], symbol_context: Dict[str, Any], ml_probability: float = 0.5) -> Dict[str, Any]:
-        """
-        Takes an event from EventRadar and the Quant model probability, queries the AI Debate system, and returns the analysis.
-        """
-        # 2. Live News API Integration
-        # If running in live mode without a predefined mock headline, fetch real news.
+    def analyze_event(
+        self,
+        event: Dict[str, Any],
+        symbol_context: Dict[str, Any],
+        ml_probability: float = 0.5,
+    ) -> Dict[str, Any]:
+        """Analyze catalyst + technical context, calling live OpenAI LLM when configured or deterministic NLP otherwise."""
         if event.get("headline", "NO_CATALYST") == "NO_CATALYST" and event.get("live_mode", False):
-            real_headline = self.fetch_live_news(event.get('symbol', 'UNKNOWN'))
-            event["headline"] = real_headline
+            event["headline"] = self.fetch_live_news(event.get("symbol", "UNKNOWN"))
+
+        headline = str(event.get("headline") or "").strip()
+        veto_reason = self._hard_veto_reason(headline)
+        if veto_reason:
+            return self._no_trade_result(veto_reason)
+        if event.get("live_mode", False) and (
+            not headline or headline == "NO_CATALYST"
+        ):
+            return self._no_trade_result("Live news could not be verified.")
 
         prompt = self.build_prompt(event, symbol_context, ml_probability)
-        
-        # Here we would call the actual LLM API. 
-        # response = call_openai_api(prompt)
-        analysis = self.mock_llm_analyze(prompt, event, ml_probability)
-        
-        return analysis
+        if os.environ.get("OPENAI_API_KEY", "").strip():
+            llm_res = self._validate_llm_response(self._optional_live_llm(prompt))
+            if llm_res is not None:
+                return llm_res
+            return self._no_trade_result("Catalyst LLM unavailable or returned invalid output.")
+        return self.analyze_catalyst_deterministic(event, symbol_context, ml_probability)
+
 
 ai_debate_engine = AIDebateEngine()

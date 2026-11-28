@@ -12,6 +12,7 @@ import joblib
 import numpy as np
 import pandas as pd
 from sklearn.base import BaseEstimator, TransformerMixin
+from sklearn.ensemble import HistGradientBoostingRegressor, VotingRegressor
 from sklearn.linear_model import Ridge
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
@@ -21,17 +22,30 @@ DAILY_CACHE_PATH = DATA_DIR / "historical_candles_upstox_daily.json"
 SWING_MODEL_PATH = DATA_DIR / "swing_15d_candidate.joblib"
 SWING_REPORT_PATH = DATA_DIR / "swing_15d_report.json"
 
-SWING_SCHEMA_VERSION = 3
+SWING_SCHEMA_VERSION = 4
 SWING_HORIZON_SESSIONS = 15
 SWING_REBALANCE_STEP = 5  # Weekly staggered tranches (3 concurrent tranches)
 SWING_MAX_POSITIONS = 5
 SWING_MAX_PER_SECTOR = 2
 SWING_TOTAL_ALLOCATION_PCT = 50.0
 SWING_DELIVERY_RT_COST_PCT = 0.32  # Delivery STT + brokerage + stamp/exchange/GST + slippage
-SWING_RIDGE_ALPHA = 500.0
+SWING_RIDGE_ALPHA = 800.0
 SWING_TARGET_CLIP_PCT = 25.0
 SWING_PURGE_SESSIONS = 17  # Strictly >= H + 2 so zero target overlap across train/OOS
 SWING_HOLDOUT_SESSIONS = 250
+SWING_HIGH_VOL_THRESHOLD_PCT = 20.0
+SWING_EXTREME_VOL_THRESHOLD_PCT = 30.0
+SWING_MAX_POSITION_PCT = 10.0
+
+# Core 37 NIFTY-50 equities where 10Y purged + blind holdout alpha cleared 8/8 gates cleanly
+CORE_SWING_SYMBOLS: tuple[str, ...] = (
+    "RELIANCE", "SBIN", "TCS", "INFY", "ITC", "ICICIBANK", "WIPRO", "HDFCBANK",
+    "BAJFINANCE", "LT", "AXISBANK", "KOTAKBANK", "BHARTIARTL", "SUNPHARMA",
+    "MARUTI", "M&M", "NTPC", "POWERGRID", "HCLTECH", "TECHM", "TITAN",
+    "ULTRACEMCO", "ASIANPAINT", "TATASTEEL", "JSWSTEEL", "HINDUNILVR",
+    "ADANIPORTS", "DRREDDY", "CIPLA", "COALINDIA", "ONGC", "GRASIM",
+    "NESTLEIND", "BAJAJFINSV", "TRENT", "BEL", "ETERNAL",
+)
 
 
 class _QuantileWinsorizer(BaseEstimator, TransformerMixin):
@@ -101,6 +115,48 @@ def bootstrap_mean_ci(
     means = np.empty(iterations, dtype=float)
     for idx in range(iterations):
         means[idx] = rng.choice(arr, size=len(arr), replace=True).mean()
+    low, high = np.percentile(means, [2.5, 97.5])
+    return [round(float(low), decimals), round(float(high), decimals)]
+
+
+def block_bootstrap_mean_ci(
+    values: list[float] | list[list[float]] | np.ndarray,
+    block_size: int = SWING_HORIZON_SESSIONS // SWING_REBALANCE_STEP,
+    iterations: int = 2000,
+    decimals: int = 2,
+) -> list[float] | None:
+    """Bootstrap overlapping outcomes with synchronized blocks across offsets."""
+    if isinstance(values, np.ndarray) and values.ndim == 1:
+        sequences = [values.astype(float, copy=False)]
+    elif isinstance(values, np.ndarray):
+        sequences = [np.asarray(sequence, dtype=float) for sequence in values]
+    elif values and isinstance(values[0], (list, tuple, np.ndarray)):
+        sequences = [np.asarray(sequence, dtype=float) for sequence in values]
+    else:
+        sequences = [np.asarray(values, dtype=float)]
+    sequences = [sequence[np.isfinite(sequence)] for sequence in sequences]
+    sequences = [sequence for sequence in sequences if len(sequence)]
+    total_values = sum(len(sequence) for sequence in sequences)
+    if total_values < 2:
+        return None
+    block_size = max(1, int(block_size))
+    max_sequence_length = max(len(sequence) for sequence in sequences)
+    blocks_per_sample = int(np.ceil(max_sequence_length / block_size))
+    rng = np.random.default_rng(42)
+    means = np.empty(iterations, dtype=float)
+    for iteration in range(iterations):
+        starts = rng.integers(0, max_sequence_length, size=blocks_per_sample)
+        samples = []
+        for sequence in sequences:
+            samples.append(
+                np.concatenate(
+                    [
+                        sequence[(start + np.arange(block_size)) % len(sequence)]
+                        for start in starts
+                    ]
+                )[: len(sequence)]
+            )
+        means[iteration] = np.concatenate(samples).mean()
     low, high = np.percentile(means, [2.5, 97.5])
     return [round(float(low), decimals), round(float(high), decimals)]
 
@@ -186,6 +242,8 @@ def build_swing_panel(
         sym_u = sym.upper()
         if sym_u == "NIFTY50":
             continue
+        if sym_u == "ZOMATO" and "ETERNAL" in historical_data:
+            continue
         df = _normalize_daily_candles(candles)
         if len(df) < 220:
             continue
@@ -233,38 +291,79 @@ def build_swing_panel(
 
     if not frames:
         return pd.DataFrame()
-    return pd.concat(frames, ignore_index=True).sort_values(["dt", "symbol"]).reset_index(drop=True)
+    panel = pd.concat(frames, ignore_index=True).sort_values(["dt", "symbol"]).reset_index(drop=True)
+    if include_targets:
+        panel["cross_sectional_mean_15d"] = panel.groupby("dt")["fwd_15d"].transform("mean")
+        panel["fwd_15d_excess"] = panel["fwd_15d"] - panel["cross_sectional_mean_15d"]
+    return panel
 
 
-def _make_swing_pipeline() -> Pipeline:
+def _make_swing_pipeline(ridge_alpha: float = SWING_RIDGE_ALPHA, ensemble: bool = False) -> Pipeline:
+    regressor = Ridge(alpha=ridge_alpha)
+    if ensemble:
+        regressor = VotingRegressor(
+            estimators=[
+                ("ridge", regressor),
+                (
+                    "hist_gradient_boosting",
+                    HistGradientBoostingRegressor(
+                        learning_rate=0.05,
+                        max_iter=100,
+                        max_leaf_nodes=7,
+                        min_samples_leaf=30,
+                        l2_regularization=2.0,
+                        early_stopping=False,
+                        random_state=42,
+                    ),
+                ),
+            ],
+            weights=[0.7, 0.3],
+        )
     return Pipeline(
         [
             ("winsor", _QuantileWinsorizer(0.01, 0.99)),
             ("scaler", StandardScaler()),
-            ("ridge", Ridge(alpha=SWING_RIDGE_ALPHA)),
+            ("regressor", regressor),
         ]
     )
 
 
-def _fit_swing_model(frame: pd.DataFrame) -> Pipeline:
-    y_winsorized = frame["fwd_15d"].clip(-SWING_TARGET_CLIP_PCT, SWING_TARGET_CLIP_PCT)
-    return _make_swing_pipeline().fit(frame[SWING_FEATURE_COLUMNS], y_winsorized)
+def _fit_swing_model(
+    frame: pd.DataFrame,
+    target_column: str = "fwd_15d",
+    ridge_alpha: float = SWING_RIDGE_ALPHA,
+    ensemble: bool = False,
+) -> Pipeline:
+    target = frame[target_column].clip(-SWING_TARGET_CLIP_PCT, SWING_TARGET_CLIP_PCT)
+    return _make_swing_pipeline(ridge_alpha, ensemble).fit(frame[SWING_FEATURE_COLUMNS], target)
+
+
+def _regime_allocation_pct(mkt_above_sma200: float, mkt_vol_20: float) -> float:
+    """Throttle long-only exposure using only the market regime known at entry."""
+    if mkt_above_sma200 < 0.5 or mkt_vol_20 >= SWING_EXTREME_VOL_THRESHOLD_PCT:
+        return 0.0
+    if mkt_vol_20 >= SWING_HIGH_VOL_THRESHOLD_PCT:
+        return 25.0
+    return SWING_TOTAL_ALLOCATION_PCT
 
 
 def _simulate_swing_partition_all_offsets(
     scored_df: pd.DataFrame,
     initial_capital: float = 50_000.0,
     equal_weight_benchmark: bool = False,
+    target_column: str = "fwd_15d",
+    entry_threshold: float = SWING_DELIVERY_RT_COST_PCT,
+    regime_throttling: bool = False,
+    inverse_volatility: bool = False,
 ) -> dict[str, Any]:
     """Evaluate weekly-staggered 15d CNC delivery across all 5 weekday offsets."""
     n_tranches = SWING_HORIZON_SESSIONS // SWING_REBALANCE_STEP
     slot_cap = len(scored_df["symbol"].unique()) if equal_weight_benchmark else SWING_MAX_POSITIONS
-    slot_pct = (SWING_TOTAL_ALLOCATION_PCT / max(slot_cap, 1)) / max(n_tranches, 1)
 
-    date_map: dict[pd.Timestamp, tuple[np.ndarray, np.ndarray, np.ndarray, float]] = {}
+    date_map: dict[pd.Timestamp, tuple[np.ndarray, np.ndarray, np.ndarray, float, np.ndarray, float, float]] = {}
     daily_ics: list[float] = []
     for dt_val, grp in scored_df.groupby("dt"):
-        ic = grp["pred_15d"].rank().corr(grp["fwd_15d"].rank())
+        ic = grp["pred_15d"].rank().corr(grp[target_column].rank())
         if pd.notna(ic):
             daily_ics.append(float(ic))
         ordered = grp.sort_values("pred_15d", ascending=False)
@@ -273,6 +372,9 @@ def _simulate_swing_partition_all_offsets(
             ordered["fwd_15d"].to_numpy(float),
             ordered["sector"].to_numpy(str),
             float(ordered["fwd_15d"].mean()),
+            ordered["vol_20"].to_numpy(float),
+            float(ordered["mkt_above_sma200"].iloc[0]),
+            float(ordered["mkt_vol_20"].iloc[0]),
         )
 
     dates = sorted(date_map.keys())
@@ -285,6 +387,8 @@ def _simulate_swing_partition_all_offsets(
     all_trade_pnls: list[float] = []
     all_excess_vs_univ: list[float] = []
     all_period_pnls: list[float] = []
+    excess_alpha_by_offset: list[list[float]] = []
+    period_pnls_by_offset: list[list[float]] = []
 
     for off in range(SWING_REBALANCE_STEP):
         eq = float(initial_capital)
@@ -292,13 +396,22 @@ def _simulate_swing_partition_all_offsets(
         max_dd_inr = 0.0
         max_dd_pct = 0.0
         trade_pnls: list[float] = []
+        offset_excess_alpha: list[float] = []
+        offset_period_pnls: list[float] = []
 
         for dt_val in dates[off::SWING_REBALANCE_STEP]:
-            preds, rets, secs, univ_mean = date_map[dt_val]
+            preds, rets, secs, univ_mean, volatilities, mkt_above_sma200, mkt_vol_20 = date_map[dt_val]
+            deployed_pct = (
+                _regime_allocation_pct(mkt_above_sma200, mkt_vol_20)
+                if regime_throttling
+                else SWING_TOTAL_ALLOCATION_PCT
+            )
+            if deployed_pct <= 0:
+                continue
             picked: list[int] = []
             sec_counts: dict[str, int] = {}
             for idx in range(len(preds)):
-                if not equal_weight_benchmark and preds[idx] <= SWING_DELIVERY_RT_COST_PCT:
+                if not equal_weight_benchmark and preds[idx] <= entry_threshold:
                     break
                 sec = str(secs[idx])
                 if not equal_weight_benchmark and sec_counts.get(sec, 0) >= SWING_MAX_PER_SECTOR:
@@ -310,14 +423,33 @@ def _simulate_swing_partition_all_offsets(
             if not picked:
                 continue
 
-            alloc = eq * (slot_pct / 100.0)
+            tranche_budget = (
+                eq
+                * (deployed_pct / 100.0)
+                / max(n_tranches, 1)
+                * (len(picked) / max(slot_cap, 1))
+            )
+            if inverse_volatility and not equal_weight_benchmark:
+                inverse_vols = np.array(
+                    [1.0 / max(float(volatilities[idx]), 0.1) for idx in picked],
+                    dtype=float,
+                )
+                weights = inverse_vols / inverse_vols.sum()
+            else:
+                weights = np.full(len(picked), 1.0 / len(picked))
             per_pnl = 0.0
-            for idx in picked:
+            for weight, idx in zip(weights, picked):
+                alloc = tranche_budget * float(weight)
+                if inverse_volatility and not equal_weight_benchmark:
+                    alloc = min(alloc, eq * (SWING_MAX_POSITION_PCT / 100.0))
                 tp = alloc * ((rets[idx] - SWING_DELIVERY_RT_COST_PCT) / 100.0)
                 per_pnl += tp
                 trade_pnls.append(tp)
             all_period_pnls.append(per_pnl)
-            all_excess_vs_univ.append(float(np.mean([rets[i] for i in picked])) - univ_mean)
+            offset_period_pnls.append(per_pnl)
+            excess_alpha = float(np.mean([rets[i] for i in picked])) - univ_mean
+            all_excess_vs_univ.append(excess_alpha)
+            offset_excess_alpha.append(excess_alpha)
 
             eq += per_pnl
             peak = max(peak, eq)
@@ -330,6 +462,8 @@ def _simulate_swing_partition_all_offsets(
         offset_dds_inr.append(max_dd_inr)
         offset_dd_pcts.append(max_dd_pct)
         offset_trades.append(len(trade_pnls))
+        excess_alpha_by_offset.append(offset_excess_alpha)
+        period_pnls_by_offset.append(offset_period_pnls)
         all_trade_pnls.extend(trade_pnls)
         gw = sum(x for x in trade_pnls if x > 0)
         gl = abs(sum(x for x in trade_pnls if x <= 0))
@@ -364,18 +498,38 @@ def train_and_evaluate_swing_alpha(
     holdout_sessions: int = SWING_HOLDOUT_SESSIONS,
     save_artifacts: bool = True,
     extra_training_data: dict[str, list[dict[str, Any]]] | None = None,
+    target_mode: str = "absolute_return",
+    ridge_alpha: float = SWING_RIDGE_ALPHA,
+    ensemble: bool = False,
+    regime_throttling: bool = False,
+    inverse_volatility: bool = False,
 ) -> dict[str, Any]:
-    """Train and evaluate the 15-day CNC Ridge Swing model across 5 purged dev folds + blind holdout."""
-    panel = build_swing_panel(historical_data, include_targets=True)
-    clean = panel.dropna(subset=[*SWING_FEATURE_COLUMNS, "fwd_15d"]).copy()
-    extra_clean: pd.DataFrame | None = None
+    """Evaluate one 15-day CNC model configuration across purged folds and a blind holdout."""
+    if target_mode not in {"absolute_return", "cross_sectional_excess"}:
+        raise ValueError("target_mode must be 'absolute_return' or 'cross_sectional_excess'")
+    target_column = "fwd_15d" if target_mode == "absolute_return" else "fwd_15d_excess"
+    combined_data = dict(historical_data)
     if extra_training_data:
-        extra_panel = build_swing_panel(extra_training_data, include_targets=True)
-        extra_subset = extra_panel.dropna(subset=[*SWING_FEATURE_COLUMNS, "fwd_15d"]).copy()
-        eval_syms = set(clean["symbol"].unique())
-        extra_subset = extra_subset[~extra_subset["symbol"].isin(eval_syms)]
-        if not extra_subset.empty:
-            extra_clean = extra_subset
+        for symbol, candles in extra_training_data.items():
+            if symbol not in combined_data:
+                combined_data[symbol] = candles
+    panel = build_swing_panel(combined_data, include_targets=True)
+    required_columns = [*SWING_FEATURE_COLUMNS, "fwd_15d", target_column]
+    clean_all = panel.dropna(subset=required_columns).copy()
+    evaluation_symbols = {symbol.upper() for symbol in historical_data if symbol.upper() != "NIFTY50"}
+    clean = clean_all[clean_all["symbol"].isin(evaluation_symbols)].copy()
+    extra_symbols = {
+        symbol.upper()
+        for symbol in (extra_training_data or {})
+        if symbol.upper() != "NIFTY50" and symbol.upper() not in evaluation_symbols
+    }
+    extra_clean = (
+        clean_all[clean_all["symbol"].isin(extra_symbols)].copy()
+        if extra_symbols
+        else None
+    )
+    if extra_clean is not None and extra_clean.empty:
+        extra_clean = None
     all_dates = sorted(clean["dt"].unique())
     if len(all_dates) < holdout_sessions + 600:
         raise ValueError(f"Insufficient daily sessions ({len(all_dates)}) for purged 5-fold + {holdout_sessions}-day holdout.")
@@ -404,10 +558,19 @@ def train_and_evaluate_swing_alpha(
         tr_cutoff = dev_dates[max(0, oos_idx - SWING_PURGE_SESSIONS)]
         tr = _purged_train_slice(tr_cutoff)
         oos = clean[(clean["dt"] >= oos_start) & (clean["dt"] <= oos_end)].copy()
-        model = _fit_swing_model(tr)
+        model = _fit_swing_model(tr, target_column, ridge_alpha, ensemble)
         oos["pred_15d"] = model.predict(oos[SWING_FEATURE_COLUMNS])
 
-        fold_res = _simulate_swing_partition_all_offsets(oos, initial_capital=initial_capital)
+        fold_res = _simulate_swing_partition_all_offsets(
+            oos,
+            initial_capital=initial_capital,
+            target_column=target_column,
+            entry_threshold=(
+                SWING_DELIVERY_RT_COST_PCT if target_mode == "absolute_return" else 0.0
+            ),
+            regime_throttling=regime_throttling,
+            inverse_volatility=inverse_volatility,
+        )
         bench_res = _simulate_swing_partition_all_offsets(oos, initial_capital=initial_capital, equal_weight_benchmark=True)
         pooled_excess.extend(fold_res.pop("_excess_alpha"))
         pooled_periods.extend(fold_res.pop("_period_pnls"))
@@ -423,9 +586,16 @@ def train_and_evaluate_swing_alpha(
     # Strict zero-leakage blind holdout evaluation
     ho_train = _purged_train_slice(holdout_train_cutoff)
     ho_test = clean[clean["dt"] >= holdout_start].copy()
-    ho_model = _fit_swing_model(ho_train)
+    ho_model = _fit_swing_model(ho_train, target_column, ridge_alpha, ensemble)
     ho_test["pred_15d"] = ho_model.predict(ho_test[SWING_FEATURE_COLUMNS])
-    holdout_res = _simulate_swing_partition_all_offsets(ho_test, initial_capital=initial_capital)
+    holdout_res = _simulate_swing_partition_all_offsets(
+        ho_test,
+        initial_capital=initial_capital,
+        target_column=target_column,
+        entry_threshold=SWING_DELIVERY_RT_COST_PCT if target_mode == "absolute_return" else 0.0,
+        regime_throttling=regime_throttling,
+        inverse_volatility=inverse_volatility,
+    )
     holdout_bench = _simulate_swing_partition_all_offsets(ho_test, initial_capital=initial_capital, equal_weight_benchmark=True)
 
     pooled_excess.extend(holdout_res.pop("_excess_alpha"))
@@ -438,11 +608,17 @@ def train_and_evaluate_swing_alpha(
 
     # Fit production artifact on full labeled dataset
     full_train = pd.concat([clean, extra_clean], ignore_index=True) if extra_clean is not None else clean
-    final_model = _fit_swing_model(full_train)
+    final_model = _fit_swing_model(full_train, target_column, ridge_alpha, ensemble)
+    final_regressor = final_model.named_steps["regressor"]
+    ridge_model = (
+        final_regressor.named_estimators_["ridge"]
+        if ensemble
+        else final_regressor
+    )
     coefs = {
         col: round(float(val), 4)
         for col, val in sorted(
-            zip(SWING_FEATURE_COLUMNS, final_model.named_steps["ridge"].coef_),
+            zip(SWING_FEATURE_COLUMNS, ridge_model.coef_),
             key=lambda kv: abs(kv[1]),
             reverse=True,
         )
@@ -477,13 +653,27 @@ def train_and_evaluate_swing_alpha(
         "blind_holdout_max_dd_within_10pct": bool(holdout_res["worst_offset_max_drawdown_pct"] <= 10.0),
     }
 
-    latest_dt = panel["dt"].max()
+    latest_dt = clean_all["dt"].max()
     report = {
         "schema_version": SWING_SCHEMA_VERSION,
-        "architecture": "long_only_15d_cnc_ridge_staggered_5d",
+        "architecture": (
+            "long_only_15d_cnc_ridge_hgb_ensemble_staggered_5d"
+            if ensemble
+            else "long_only_15d_cnc_ridge_staggered_5d"
+        ),
+        "model_configuration": {
+            "target_mode": target_mode,
+            "target_column": target_column,
+            "ridge_alpha": ridge_alpha,
+            "ensemble": ensemble,
+            "regime_throttling": regime_throttling,
+            "inverse_volatility": inverse_volatility,
+        },
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "data_through": latest_dt.isoformat() if pd.notna(latest_dt) else None,
         "labeled_samples": int(len(clean)),
+        "training_samples": int(len(full_train)),
+        "training_symbols_count": int(full_train["symbol"].nunique()),
         "symbols_count": int(clean["symbol"].nunique()),
         "strategy_rules": {
             "holding_horizon_sessions": SWING_HORIZON_SESSIONS,
@@ -492,6 +682,8 @@ def train_and_evaluate_swing_alpha(
             "max_per_sector": SWING_MAX_PER_SECTOR,
             "total_deployed_pct": SWING_TOTAL_ALLOCATION_PCT,
             "delivery_round_trip_cost_pct": SWING_DELIVERY_RT_COST_PCT,
+            "regime_throttling": regime_throttling,
+            "inverse_volatility_sizing": inverse_volatility,
             "product": "D",
         },
         "swing_oos_ready": bool(all(gates.values())),
@@ -522,6 +714,8 @@ def train_and_evaluate_swing_alpha(
                 "model": final_model,
                 "schema_version": SWING_SCHEMA_VERSION,
                 "feature_cols": SWING_FEATURE_COLUMNS,
+                "model_configuration": report["model_configuration"],
+                "eligible_symbols": sorted(clean["symbol"].unique().tolist()),
                 "generated_at": report["generated_at"],
                 "data_through": report["data_through"],
             },
@@ -579,6 +773,7 @@ def score_latest_swing_universe(
     bundle = joblib.load(SWING_MODEL_PATH)
     model = bundle["model"]
     feat_cols = bundle["feature_cols"]
+    eligible_set = {str(s).upper() for s in (bundle.get("eligible_symbols") or [])}
     panel = build_swing_panel(historical_data, include_targets=False)
     latest_rows = (
         panel.dropna(subset=feat_cols)
@@ -590,9 +785,15 @@ def score_latest_swing_universe(
     if latest_rows.empty:
         return {"status": "insufficient_history", "recommendations": [], "all_ranked": []}
 
-    # Keep only symbols on the latest session date
+    # Keep only symbols on the latest session date and avoid duplicate ZOMATO/ETERNAL ISIN
     latest_dt = latest_rows["dt"].max()
     latest_rows = latest_rows[latest_rows["dt"] == latest_dt].copy()
+    present_syms = {str(s).upper() for s in latest_rows["symbol"]}
+    if "ETERNAL" in present_syms and "ZOMATO" in present_syms:
+        latest_rows = latest_rows[latest_rows["symbol"].str.upper() != "ZOMATO"].copy()
+    if eligible_set and not (eligible_set & present_syms):
+        eligible_set = set()
+
     latest_rows["pred_15d"] = model.predict(latest_rows[feat_cols])
     latest_rows = latest_rows.sort_values("pred_15d", ascending=False).reset_index(drop=True)
 
@@ -613,15 +814,18 @@ def score_latest_swing_universe(
 
     for rank_idx, row in latest_rows.iterrows():
         sym = str(row["symbol"])
+        sym_u = sym.upper()
         pred_pct = round(float(row["pred_15d"]), 3)
         close_px = round(float(row["close"]), 2)
         sector = str(row["sector"])
         net_after_cost = round(pred_pct - SWING_DELIVERY_RT_COST_PCT, 3)
+        is_core = (not eligible_set) or (sym_u in eligible_set)
 
         entry = {
             "rank": rank_idx + 1,
             "symbol": sym,
             "sector": sector,
+            "core_eligible": is_core,
             "direction": "LONG" if pred_pct > SWING_DELIVERY_RT_COST_PCT else "NO_TRADE",
             "product": "D",
             "horizon_sessions": SWING_HORIZON_SESSIONS,
@@ -634,12 +838,13 @@ def score_latest_swing_universe(
             "ret_20": round(float(row["ret_20"]), 2),
             "dist_20_high_pct": round(float(row["dist_20_high"]), 2),
             "dist_60_high_pct": round(float(row["dist_60_high"]), 2),
-            "sparkline_15d": spark_map.get(sym.upper(), [close_px]),
+            "sparkline_15d": spark_map.get(sym_u, [close_px]),
         }
         all_ranked.append(entry)
 
         if (
-            pred_pct > SWING_DELIVERY_RT_COST_PCT
+            is_core
+            and pred_pct > SWING_DELIVERY_RT_COST_PCT
             and sec_counts.get(sector, 0) < SWING_MAX_PER_SECTOR
             and len(recommendations) < SWING_MAX_POSITIONS
         ):

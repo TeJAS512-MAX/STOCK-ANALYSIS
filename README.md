@@ -338,6 +338,27 @@ evaluation completion marker. It then retrains once on the latest completed
 Upstox history, freezes that candidate, and runs its own 90-session evaluation:
 `backend/backtesting/run_stock_direction_cross_sectional_shadow_scheduled.ps1`.
 
+### 15-session swing research
+
+The separate swing-alpha evaluator compares absolute-return and
+cross-sectional excess-return targets, optional regime throttling,
+inverse-volatility sizing, and Ridge/HistGradientBoosting variants. Run the
+isolated ablation benchmark from `backend`:
+
+```powershell
+.\.venv\Scripts\python.exe -m backtesting.benchmark_swing_alpha
+```
+
+It evaluates the cached Upstox history across the available unique NSE
+equities and writes `backend/data/swing_15d_ablations_report.json`; it does not
+replace the active swing candidate or paper ledger. The report uses purged
+walk-forward folds and a blind holdout. Readiness requires the stricter
+development, drawdown, holdout profit-factor, and period-return CI gates. The
+CI resamples synchronized three-rebalance blocks to account for overlapping
+15-session positions and shared market periods across offsets. A failed gate
+means research-only; historical results are not a deployment signal. Variants
+require prospective evaluation before promotion.
+
 The model and evaluation report are saved as
 `backend/data/stock_direction_candidate.joblib` and
 `backend/data/stock_direction_candidate_meta.json`. The most recent training

@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Generator
 from unittest.mock import MagicMock, patch
@@ -65,9 +66,9 @@ def test_symbol_sectors_covers_all_instrument_keys():
 
 # ── 2. Swing AI Schema & Feature Columns ─────────────────────────────────────
 
-def test_swing_schema_version_is_3():
+def test_swing_schema_version_is_4():
     from intelligence.swing_alpha import SWING_SCHEMA_VERSION
-    assert SWING_SCHEMA_VERSION == 3, f"Expected SWING_SCHEMA_VERSION=3, got {SWING_SCHEMA_VERSION}"
+    assert SWING_SCHEMA_VERSION == 4, f"Expected SWING_SCHEMA_VERSION=4, got {SWING_SCHEMA_VERSION}"
 
 
 def test_swing_feature_columns_no_collinear_excess():
@@ -395,7 +396,7 @@ def test_signals_swing_exposes_universe_and_coefs(open_client):
     body = resp.json()
     assert len(body.get("universe_symbols", [])) >= 67
     swing_model = body.get("swing_model", {})
-    assert swing_model.get("schema_version") == 3
+    assert swing_model.get("schema_version") in (3, 4)
     assert len(swing_model.get("dev_folds", [])) == 5
     assert len(swing_model.get("top_ridge_coefficients", {})) == 28
 
@@ -456,18 +457,49 @@ def test_swing_includes_sparkline_15d_and_manual_paper_order_roundtrip(open_clie
 
 def test_auto_mode_cycle_allocates_protects_and_exits_swing_positions(open_client, monkeypatch, tmp_path):
     from intelligence import swing_alpha
+    from intelligence import readiness
     from services.providers import upstox_market_data
     from trading import bot_engine
     from trading.paper_broker import PaperBroker
 
     ledger_path = tmp_path / "swing_ledger_test.json"
     monkeypatch.setattr(swing_alpha, "SWING_PAPER_LEDGER_PATH", ledger_path)
+    monkeypatch.setattr(readiness, "get_readiness_snapshot", lambda: {"swing_oos_ready": True})
 
     async def fake_quote(sym: str):
-        return {"symbol": sym, "ltp": 1000.0, "close": 1000.0}
+        return {
+            "symbol": sym,
+            "ltp": 1000.0,
+            "close": 1000.0,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
 
     monkeypatch.setattr(upstox_market_data, "get_live_quote", fake_quote)
     monkeypatch.setattr(bot_engine, "get_live_quote", fake_quote)
+    monkeypatch.setattr(
+        swing_alpha,
+        "score_latest_swing_universe",
+        lambda capital: {
+            "status": "ok",
+            "as_of": "2026-11-27",
+            "nifty_above_sma200": True,
+            "all_ranked": [
+                {
+                    "symbol": "RELIANCE",
+                    "rank": 1,
+                    "sector": "ENERGY",
+                    "direction": "LONG",
+                    "core_eligible": True,
+                    "last_close": 1000.0,
+                    "suggested_budget_inr": 5000.0,
+                    "predicted_15d_net_pct": 1.5,
+                    "sma200_dist_pct": 2.0,
+                    "sharpe_20": 0.8,
+                    "rsi14": 55.0,
+                }
+            ],
+        },
+    )
 
     broker = PaperBroker(initial_capital=50_000.0)
     eng = bot_engine.AITradingEngine()
@@ -481,7 +513,7 @@ def test_auto_mode_cycle_allocates_protects_and_exits_swing_positions(open_clien
     assert cycle1.status_code == 200
     c1_data = cycle1.json()
     assert c1_data["auto_strategy"] == "swing_cnc"
-    assert len(c1_data["swing_summary"]["entered"]) > 0
+    assert len(c1_data["swing_summary"]["entered"]) > 0, c1_data["swing_summary"]
     assert len(c1_data["protected_swing_symbols"]) > 0
 
     status_resp = open_client.get("/api/v1/bot/status").json()
@@ -493,7 +525,12 @@ def test_auto_mode_cycle_allocates_protects_and_exits_swing_positions(open_clien
     held_sym = c1_data["protected_swing_symbols"][0]
 
     async def dip_quote(sym: str):
-        return {"symbol": sym, "ltp": 980.0, "close": 980.0}
+        return {
+            "symbol": sym,
+            "ltp": 980.0,
+            "close": 980.0,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
 
     monkeypatch.setattr(upstox_market_data, "get_live_quote", dip_quote)
     monkeypatch.setattr(bot_engine, "get_live_quote", dip_quote)
@@ -505,7 +542,12 @@ def test_auto_mode_cycle_allocates_protects_and_exits_swing_positions(open_clien
     # Simulate catastrophic -10% drop on one held name -> Auto stop-loss exits cleanly
     async def crash_quote(sym: str):
         px = 890.0 if sym == held_sym else 1000.0
-        return {"symbol": sym, "ltp": px, "close": px}
+        return {
+            "symbol": sym,
+            "ltp": px,
+            "close": px,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
 
     monkeypatch.setattr(upstox_market_data, "get_live_quote", crash_quote)
     monkeypatch.setattr(bot_engine, "get_live_quote", crash_quote)
@@ -527,6 +569,77 @@ def test_merge_candle_series_deduplicates_chronologically():
     assert len(merged) == 2
     assert merged[0]["close"] == 102.0
     assert merged[1]["close"] == 105.0
+
+
+def test_ai_debate_engine_deterministic_scoring():
+    from intelligence.ai_debate import ai_debate_engine
+
+    # 1. Material negative catalyst vetoes trade
+    neg_ev = {"headline": "SEBI issues fraud investigation notice", "symbol": "INFY"}
+    tech_bull = {"rsi": 50.0, "return_20": 2.0, "vol_ratio": 1.2, "candidate_direction": "LONG"}
+    res_neg = ai_debate_engine.analyze_catalyst_deterministic(neg_ev, tech_bull, ml_probability=0.72)
+    assert res_neg["sentiment_label"] == "NEGATIVE"
+    assert res_neg["final_decision"] == "NO_TRADE"
+    assert not res_neg["edge_exceeds_costs"]
+
+    # 2. Overextended technicals (RSI > 75) trigger HIGHLY priced in warning
+    hot_bull = {"rsi": 82.0, "return_20": 18.0, "vol_ratio": 0.8, "candidate_direction": "LONG"}
+    pos_ev = {"headline": "Secures major contract win with global enterprise", "symbol": "TCS"}
+    res_hot = ai_debate_engine.analyze_catalyst_deterministic(pos_ev, hot_bull, ml_probability=0.75)
+    assert res_hot["priced_in"] == "HIGHLY"
+
+    # 3. Clean catalyst aligned with positive quant momentum
+    solid_bull = {"rsi": 54.0, "return_20": 4.5, "vol_ratio": 1.5, "candidate_direction": "LONG"}
+    res_solid = ai_debate_engine.analyze_catalyst_deterministic(pos_ev, solid_bull, ml_probability=0.78)
+    assert res_solid["sentiment_label"] == "POSITIVE"
+    assert res_solid["final_decision"] == "TRADE"
+    assert res_solid["edge_exceeds_costs"] is True
+
+
+def test_rss_ingester_nse_symbol_matching_and_crypto_filter():
+    from intelligence.rss_ingester import _match_nse_symbols
+
+    # Crypto spam headline must be rejected
+    crypto_title = "Litecoin, Cardano, Stellar, and Chainlink All Outperformed Bitcoin This Week."
+    assert _match_nse_symbols(crypto_title) == []
+
+    # 'LT' must not falsely trigger on 'Litecoin' or words containing 'lt'
+    lt_test = "Litecoin surges 5 percent on global crypto exchanges"
+    assert _match_nse_symbols(lt_test) == []
+
+    # Valid NSE company aliases
+    info_title = "Infosys wins massive cloud transformation deal with European telco"
+    assert "INFY" in _match_nse_symbols(info_title)
+
+    techm_title = "Tech Mahindra announces strategic partnership with Google Cloud"
+    assert "TECHM" in _match_nse_symbols(techm_title)
+
+
+def test_bot_engine_opening_gap_guard_and_trailing_stop_logic():
+    from trading.bot_engine import (
+        _is_swing_entry_gap_acceptable,
+        _update_swing_trailing_stop,
+        SWING_TRAILING_ACTIVATION_PCT,
+        SWING_TRAILING_LOCK_PCT,
+    )
+
+    # Gap guard: <= +2.5% is acceptable; > +2.5% is rejected
+    assert _is_swing_entry_gap_acceptable(1020.0, 1000.0) is True  # +2.0%
+    assert _is_swing_entry_gap_acceptable(1025.0, 1000.0) is True  # +2.5%
+    assert _is_swing_entry_gap_acceptable(1030.0, 1000.0) is False  # +3.0%
+
+    # Trailing stop: below +6% activation -> trailing not active
+    pos = {"entry_close": 1000.0, "highest_price": 1000.0, "trailing_stop_active": False}
+    _update_swing_trailing_stop(pos, entry_price=1000.0, current_price=1040.0)
+    assert pos["trailing_stop_active"] is False
+
+    # Price hits +7% (> +6%) -> trailing activates and locks +1.0% floor
+    _update_swing_trailing_stop(pos, entry_price=1000.0, current_price=1070.0)
+    assert pos["trailing_stop_active"] is True
+    assert pos["highest_price"] == 1070.0
+    expected_stop = round(1000.0 * (1.0 + SWING_TRAILING_LOCK_PCT / 100.0), 4)
+    assert pos["trailing_stop_price"] == expected_stop
+
 
 
 

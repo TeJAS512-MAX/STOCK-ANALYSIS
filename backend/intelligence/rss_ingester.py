@@ -1,106 +1,222 @@
-import httpx
+"""Public NSE market & corporate news ingestion with word-boundary matching and catalyst scoring."""
+from __future__ import annotations
+
+import asyncio
+import email.utils
+import logging
+import re
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
-import email.utils
-from typing import List
-from intelligence.event_radar import event_radar
-import asyncio
+from urllib.parse import urlencode
 
-WATCHLIST = ['RELIANCE', 'INFY', 'TCS', 'SBIN', 'ZOMATO', 'ITC', 'ICICIBANK', 'WIPRO', 'HDFCBANK', 'BAJFINANCE']
+import httpx
+
+from intelligence.ai_debate import ai_debate_engine
+from intelligence.event_radar import event_radar
+from services.providers.upstox_market_data import INSTRUMENT_KEYS
+
+WATCHLIST = list(dict.fromkeys(symbol for symbol in INSTRUMENT_KEYS if symbol != "ZOMATO"))
+YAHOO_TICKER_OVERRIDES = {"ETERNAL": "ZOMATO"}
+AMBIGUOUS_TICKERS = {
+    "ABB",
+    "BEL",
+    "DLF",
+    "GAIL",
+    "HAL",
+    "ITC",
+    "LT",
+    "PNB",
+    "TCS",
+    "VBL",
+}
+
+COMPANY_ALIASES: dict[str, tuple[str, ...]] = {
+    "RELIANCE": ("reliance industries", "jio", "mukesh ambani"),
+    "INFY": ("infosys",),
+    "TCS": ("tata consultancy services",),
+    "SBIN": ("state bank of india", "sbi"),
+    "ETERNAL": ("zomato", "eternal", "blinkit"),
+    "ITC": ("itc ltd", "itc limited"),
+    "ICICIBANK": ("icici bank",),
+    "WIPRO": ("wipro",),
+    "HDFCBANK": ("hdfc bank",),
+    "BAJFINANCE": ("bajaj finance",),
+    "TECHM": ("tech mahindra",),
+    "COALINDIA": ("coal india",),
+    "ADANIPORTS": ("adani ports",),
+    "NESTLEIND": ("nestle india",),
+    "SUNPHARMA": ("sun pharma", "sun pharmaceutical"),
+    "LT": ("larsen & toubro", "larsen and toubro", "l&t"),
+    "HAL": ("hindustan aeronautics",),
+    "TRENT": ("trent ltd", "trent limited", "westside"),
+    "MARUTI": ("maruti suzuki",),
+    "AXISBANK": ("axis bank",),
+    "BEL": ("bharat electronics",),
+    "ABB": ("abb india", "abb limited"),
+    "DLF": ("dlf limited", "dlf homes"),
+    "GAIL": ("gail india",),
+    "PNB": ("punjab national bank",),
+    "VBL": ("varun beverages",),
+}
+
+NOISE_TERMS = (
+    "litecoin", "bitcoin", "ethereum", "dogecoin", "cardano", "solana",
+    "stellar", "chainlink", "altcoin", "memecoin", "shiba inu",
+)
+MACRO_TERMS = (
+    "reserve bank of india",
+    "rbi",
+    "sebi",
+    "consumer price index",
+    "cpi inflation",
+    "inflation data",
+)
+
+logger = logging.getLogger(__name__)
+
+
+def _match_nse_symbols(headline: str) -> list[str]:
+    """Match headline to NSE equity tickers using strict word boundaries and company aliases."""
+    low = headline.lower()
+    if any(noise in low for noise in NOISE_TERMS):
+        return []
+
+    matched: list[str] = []
+    for sym in WATCHLIST:
+        aliases = COMPANY_ALIASES.get(sym, ())
+        alias_match = any(re.search(rf"\b{re.escape(alias)}\b", low) for alias in aliases)
+        if alias_match:
+            matched.append(sym)
+            continue
+        if sym in AMBIGUOUS_TICKERS:
+            continue
+        if re.search(rf"\b{re.escape(sym.lower())}\b", low):
+            matched.append(sym)
+    return matched
+
+
+def _feed_urls(symbols: list[str], chunk_size: int = 8) -> list[str]:
+    tickers = [
+        f"{YAHOO_TICKER_OVERRIDES.get(symbol, symbol)}.NS"
+        for symbol in symbols
+    ]
+    return [
+        "https://feeds.finance.yahoo.com/rss/2.0/headline?"
+        + urlencode({"s": ",".join(tickers[index : index + chunk_size])})
+        for index in range(0, len(tickers), chunk_size)
+    ]
+
 
 async def ingest_public_news():
     """
-    Fetches real public news for the watchlist from Yahoo Finance RSS.
-    Validates timestamps, extracts events, and adds them to the Event Radar DB.
+    Fetch real public news for tracked NSE leaders from Yahoo Finance RSS,
+    attribute cleanly using word boundaries, and score sentiment via AI Debate.
     """
-    # Yahoo Finance format: RELIANCE.NS
-    tickers = ",".join([f"{sym}.NS" for sym in WATCHLIST])
-    url = f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={tickers}"
-    
     try:
-        async with httpx.AsyncClient(timeout=10.0, headers={'User-Agent': 'Mozilla/5.0'}) as client:
-            response = await client.get(url)
-            response.raise_for_status()
-            content = response.content
-            
-        root = ET.fromstring(content)
-        channel = root.find("channel")
-        if channel is None:
-            return
-            
-        new_events = 0
-        for item in channel.findall("item"):
-            title = item.find("title").text if item.find("title") is not None else ""
-            link = item.find("link").text if item.find("link") is not None else ""
-            pubDate = item.find("pubDate").text if item.find("pubDate") is not None else ""
-            
-            # Map ticker back to symbol
-            # This is a naive mapping since Yahoo might not strictly tag the symbol in the item
-            # We'll check if our symbols appear in the title or if there's a symbol tag
-            matched_symbols = []
-            for sym in WATCHLIST:
-                if sym.lower() in title.lower() or sym in title:
-                    matched_symbols.append(sym)
-                    
-            if not matched_symbols:
-                # Fallback: maybe we can just assign it to all if it's macro? 
-                # Better to just skip if we can't attribute it to a specific symbol.
-                continue
-                
-            # Parse pubDate (RFC 2822 format)
-            try:
-                dt_tuple = email.utils.parsedate_tz(pubDate)
-                if dt_tuple:
-                    dt = datetime(*dt_tuple[:6], tzinfo=timezone.utc)
-                    iso_pub_date = dt.isoformat()
-                    dt_pub = dt
-                else:
-                    dt_pub = datetime.now(timezone.utc)
-                    iso_pub_date = dt_pub.isoformat()
-            except:
-                dt_pub = datetime.now(timezone.utc)
-                iso_pub_date = dt_pub.isoformat()
-                
-            retrieved_dt = datetime.now(timezone.utc)
-            delta = (retrieved_dt - dt_pub).total_seconds()
-            
-            # Point-in-Time Classification
-            if delta < 0:
-                # Weird future timestamp
-                availability_type = "UNKNOWN"
-                available_at = retrieved_dt.isoformat()
-            elif delta <= 3600:
-                # Fetched within an hour of publication -> We are running live
-                availability_type = "HISTORICAL_VERIFIED"
-                available_at = retrieved_dt.isoformat()
-            else:
-                # We are fetching old news today
-                availability_type = "CURRENTLY_RETRIEVED_HISTORICAL"
-                # To be absolutely unassailable, this is only available to our system NOW
-                available_at = retrieved_dt.isoformat()
+        async with httpx.AsyncClient(timeout=10.0, headers={"User-Agent": "Mozilla/5.0"}) as client:
+            semaphore = asyncio.Semaphore(3)
 
-            for sym in matched_symbols:
-                # Add to Event Radar
-                added = event_radar.add_event(
-                    symbol=sym,
-                    event_type="public_news",
-                    source="Yahoo Finance RSS",
-                    source_url=link,
-                    headline=title,
-                    published_at=iso_pub_date,
-                    credibility=0.85,
-                    is_simulated=False
+            async def fetch(url: str) -> bytes | None:
+                async with semaphore:
+                    try:
+                        response = await client.get(url)
+                        response.raise_for_status()
+                        return response.content
+                    except httpx.HTTPError as exc:
+                        logger.warning("NSE Yahoo RSS request failed: %s", exc)
+                        return None
+
+            feeds = await asyncio.gather(*(fetch(url) for url in _feed_urls(WATCHLIST)))
+
+        new_events = 0
+        seen_items: set[tuple[str, str, str]] = set()
+        for content in feeds:
+            if not content:
+                continue
+            try:
+                root = ET.fromstring(content)
+            except ET.ParseError as exc:
+                logger.warning("NSE Yahoo RSS feed returned invalid XML: %s", exc)
+                continue
+            channel = root.find("channel")
+            if channel is None:
+                continue
+
+            for item in channel.findall("item"):
+                title = item.findtext("title", default="").strip()
+                link = item.findtext("link", default="").strip()
+                pub_date = item.findtext("pubDate", default="").strip()
+                if not title:
+                    continue
+                dedupe_key = (title, link, pub_date)
+                if dedupe_key in seen_items:
+                    continue
+                seen_items.add(dedupe_key)
+
+                matched_symbols = _match_nse_symbols(title)
+                matched_macro = any(
+                    re.search(rf"\b{re.escape(term)}\b", title, flags=re.IGNORECASE)
+                    for term in MACRO_TERMS
                 )
-                if added:
-                    event_radar.update_event(added["event_id"], {
-                        "available_at": available_at,
-                        "availability_type": availability_type
-                    })
-                    new_events += 1
-                    
-        print(f"[RSS Ingestion] Successfully ingested {new_events} new public events.")
-    except Exception as e:
-        print(f"[RSS Ingestion] Error during ingestion: {e}")
+                if not matched_symbols and not matched_macro:
+                    continue
+
+                try:
+                    dt_tuple = email.utils.parsedate_tz(pub_date)
+                    dt_pub = (
+                        datetime(*dt_tuple[:6], tzinfo=timezone.utc)
+                        if dt_tuple
+                        else datetime.now(timezone.utc)
+                    )
+                except (TypeError, ValueError, OverflowError):
+                    dt_pub = datetime.now(timezone.utc)
+                iso_pub_date = dt_pub.isoformat()
+
+                retrieved_dt = datetime.now(timezone.utc)
+                delta = (retrieved_dt - dt_pub).total_seconds()
+                if delta < 0:
+                    availability_type = "UNKNOWN"
+                elif delta <= 3600:
+                    availability_type = "HISTORICAL_VERIFIED"
+                else:
+                    availability_type = "CURRENTLY_RETRIEVED_HISTORICAL"
+                available_at = retrieved_dt.isoformat()
+                event_symbols = list(matched_symbols)
+                if matched_macro:
+                    event_symbols.append("NIFTY50")
+
+                for sym in event_symbols:
+                    added = event_radar.add_event(
+                        symbol=sym,
+                        event_type="macro_news" if sym == "NIFTY50" else "public_news",
+                        source="Yahoo Finance",
+                        source_url=link,
+                        headline=title,
+                        published_at=iso_pub_date,
+                        credibility=0.85,
+                        is_simulated=False,
+                    )
+                    if added:
+                        scored = ai_debate_engine.analyze_catalyst_deterministic(
+                            added, {"candidate_direction": "LONG"}, ml_probability=0.55
+                        )
+                        event_radar.update_event(added["event_id"], {
+                            "available_at": available_at,
+                            "availability_type": availability_type,
+                            "sentiment_label": scored.get("sentiment_label", "NEUTRAL"),
+                            "impact_score": scored.get("impact_score", 0.0),
+                            "expectation_gap": scored.get("expectation_gap", "LOW"),
+                            "priced_in": scored.get("priced_in", "PARTIALLY"),
+                            "financial_impact": scored.get("sentiment_label", "NEUTRAL"),
+                            "status": "ANALYZED",
+                        })
+                        new_events += 1
+
+        return new_events
+    except (httpx.HTTPError, ET.ParseError, OSError) as exc:
+        logger.exception("NSE public-news ingestion failed: %s", exc)
+        return 0
+
 
 if __name__ == "__main__":
     asyncio.run(ingest_public_news())

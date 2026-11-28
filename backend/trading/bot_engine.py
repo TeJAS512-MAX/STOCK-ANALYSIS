@@ -10,6 +10,11 @@ from services.providers.upstox_market_data import get_live_quote
 
 AutoStrategyMode = Literal["swing_cnc", "hybrid", "intraday"]
 SWING_PROTECTIVE_STOP_PCT = -8.0
+SWING_TRAILING_ACTIVATION_PCT = 6.0
+SWING_TRAILING_LOCK_PCT = 1.0
+SWING_ENTRY_MAX_GAP_PCT = 2.5
+MAX_SWING_ENTRY_GAP_PCT = SWING_ENTRY_MAX_GAP_PCT
+SWING_TRAILING_ARM_PCT = SWING_TRAILING_ACTIVATION_PCT
 
 SYMBOL_SECTORS: Dict[str, str] = {
     "TCS": "IT", "INFY": "IT", "WIPRO": "IT", "HCLTECH": "IT", "TECHM": "IT",
@@ -69,6 +74,41 @@ def _is_nse_intraday_open(now_dt: datetime) -> bool:
         return False
     hm = ist.hour * 60 + ist.minute
     return (9 * 60 + 15) <= hm < (15 * 60 + 15)
+
+
+def _update_swing_trailing_stop(
+    position: Dict[str, Any],
+    entry_price: float,
+    current_price: float,
+) -> bool:
+    """Persist the peak and activate a breakeven-plus stop after a +6% run-up."""
+    if entry_price <= 0 or current_price <= 0:
+        return False
+    highest_price = round(
+        max(float(position.get("highest_price") or entry_price), current_price),
+        4,
+    )
+    trailing_active = bool(position.get("trailing_stop_active", False)) or (
+        highest_price >= entry_price * (1.0 + SWING_TRAILING_ACTIVATION_PCT / 100.0)
+    )
+    changed = (
+        position.get("highest_price") != highest_price
+        or position.get("trailing_stop_active") != trailing_active
+    )
+    position["highest_price"] = highest_price
+    position["trailing_stop_active"] = trailing_active
+    if trailing_active:
+        stop_price = round(entry_price * (1.0 + SWING_TRAILING_LOCK_PCT / 100.0), 4)
+        changed = changed or position.get("trailing_stop_price") != stop_price
+        position["trailing_stop_price"] = stop_price
+    return changed
+
+
+def _is_swing_entry_gap_acceptable(current_price: float, reference_close: float) -> bool:
+    if current_price <= 0 or reference_close <= 0:
+        return False
+    gap_pct = (current_price / reference_close - 1.0) * 100.0
+    return gap_pct <= SWING_ENTRY_MAX_GAP_PCT + 1e-9
 
 
 class AITradingEngine:
@@ -239,6 +279,7 @@ class AITradingEngine:
             SWING_REBALANCE_STEP,
             SWING_TOTAL_ALLOCATION_PCT,
             _load_ledger,
+            _save_ledger,
             record_swing_paper_tranche,
             refresh_daily_cache_from_upstox,
             resolve_swing_paper_tranche,
@@ -275,6 +316,7 @@ class AITradingEngine:
         pos_by_sym = {str(p.get("symbol", "")).upper(): p for p in positions}
         ledger = _load_ledger()
         open_tranches = [t for t in ledger.get("tranches", []) if t.get("status") == "open"]
+        ledger_changed = False
 
         for tranche in open_tranches:
             sessions_held = _trading_sessions_elapsed(str(tranche.get("entry_date", "")), now_dt)
@@ -299,10 +341,17 @@ class AITradingEngine:
 
                 entry_px = float(broker_pos.get("avg_price") or tpos.get("entry_close") or ltp)
                 pnl_pct = ((ltp - entry_px) / entry_px * 100.0) if entry_px > 0 else 0.0
+                ledger_changed = _update_swing_trailing_stop(tpos, entry_px, ltp) or ledger_changed
+                trailing_active = bool(tpos.get("trailing_stop_active", False))
 
                 reason = None
                 if sessions_held >= SWING_HORIZON_SESSIONS:
                     reason = f"15D_HORIZON_MATURED ({sessions_held} sessions)"
+                elif trailing_active and ltp <= float(tpos.get("trailing_stop_price", 0.0)):
+                    reason = (
+                        f"SWING_TRAILING_STOP (locked +{SWING_TRAILING_LOCK_PCT:.1f}% "
+                        f"after +{SWING_TRAILING_ACTIVATION_PCT:.1f}% peak)"
+                    )
                 elif pnl_pct <= SWING_PROTECTIVE_STOP_PCT:
                     reason = f"SWING_STOP_LOSS ({pnl_pct:.2f}% <= {SWING_PROTECTIVE_STOP_PCT:.1f}%)"
 
@@ -326,6 +375,9 @@ class AITradingEngine:
                         self.daily_realised_loss += min(0.0, realized)
                         summary["exited"].append({"symbol": sym, "qty": qty_to_sell, "price": ltp, "reason": reason, "pnl": realized})
                         self.add_log("INFO", f"[SWING EXIT] {sym} x{qty_to_sell} @ Rs.{ltp:.2f} | {reason} | PnL: Rs.{realized:.2f}")
+
+        if ledger_changed:
+            _save_ledger(ledger)
 
             if exit_prices and len(exit_prices) == sum(
                 1 for p in tranche.get("positions", []) if p.get("result") is None and pos_by_sym.get(str(p.get("symbol", "")).upper())
@@ -373,35 +425,68 @@ class AITradingEngine:
         existing_syms = {str(p.get("symbol", "")).upper() for p in current_positions}
         positions_map = {p.get("ticker", p.get("symbol")): p for p in current_positions}
         accepted_recs: List[dict] = []
+        accepted_sector_counts: Dict[str, int] = {}
 
-        for rec in scored.get("recommendations", [])[:SWING_MAX_POSITIONS]:
+        candidates = scored.get("all_ranked") or scored.get("recommendations", [])
+        for rec in candidates[: max(SWING_MAX_POSITIONS * 3, 20)]:
+            if len(accepted_recs) >= SWING_MAX_POSITIONS:
+                break
             sym = str(rec.get("symbol", "")).upper()
-            qty = int(rec.get("suggested_qty", 0))
-            if qty <= 0 or sym in existing_syms:
+            if (
+                not sym
+                or sym in existing_syms
+                or not rec.get("core_eligible", True)
+                or rec.get("direction") != "LONG"
+                or float(rec.get("predicted_15d_net_pct", 0.0)) <= 0.0
+            ):
                 continue
 
-            exec_price = float(rec["last_close"])
-            price_age = 0.0
+            sector = str(rec.get("sector") or SYMBOL_SECTORS.get(sym, "OTHER"))
+            held_in_sector = sum(
+                1
+                for position in current_positions
+                if SYMBOL_SECTORS.get(str(position.get("symbol", "")).upper(), "OTHER")
+                == sector
+            )
+            if held_in_sector + accepted_sector_counts.get(sector, 0) >= SWING_MAX_PER_SECTOR:
+                continue
+
+            last_close = float(rec.get("last_close") or 0.0)
+            if last_close <= 0:
+                self.add_log("WARN", f"[SWING ENTRY] Skipped {sym}: reference close is missing.")
+                continue
             try:
                 q = await get_live_quote(sym)
-                if float(q.get("ltp") or 0.0) > 0:
-                    exec_price = float(q["ltp"])
+                exec_price = float(q.get("ltp") or 0.0)
+                if exec_price <= 0:
+                    self.add_log("WARN", f"[SWING ENTRY] Skipped {sym}: live quote is unavailable.")
+                    continue
                 if q.get("timestamp"):
                     q_ts = datetime.fromisoformat(str(q["timestamp"]).replace("Z", "+00:00"))
                     price_age = max(0.0, (datetime.now(timezone.utc) - q_ts).total_seconds())
-            except Exception:
-                pass
+                else:
+                    price_age = float("inf")
+            except Exception as quote_exc:
+                self.add_log("WARN", f"[SWING ENTRY] Skipped {sym}: live quote failed ({quote_exc}).")
+                continue
 
-            sector = str(rec.get("sector") or SYMBOL_SECTORS.get(sym, "OTHER"))
+            opening_gap_pct = (exec_price / last_close - 1.0) * 100.0
+            if not _is_swing_entry_gap_acceptable(exec_price, last_close):
+                self.add_log(
+                    "INFO",
+                    f"[SWING ENTRY] Skipped {sym}: live gap +{opening_gap_pct:.2f}% exceeds "
+                    f"{SWING_ENTRY_MAX_GAP_PCT:.1f}%; checking next rank.",
+                )
+                continue
+
             sector_notional = sum(
                 abs(float(p.get("quantity", 0)) * float(p.get("current_price") or p.get("avg_price") or 0.0))
                 for p in current_positions
                 if SYMBOL_SECTORS.get(str(p.get("symbol", "")).upper(), "OTHER") == sector
             )
             sector_pct = (sector_notional / equity * 100.0) if equity > 0 else 0.0
-            # Re-adjust qty cleanly if live LTP differs from cached close
             budget = float(rec.get("suggested_budget_inr") or (equity * (SWING_TOTAL_ALLOCATION_PCT / SWING_MAX_POSITIONS / max_tranches) / 100.0))
-            qty = max(qty, int(budget / exec_price)) if exec_price > 0 else qty
+            qty = int(budget / exec_price) if exec_price > 0 else 0
             max_cap_qty = int((equity * (settings.max_position_size_pct / 100.0)) / exec_price) if exec_price > 0 else 0
             if max_cap_qty > 0:
                 qty = min(qty, max_cap_qty)
@@ -481,6 +566,7 @@ class AITradingEngine:
                     "INFO",
                     f"[SWING BUY] {sym} x{qty} @ Rs.{exec_price:.2f} | Est 15d net: +{rec['predicted_15d_net_pct']}% | RSI {rec['rsi14']}",
                 )
+                accepted_sector_counts[sector] = accepted_sector_counts.get(sector, 0) + 1
                 self.trade_journal.insert(0, {
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                     "market_mode": self.market_mode,
@@ -607,9 +693,14 @@ class AITradingEngine:
         if best and best["candidate_direction"] == "SHORT" and getattr(broker, "is_paper", False):
             best = None
 
+        long_breadth = sum(1 for f in valid_features if f.get("ema9", 0) > f.get("ema21", 0)) / max(1, len(valid_features))
+        if best and best.get("candidate_direction") == "LONG" and long_breadth < 0.45:
+            self.add_log("WARN", f"[INTRADAY BREADTH VETO] {best['symbol']} LONG vetoed (market breadth {long_breadth:.1%} < 45%).")
+            best = None
+
         if best and best["candidate_direction"] in ("LONG", "SHORT") and len(open_tokens) < max_positions:
             prob = ml_filter.predict(best)
-            ml_threshold = float(getattr(ml_filter, "approval_threshold", 0.6))
+            ml_threshold = max(0.62, float(getattr(ml_filter, "approval_threshold", 0.6)))
             if prob >= ml_threshold:
                 events = event_radar.fetch_recent_events(best["symbol"], include_simulated=False)
                 ev_to_analyze = events[0] if events else {"headline": "NO_CATALYST", "symbol": best["symbol"], "event_type": "NONE", "source": "NONE"}
