@@ -1,6 +1,8 @@
 """api/routes/signals.py — Real-time trade signals from Upstox Official NSE data."""
 import asyncio
+import os
 from datetime import datetime, time
+from time import monotonic
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends
@@ -12,6 +14,13 @@ from intelligence.stock_direction import get_candidate_status
 
 router = APIRouter()
 logger = get_logger("signals")
+
+_SIGNALS_LOCK = asyncio.Lock()
+_SIGNALS_CACHE: dict[str, object] = {"ts": 0.0, "payload": None}
+_SWING_LOCK = asyncio.Lock()
+_SWING_CACHE: dict[float, tuple[float, dict]] = {}
+_SIGNALS_TTL_SECONDS = 10.0
+_SWING_TTL_SECONDS = 20.0
 
 # Instruments the AI watches — must match upstox_market_data.INSTRUMENT_KEYS
 WATCHLIST = ['RELIANCE', 'INFY', 'TCS', 'SBIN', 'ZOMATO', 'ITC', 'ICICIBANK', 'WIPRO']
@@ -93,57 +102,70 @@ async def _analyze_symbol(
 @router.get("", summary="List live AI trade signals based on RSI/SMA analysis", dependencies=[Depends(require_api_access("read:signals"))])
 async def list_signals():
     """Fetches real candles for all watchlist stocks and returns live signals."""
-    try:
-        try:
-            direction_model = get_candidate_status()
-        except Exception:
-            logger.exception("Failed to load next-session model evaluation status")
-            direction_model = {"state": "unavailable"}
+    use_cache = "PYTEST_CURRENT_TEST" not in os.environ
+    if use_cache and _SIGNALS_CACHE["payload"] is not None:
+        if (monotonic() - float(_SIGNALS_CACHE["ts"])) < _SIGNALS_TTL_SECONDS:
+            return _SIGNALS_CACHE["payload"]
 
-        market_candles = None
-        if (
-            direction_model.get("state") == "qualified_research"
-            and direction_model.get("requires_market_context", False)
-        ):
+    async with _SIGNALS_LOCK:
+        if use_cache and _SIGNALS_CACHE["payload"] is not None:
+            if (monotonic() - float(_SIGNALS_CACHE["ts"])) < _SIGNALS_TTL_SECONDS:
+                return _SIGNALS_CACHE["payload"]
+        try:
             try:
-                from services.providers.upstox_market_data import get_daily_history_v3
-
-                market_candles = await get_daily_history_v3("NIFTY50", days_back=90)
+                direction_model = get_candidate_status()
             except Exception:
-                logger.exception("NIFTY50 market context is unavailable for predictions")
+                logger.exception("Failed to load next-session model evaluation status")
+                direction_model = {"state": "unavailable"}
 
-        tasks = [
-            _analyze_symbol(sym, market_candles)
-            if market_candles is not None
-            else _analyze_symbol(sym)
-            for sym in WATCHLIST
-        ]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-        signals = [r for r in results if isinstance(r, dict)]
-        signals.sort(key=lambda x: x["confidence"], reverse=True)
-        try:
-            from intelligence.swing_alpha import get_swing_status
+            market_candles = None
+            if (
+                direction_model.get("state") == "qualified_research"
+                and direction_model.get("requires_market_context", False)
+            ):
+                try:
+                    from services.providers.upstox_market_data import get_daily_history_v3
 
-            swing_model = get_swing_status()
+                    market_candles = await get_daily_history_v3("NIFTY50", days_back=90)
+                except Exception:
+                    logger.exception("NIFTY50 market context is unavailable for predictions")
+
+            tasks = [
+                _analyze_symbol(sym, market_candles)
+                if market_candles is not None
+                else _analyze_symbol(sym)
+                for sym in WATCHLIST
+            ]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            signals = [r for r in results if isinstance(r, dict)]
+            signals.sort(key=lambda x: x["confidence"], reverse=True)
+            try:
+                from intelligence.swing_alpha import get_swing_status
+
+                swing_model = get_swing_status()
+            except Exception:
+                swing_model = {"state": "unavailable", "swing_oos_ready": False}
+
+            payload = {
+                "signals": signals,
+                "direction_model": direction_model,
+                "swing_model": swing_model,
+                "scanned_at": datetime.now().isoformat(),
+                "source": "Upstox Official API (Real-time NSE)",
+            }
+            if use_cache:
+                _SIGNALS_CACHE["ts"] = monotonic()
+                _SIGNALS_CACHE["payload"] = payload
+            return payload
         except Exception:
-            swing_model = {"state": "unavailable", "swing_oos_ready": False}
-
-        return {
-            "signals": signals,
-            "direction_model": direction_model,
-            "swing_model": swing_model,
-            "scanned_at": datetime.now().isoformat(),
-            "source": "Upstox Official API (Real-time NSE)"
-        }
-    except Exception:
-        logger.exception("Failed to build live signal response")
-        return {
-            "signals": [],
-            "direction_model": {"state": "unavailable"},
-            "swing_model": {"state": "unavailable", "swing_oos_ready": False},
-            "scanned_at": datetime.now().isoformat(),
-            "source": "Upstox Official API (Real-time NSE)"
-        }
+            logger.exception("Failed to build live signal response")
+            return {
+                "signals": [],
+                "direction_model": {"state": "unavailable"},
+                "swing_model": {"state": "unavailable", "swing_oos_ready": False},
+                "scanned_at": datetime.now().isoformat(),
+                "source": "Upstox Official API (Real-time NSE)",
+            }
 
 
 @router.get("/swing", summary="Top 15-day CNC delivery swing alpha picks", dependencies=[Depends(require_api_access("read:signals"))])
@@ -153,13 +175,26 @@ async def list_swing_signals():
     from intelligence.swing_alpha import get_swing_status, score_latest_swing_universe
     from services.providers.upstox_market_data import INSTRUMENT_KEYS
 
-    capital = get_settings().paper_trading_initial_capital
-    scored = score_latest_swing_universe(capital=capital)
-    return {
-        **scored,
-        "universe_symbols": sorted(INSTRUMENT_KEYS.keys()),
-        "swing_model": get_swing_status(),
-    }
+    capital = round(float(get_settings().paper_trading_initial_capital), 2)
+    use_cache = "PYTEST_CURRENT_TEST" not in os.environ
+    cached = _SWING_CACHE.get(capital)
+    if use_cache and cached is not None and (monotonic() - cached[0]) < _SWING_TTL_SECONDS:
+        return cached[1]
+
+    async with _SWING_LOCK:
+        cached = _SWING_CACHE.get(capital)
+        if use_cache and cached is not None and (monotonic() - cached[0]) < _SWING_TTL_SECONDS:
+            return cached[1]
+
+        scored = await asyncio.to_thread(score_latest_swing_universe, capital=capital)
+        payload = {
+            **scored,
+            "universe_symbols": sorted(INSTRUMENT_KEYS.keys()),
+            "swing_model": get_swing_status(),
+        }
+        if use_cache:
+            _SWING_CACHE[capital] = (monotonic(), payload)
+        return payload
 
 
 @router.get("/quote/{symbol}", summary="Fetch live Upstox quote and metadata for any registered NSE symbol", dependencies=[Depends(require_api_access("read:signals"))])

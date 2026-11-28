@@ -57,8 +57,8 @@ export default function DashboardPage() {
   const [cmdOpen, setCmdOpen] = useState(false)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
   
-  // Poll the backend every 3 seconds
-  const { data, isValidating } = useSWR(`${API_BASE}/api/v1/signals`, fetcher, { refreshInterval: 3000 })
+  // Poll live signals every 12s (aligned with backend cache so polls never overlap)
+  const { data, isValidating } = useSWR(`${API_BASE}/api/v1/signals`, fetcher, { refreshInterval: 12000 })
   const liveSignals = data?.signals || []
   
   useEffect(() => {
@@ -229,8 +229,19 @@ export default function DashboardPage() {
                 {/* Engine Toggle Button */}
                 <button 
                   onClick={async () => {
-                    const res = await fetch(`${API_BASE}/api/v1/bot/${engineStatus?.is_running ? 'stop' : 'start'}`, { method: 'POST' });
-                    if(res.ok) mutateEngineStatus();
+                    try {
+                      const nextState = !engineStatus?.is_running
+                      const res = await fetch(`${API_BASE}/api/v1/bot/${engineStatus?.is_running ? 'stop' : 'start'}`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: nextState ? JSON.stringify({ market_mode: 'stocks' }) : undefined,
+                      })
+                      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+                      await mutateEngineStatus()
+                      setToastMsg(nextState ? 'AI Trading Engine started (Stocks · Paper)' : 'AI Trading Engine stopped')
+                    } catch {
+                      setToastMsg('Failed to toggle AI Trading Engine')
+                    }
                   }}
                   className={clsx("px-4 py-2 rounded-lg text-xs font-bold uppercase tracking-wider flex items-center gap-2 transition-colors border shadow-sm", 
                     engineStatus?.is_running 

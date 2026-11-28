@@ -477,10 +477,17 @@ export function QuickOrderModal({
   useEffect(() => {
     let alive = true
     setQuote(null)
+    setError(null)
     fetch(`${API_BASE}/api/v1/signals/quote/${encodeURIComponent(sym)}`)
-      .then((r) => r.json())
+      .then(async (r) => {
+        const d = await r.json().catch(() => ({}))
+        if (!r.ok) throw new Error(d?.detail || `Quote HTTP ${r.status}`)
+        return d
+      })
       .then((d) => { if (alive && d?.ltp) setQuote(Number(d.ltp)) })
-      .catch(() => {})
+      .catch((err) => {
+        if (alive) setError(err?.message || 'Unable to load live quote')
+      })
     return () => { alive = false }
   }, [sym])
 

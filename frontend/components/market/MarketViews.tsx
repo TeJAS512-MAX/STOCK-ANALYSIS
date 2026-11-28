@@ -9,10 +9,17 @@ import {
   Key, CheckCircle, XCircle, RefreshCw
 } from 'lucide-react'
 import clsx from 'clsx'
-import useSWR from 'swr'
+import useSWR, { mutate as globalMutate } from 'swr'
 import { API_BASE } from '@/lib/config'
 
-export const fetcher = (url: string) => fetch(url, { cache: 'no-store' }).then((res) => res.json())
+export const fetcher = async (url: string) => {
+  const res = await fetch(url, { cache: 'no-store' })
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}))
+    throw new Error(errBody?.detail || errBody?.message || `HTTP ${res.status}`)
+  }
+  return res.json()
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
@@ -1052,8 +1059,12 @@ export function LivePositions() {
   const syncLiveQuotes = async () => {
     setSyncingMtm(true)
     try {
-      await fetch(`${API_BASE}/api/v1/bot/swing/mark-to-market`, { method: 'POST' })
-      await mutate()
+      const res = await fetch(`${API_BASE}/api/v1/bot/swing/mark-to-market`, { method: 'POST' })
+      if (res.ok) {
+        await mutate()
+        globalMutate(`${API_BASE}/api/v1/portfolio`)
+        globalMutate(`${API_BASE}/api/v1/bot/swing/ledger`)
+      }
     } catch {
       // keep silent error handling
     }
