@@ -253,6 +253,18 @@ async def ask_signal_get(
     return await answer_stock_question(q, symbol=symbol, exchange=exchange, capital=capital)
 
 
+@router.get("/deep-quant", summary="PyTorch TemporalAlphaPatchNet predictions and 90% Conformal Uncertainty bands", dependencies=[Depends(require_api_access("read:signals"))])
+async def get_deep_quant_signals():
+    from intelligence.deep_quant_net import get_deep_quant_status, predict_deep_swing_for_universe
+
+    preds = await asyncio.to_thread(predict_deep_swing_for_universe)
+    ranked = sorted(preds.values(), key=lambda x: x["deep_pred_15d_pct"], reverse=True)
+    return {
+        "status": get_deep_quant_status(),
+        "ranked_predictions": ranked,
+    }
+
+
 @router.get("/{thesis_id}", summary="Get trade thesis detail", dependencies=[Depends(require_api_access("read:signals"))])
 async def get_thesis(thesis_id: str):
     return {"thesis_id": thesis_id, "status": "not_yet_implemented"}

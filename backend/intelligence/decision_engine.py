@@ -541,6 +541,15 @@ async def answer_stock_question(
     }
     gemini_reply = _optional_gemini_qa_answer(query, compact_context)
 
+    deep_entry: Dict[str, Any] = {}
+    try:
+        from intelligence.deep_quant_net import predict_deep_swing_for_universe
+
+        deep_all = predict_deep_swing_for_universe()
+        deep_entry = deep_all.get(resolved_sym, {})
+    except Exception:
+        deep_entry = {}
+
     return {
         "query": query,
         "symbol": resolved_sym,
@@ -593,6 +602,7 @@ async def answer_stock_question(
                 "models_loaded": sorted(ml_filter.models.keys()) if getattr(ml_filter, "models", None) else [],
             },
             "daily_direction": daily_status,
+            "deep_quant_pytorch": deep_entry or None,
             "news_debate": {
                 "headline": ev.get("headline", "NO_CATALYST"),
                 "decision": debate.get("final_decision"),

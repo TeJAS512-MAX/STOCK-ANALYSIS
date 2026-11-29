@@ -20,7 +20,7 @@ import {
   TradeSignalsView, OrderBookView, PortfolioView, RiskMonitorView,
   TokenSettingsView, NewsSection, TradingBotView, LivePositions,
   AITerminalView, OpportunitiesView,
-  PaperValidationView, RobustnessView, AskAiOraclePanel,
+  PaperValidationView, RobustnessView, AskAiOraclePanel, AIQuantChatView,
 } from '@/components/market/MarketViews'
 import {
   MarketOverviewView, EventRadarView, CompanyIntelView, CausalMapView,
@@ -34,6 +34,7 @@ import {
 
 const QUICK_NAV_ITEMS = [
   { id: 'dashboard', label: 'Overview & Hero Desk' },
+  { id: 'ai_chat', label: 'AI Quant Chat & PyTorch Conformal' },
   { id: 'overview', label: 'NSE Market Screener (67 Stocks)' },
   { id: 'opportunities', label: 'AI Swing Opportunities' },
   { id: 'signals', label: 'Trade Signals Feed' },
@@ -528,6 +529,7 @@ export default function DashboardPage() {
           )}
 
           {activePage === 'positions' && <LivePositions />}
+          {activePage === 'ai_chat' && <AIQuantChatView onQuickTrade={(sym) => setQuickTradeSymbol(sym)} />}
           {activePage === 'signals' && <TradeSignalsView />}
           {activePage === 'ai_terminal' && <AITerminalView />}
           {activePage === 'opportunities' && <OpportunitiesView />}

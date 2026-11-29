@@ -151,6 +151,7 @@ export function Sidebar({ active, onNavigate }: { active: string; onNavigate: (i
       title: 'Workspace',
       items: [
         { id: 'dashboard',  label: 'Overview',        icon: LayoutDashboard },
+        { id: 'ai_chat',    label: 'AI Quant Chat',   icon: BrainCircuit },
         { id: 'overview',   label: 'Market Screener', icon: Activity },
         { id: 'positions',  label: 'Holdings',        icon: Briefcase },
         { id: 'orders',     label: 'Orders',          icon: ListOrdered },
@@ -1877,6 +1878,215 @@ export function AskAiOraclePanel({ onQuickTrade }: { onQuickTrade?: (symbol: str
         </div>
       )}
     </section>
+  )
+}
+
+export function AIQuantChatView({ onQuickTrade }: { onQuickTrade?: (symbol: string) => void }) {
+  const [sessionId] = useState(() => `sess_${Date.now()}`)
+  const [messages, setMessages] = useState<any[]>([])
+  const [input, setInput] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const { data: deepQuant } = useSWR(`${API_BASE}/api/v1/signals/deep-quant`, fetcher, { refreshInterval: 30000 })
+
+  const sendMessage = async (preset?: string) => {
+    const text = (preset ?? input).trim()
+    if (!text || loading) return
+    if (!preset) setInput('')
+    setError(null)
+    const userMsg = { role: 'user', text, timestamp: new Date().toISOString() }
+    setMessages((prev) => [...prev, userMsg])
+    setLoading(true)
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: text, session_id: sessionId }),
+      })
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        throw new Error(err?.detail || `HTTP ${res.status}`)
+      }
+      const data = await res.json()
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          text: data.reply,
+          nlp: data.nlp,
+          tools_run: data.tools_run || [],
+          cards: data.cards || {},
+          answer_source: data.answer_source,
+          timestamp: data.timestamp,
+        },
+      ])
+    } catch (e: any) {
+      setError(e?.message || 'Chat request failed')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const dqStatus = deepQuant?.status || {}
+  const confCal = dqStatus?.conformal_calibration || {}
+
+  return (
+    <div className="space-y-4">
+      <div className="card p-5 border border-blue-200/70 bg-gradient-to-r from-white via-blue-50/40 to-indigo-50/30">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <BrainCircuit size={18} className="text-blue-600" />
+              Agentic NLP Quant Chat · PyTorch Conformal Oracle
+            </h2>
+            <p className="text-xs text-slate-600 mt-0.5">
+              Multi-turn financial NLP + tool-calling across PyTorch TemporalAlphaPatchNet (90% Conformal Intervals), 6-model GPU+CPU ML Tribunal, 66-stock 15d Swing CNC, Event Radar &amp; Counterfactuals
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2 text-[11px] font-mono">
+            <span className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700">
+              PyTorch: {dqStatus?.torch_version || 'installed'} · {dqStatus?.state === 'ready' ? 'ACTIVE' : 'WARMING'}
+            </span>
+            {confCal?.blind_holdout_empirical_coverage_pct != null && (
+              <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700">
+                90% Conformal Cov: {confCal.blind_holdout_empirical_coverage_pct}%
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2 mt-3">
+          {[
+            'Compare RELIANCE vs COFORGE vs TCS for 15 days',
+            'Should I buy RELIANCE with 50k capital?',
+            'What is its PyTorch conformal 90% range and counterfactual?',
+            'Audit my portfolio, Profit Factor, and intraday readiness gates',
+          ].map((prompt) => (
+            <button
+              key={prompt}
+              type="button"
+              onClick={() => sendMessage(prompt)}
+              className="text-xs px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 hover:border-blue-400 hover:text-blue-700 transition-colors shadow-sm"
+            >
+              {prompt}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="card p-5 space-y-4 min-h-[420px] flex flex-col justify-between">
+        <div className="space-y-4 overflow-y-auto max-h-[560px] pr-1">
+          {messages.length === 0 ? (
+            <div className="text-center py-14 text-slate-500 space-y-2">
+              <BrainCircuit size={36} className="mx-auto text-blue-500/60" />
+              <p className="text-sm font-medium text-slate-700">Ask any multi-turn NSE/BSE trading, PyTorch Conformal uncertainty, comparison, or portfolio question.</p>
+              <p className="text-xs text-slate-500">Session memory keeps context across follow-up questions like &quot;What about its stop loss?&quot; or &quot;Why NO TRADE?&quot;.</p>
+            </div>
+          ) : (
+            messages.map((m, idx) => (
+              <div key={idx} className={clsx('rounded-2xl p-4 border', m.role === 'user' ? 'bg-blue-600 text-white border-blue-600 ml-8' : 'bg-slate-50/90 text-slate-800 border-slate-200 mr-4 space-y-3')}>
+                <div className="flex items-center justify-between gap-2 text-[11px] opacity-80 mb-1">
+                  <span className="font-semibold uppercase tracking-wider">{m.role === 'user' ? 'You' : 'Quant NLP Agent'}</span>
+                  {m.tools_run?.length > 0 && (
+                    <span className="font-mono text-[10px]">Tools: {m.tools_run.join(' · ')}</span>
+                  )}
+                </div>
+                <p className="text-xs whitespace-pre-line leading-relaxed">{m.text}</p>
+
+                {m.cards?.comparison_table?.length > 0 && (
+                  <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-slate-500">
+                        <tr>
+                          {['Symbol', 'Verdict', 'LTP', '15d Swing', 'PyTorch Deep', '90% Conformal Range', 'SL / Target', 'ML %'].map((h) => (
+                            <th key={h} className="px-3 py-2 font-semibold">{h}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {m.cards.comparison_table.map((r: any) => (
+                          <tr key={r.symbol} className="border-t border-slate-100">
+                            <td className="px-3 py-2 font-bold text-slate-900">{r.symbol}</td>
+                            <td className="px-3 py-2 font-mono">{r.verdict}</td>
+                            <td className="px-3 py-2 font-mono">₹{r.ltp}</td>
+                            <td className="px-3 py-2 font-mono">{r.swing_15d_net_pct != null ? `${r.swing_15d_net_pct > 0 ? '+' : ''}${r.swing_15d_net_pct}%` : '--'}</td>
+                            <td className="px-3 py-2 font-mono">{r.deep_pred_15d_pct != null ? `${r.deep_pred_15d_pct > 0 ? '+' : ''}${r.deep_pred_15d_pct}%` : '--'}</td>
+                            <td className="px-3 py-2 font-mono">
+                              {r.conformal_low_90_pct != null ? `[${r.conformal_low_90_pct > 0 ? '+' : ''}${r.conformal_low_90_pct}%, ${r.conformal_high_90_pct > 0 ? '+' : ''}${r.conformal_high_90_pct}%]` : '--'}
+                            </td>
+                            <td className="px-3 py-2 font-mono">₹{r.stop_loss} / ₹{r.target}</td>
+                            <td className="px-3 py-2 font-mono">{r.ml_prob_pct != null ? `${r.ml_prob_pct}%` : '--'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {m.cards?.trade_plan && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white border border-slate-200 px-3.5 py-2.5 text-xs">
+                    <div className="flex flex-wrap gap-3 font-mono">
+                      <span><strong>{m.cards.trade_plan.symbol}</strong> ({m.cards.trade_plan.verdict})</span>
+                      <span>Entry ₹{m.cards.trade_plan.levels?.entry_price_inr}</span>
+                      <span className="text-rose-600">SL ₹{m.cards.trade_plan.levels?.stop_loss_inr}</span>
+                      <span className="text-emerald-600">Target ₹{m.cards.trade_plan.levels?.target_price_inr}</span>
+                      <span>Qty {m.cards.trade_plan.levels?.suggested_qty}</span>
+                    </div>
+                    {onQuickTrade && (
+                      <button
+                        type="button"
+                        onClick={() => onQuickTrade(m.cards.trade_plan.symbol)}
+                        className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-semibold hover:bg-slate-800"
+                      >
+                        Quick Order →
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {m.cards?.deep_quant_conformal && (
+                  <div className="rounded-xl bg-indigo-50/70 border border-indigo-200 px-3.5 py-2 text-[11px] font-mono text-indigo-900">
+                    PyTorch TemporalAlphaPatchNet ({m.cards.deep_quant_conformal.symbol}): Point {m.cards.deep_quant_conformal.deep_pred_15d_pct > 0 ? '+' : ''}{m.cards.deep_quant_conformal.deep_pred_15d_pct}% · 90% Conformal Interval [{m.cards.deep_quant_conformal.conformal_low_90_pct > 0 ? '+' : ''}{m.cards.deep_quant_conformal.conformal_low_90_pct}%, {m.cards.deep_quant_conformal.conformal_high_90_pct > 0 ? '+' : ''}{m.cards.deep_quant_conformal.conformal_high_90_pct}%] · Abstain={String(m.cards.deep_quant_conformal.uncertainty_abstain)}
+                  </div>
+                )}
+
+                {m.cards?.counterfactual && (
+                  <div className="rounded-xl bg-amber-50/70 border border-amber-200 px-3.5 py-2 text-[11px] text-amber-900">
+                    <strong>Counterfactual Flip Conditions:</strong> {(m.cards.counterfactual.flip_conditions || []).join(' · ')}
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+
+        {error && <p className="text-xs text-rose-600 font-medium">{error}</p>}
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            sendMessage()
+          }}
+          className="flex gap-2 pt-2 border-t border-slate-100"
+        >
+          <input
+            type="text"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder="Ask multi-turn questions: Compare stocks, Conformal intervals, Stop-Loss, Counterfactuals, Portfolio..."
+            className="flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+          />
+          <button
+            type="submit"
+            disabled={loading || !input.trim()}
+            className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5"
+          >
+            {loading ? <RefreshCw size={13} className="animate-spin" /> : <Zap size={13} />}
+            {loading ? 'Thinking...' : 'Send'}
+          </button>
+        </form>
+      </div>
+    </div>
   )
 }
 

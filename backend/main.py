@@ -88,13 +88,14 @@ app.add_exception_handler(Exception, generic_exception_handler)
 
 # ── Routers ──────────────────────────────────────────────────
 
-from api.routes import health, signals, portfolio, bot, orders, news, finance
+from api.routes import health, signals, portfolio, bot, orders, news, finance, chat
 from api.routes.token import router as token_router
 from api.routes.auth import router as auth_router
 
 app.include_router(health.router, tags=["Health"])
 app.include_router(auth_router, prefix="/api/v1/auth", tags=["Auth"])
 app.include_router(signals.router, prefix="/api/v1/signals", tags=["Signals"])
+app.include_router(chat.router, prefix="/api/v1/chat", tags=["AI Chat"])
 app.include_router(portfolio.router, prefix="/api/v1/portfolio", tags=["Portfolio"])
 app.include_router(bot.router, prefix="/api/v1/bot", tags=["Bot"])
 app.include_router(orders.router, prefix="/api/v1/orders", tags=["Orders"])
