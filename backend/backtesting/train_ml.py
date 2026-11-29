@@ -33,7 +33,7 @@ def build_triple_barrier_dataset(
     parts = []
 
     for symbol, candles in historical_data.items():
-        if not candles:
+        if not candles or symbol.upper() == "NIFTY50":
             continue
         frame = _compute_features_for_df(pd.DataFrame(candles).copy()).reset_index(drop=True)
         n = len(frame) - horizon_bars

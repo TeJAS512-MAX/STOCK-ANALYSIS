@@ -143,7 +143,11 @@ async def get_candles(
     Fetch OHLCV candles from Upstox for a given symbol.
     Returns a list of dicts with keys: timestamp, open, high, low, close, volume
     """
-    instrument_key = INSTRUMENT_KEYS.get(symbol.upper())
+    normalized_symbol = symbol.upper()
+    instrument_key = (
+        INSTRUMENT_KEYS.get(normalized_symbol)
+        or MARKET_CONTEXT_INSTRUMENT_KEYS.get(normalized_symbol)
+    )
     if not instrument_key:
         raise ValueError(f"Unknown symbol: {symbol}. Add it to INSTRUMENT_KEYS.")
 

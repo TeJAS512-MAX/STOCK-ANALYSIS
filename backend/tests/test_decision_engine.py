@@ -372,3 +372,25 @@ def test_gap_down_stop_fills_at_open_not_stop_price(monkeypatch):
     res = eng.run_backtest({"TEST": candles}, use_phase1=True, use_ml_filter=False, initial_capital=50_000.0)
     assert res["total_trades"] >= 1
     assert res["trade_pnls"][-1] < -200.0
+
+
+def test_triple_barrier_dataset_skips_nifty50_index():
+    from datetime import datetime, timedelta, timezone
+    from backtesting.train_ml import build_triple_barrier_dataset
+
+    base = datetime(2026, 1, 1, 9, 15, tzinfo=timezone.utc)
+    bars = [
+        {
+            "timestamp": (base + timedelta(minutes=30 * i)).isoformat(),
+            "open": 100.0 + i * 0.1,
+            "high": 101.0 + i * 0.1,
+            "low": 99.0 + i * 0.1,
+            "close": 100.5 + i * 0.1,
+            "volume": 5000.0,
+        }
+        for i in range(60)
+    ]
+    df = build_triple_barrier_dataset({"NIFTY50": bars, "RELIANCE": bars})
+    assert not df.empty
+    assert "NIFTY50" not in set(df["symbol"])
+    assert set(df["symbol"]) == {"RELIANCE"}

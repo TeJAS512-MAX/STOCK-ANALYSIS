@@ -687,7 +687,10 @@ class AITradingEngine:
                         return None
                     return None
 
-        raw_results = await asyncio.gather(*[fetch(s) for s in instruments])
+        fetch_symbols = list(instruments.keys())
+        if "NIFTY50" not in instruments:
+            fetch_symbols.append("NIFTY50")
+        raw_results = await asyncio.gather(*[fetch(s) for s in fetch_symbols])
         all_features = [r for r in raw_results if r is not None]
         if not all_features:
             self.add_log("WARN", "[INTRADAY] No 30m candles returned yet.")

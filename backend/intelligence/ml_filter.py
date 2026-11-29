@@ -221,7 +221,7 @@ class MLQualityFilter:
             else (0.37, 0.39, 0.41, 0.45)
         )
         min_signals = 5
-        best_threshold = candidate_thresholds[0]
+        best_threshold = candidate_thresholds[-1] if mode == "standard" else candidate_thresholds[0]
         best_score = float("-inf")
         for th in candidate_thresholds:
             selected = validation_probabilities >= th

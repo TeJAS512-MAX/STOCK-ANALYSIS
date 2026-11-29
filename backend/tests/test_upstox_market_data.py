@@ -102,3 +102,31 @@ async def test_daily_candle_requests_respect_upstox_one_year_limit(monkeypatch):
     to_date = datetime.strptime(parts[-2], "%Y-%m-%d").date()
     from_date = datetime.strptime(parts[-1], "%Y-%m-%d").date()
     assert to_date - from_date == timedelta(days=365)
+
+
+@pytest.mark.asyncio
+async def test_get_candles_resolves_nifty50_market_context_key(monkeypatch):
+    requested_urls = []
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"data": {"candles": [["2026-11-27T15:00:00+05:30", 24000, 24050, 23980, 24020, 100]]}}
+
+    class Client:
+        async def get(self, url, headers):
+            requested_urls.append(url)
+            return Response()
+
+    @asynccontextmanager
+    async def client_factory(timeout):
+        yield Client()
+
+    monkeypatch.setattr(mod, "_get_headers", lambda: {})
+    monkeypatch.setattr(mod.httpx, "AsyncClient", client_factory)
+
+    candles = await mod.get_candles("NIFTY50", interval="30m", days_back=5)
+    assert len(candles) == 1
+    assert "NSE_INDEX|Nifty 50" in requested_urls[0]

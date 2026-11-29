@@ -1,5 +1,5 @@
 {
-  "approval_threshold": 0.58,
+  "approval_threshold": 0.6,
   "training_mode": "standard",
   "feature_cols": [
     "rsi",
@@ -21,13 +21,13 @@
     "hour_ist",
     "direction"
   ],
-  "training_rows": 92766,
-  "validation_rows": 23192,
-  "validation_accuracy": 0.6895,
-  "validation_selected_signals": 97,
-  "validation_selected_win_rate": 0.4536,
+  "training_rows": 164102,
+  "validation_rows": 41026,
+  "validation_accuracy": 0.6906,
+  "validation_selected_signals": 107,
+  "validation_selected_win_rate": 0.4206,
   "class_balance": {
-    "wins": 34406,
-    "losses": 81552
+    "wins": 61093,
+    "losses": 144035
   }
 }
