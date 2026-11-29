@@ -177,6 +177,7 @@ async def ingest_public_news():
             feeds = await asyncio.gather(*(fetch(url) for url in _feed_urls(WATCHLIST)))
 
         new_events = 0
+        llm_budget = 3
         seen_items: set[tuple[str, str, str]] = set()
         for content in feeds:
             if not content:
@@ -246,13 +247,21 @@ async def ingest_public_news():
                     )
                     if added:
                         veto_msg = ai_debate_engine._hard_veto_reason(title)
-                        scored = (
-                            ai_debate_engine._no_trade_result(veto_msg)
-                            if veto_msg
-                            else ai_debate_engine.analyze_catalyst_deterministic(
+                        if veto_msg:
+                            scored = ai_debate_engine._no_trade_result(veto_msg)
+                        elif llm_budget > 0:
+                            llm_budget -= 1
+                            scored = ai_debate_engine.analyze_event(
                                 added, {"candidate_direction": "LONG"}, ml_probability=0.55
                             )
-                        )
+                            if scored.get("what_changed") == "Catalyst LLM unavailable or returned invalid output.":
+                                scored = ai_debate_engine.analyze_catalyst_deterministic(
+                                    added, {"candidate_direction": "LONG"}, ml_probability=0.55
+                                )
+                        else:
+                            scored = ai_debate_engine.analyze_catalyst_deterministic(
+                                added, {"candidate_direction": "LONG"}, ml_probability=0.55
+                            )
                         event_radar.update_event(added["event_id"], {
                             "available_at": available_at,
                             "availability_type": availability_type,
@@ -262,6 +271,9 @@ async def ingest_public_news():
                             "priced_in": scored.get("priced_in", "PARTIALLY"),
                             "financial_impact": scored.get("sentiment_label", "NEUTRAL"),
                             "final_decision": scored.get("final_decision", "WATCH"),
+                            "bull_case": scored.get("bull_case", ""),
+                            "bear_case": scored.get("bear_case", ""),
+                            "what_changed": scored.get("what_changed", ""),
                             "vetoed": bool(veto_msg),
                             "status": "ANALYZED",
                         })

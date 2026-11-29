@@ -61,3 +61,60 @@ def test_unrecognized_headline_and_malformed_llm_output_fail_closed(monkeypatch)
 
 def test_llm_response_requires_complete_typed_schema() -> None:
     assert AIDebateEngine._validate_llm_response({"final_decision": "TRADE"}) is None
+
+
+def test_gemini_fallback_chain_returns_validated_response(monkeypatch) -> None:
+    import json
+
+    class _FakeResp:
+        def __init__(self, body: dict) -> None:
+            self._body = json.dumps(body).encode("utf-8")
+
+        def read(self) -> bytes:
+            return self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    calls: list[str] = []
+    valid_payload = {
+        "what_changed": "Infosys won multi-year cloud contract.",
+        "is_material": True,
+        "expectation_gap": "MEDIUM",
+        "priced_in": "NOT_PRICED_IN",
+        "bull_case": "Recurring digital revenue growth.",
+        "bear_case": "Execution margin risk.",
+        "invalidation_risk": "Client delay.",
+        "meta_confidence": 0.78,
+        "quant_alignment": "SUPPORTS",
+        "sentiment_label": "POSITIVE",
+        "impact_score": 0.72,
+        "final_decision": "TRADE",
+    }
+
+    def fake_urlopen(req, timeout=6.0):
+        calls.append(req.full_url)
+        if "gemini-3.5-flash" in req.full_url:
+            raise OSError("503 high demand")
+        return _FakeResp({"candidates": [{"content": {"parts": [{"text": json.dumps(valid_payload)}]}}]})
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash")
+    monkeypatch.setenv("ALLOW_LIVE_LLM_IN_TESTS", "1")
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+
+    engine = AIDebateEngine()
+    res = engine.analyze_event(
+        {"symbol": "INFY", "headline": "Infosys announces major digital deal"},
+        {"candidate_direction": "LONG", "rsi": 52.0, "return_20": 3.0},
+        ml_probability=0.72,
+    )
+    assert res["final_decision"] == "TRADE"
+    assert res["sentiment_label"] == "POSITIVE"
+    assert len(calls) >= 2
+    assert any("gemini-flash-lite-latest" in u for u in calls)
+

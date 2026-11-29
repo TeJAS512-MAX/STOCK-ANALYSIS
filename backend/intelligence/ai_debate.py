@@ -6,6 +6,8 @@ import logging
 import math
 import os
 import re
+import time
+import urllib.error
 import urllib.request
 from typing import Any, Dict
 
@@ -62,6 +64,29 @@ HARD_VETO_PATTERNS = (
     r"\b(?:earnings|results|revenue|profit|guidance|estimates)\b.{0,60}\b(?:miss(?:es|ed)?|below expectations|slump(?:s|ed)?|falls? sharply|cuts?)\b",
 )
 
+GEMINI_RESPONSE_SCHEMA: Dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "what_changed": {"type": "STRING"},
+        "is_material": {"type": "BOOLEAN"},
+        "expectation_gap": {"type": "STRING", "enum": ["HIGH", "MEDIUM", "LOW", "UNKNOWN"]},
+        "priced_in": {"type": "STRING", "enum": ["HIGHLY", "PARTIALLY", "NOT_PRICED_IN", "UNKNOWN"]},
+        "bull_case": {"type": "STRING"},
+        "bear_case": {"type": "STRING"},
+        "invalidation_risk": {"type": "STRING"},
+        "meta_confidence": {"type": "NUMBER", "description": "Float strictly between 0.0 and 1.0"},
+        "quant_alignment": {"type": "STRING", "enum": ["SUPPORTS", "CONTRADICTS", "NEUTRAL"]},
+        "sentiment_label": {"type": "STRING", "enum": ["POSITIVE", "NEUTRAL", "NEGATIVE"]},
+        "impact_score": {"type": "NUMBER", "description": "Normalized impact score float strictly between 0.0 and 1.0"},
+        "final_decision": {"type": "STRING", "enum": ["TRADE", "WATCH", "NO_TRADE"]},
+    },
+    "required": [
+        "what_changed", "is_material", "expectation_gap", "priced_in",
+        "bull_case", "bear_case", "invalidation_risk", "meta_confidence",
+        "quant_alignment", "sentiment_label", "impact_score", "final_decision",
+    ],
+}
+
 LLM_REQUIRED_FIELDS = {
     "what_changed": str,
     "is_material": bool,
@@ -87,6 +112,8 @@ class AIDebateEngine:
 
     def __init__(self):
         self.live_news_cache: Dict[str, str] = {}
+        self._llm_cache: Dict[str, Dict[str, Any]] = {}
+        self._gemini_cooldown_until: float = 0.0
 
     @staticmethod
     def _hard_veto_reason(headline: str) -> str | None:
@@ -150,8 +177,9 @@ class AIDebateEngine:
             f"Technicals: RSI={symbol_context.get('rsi', symbol_context.get('rsi14', 50))}, "
             f"Ret5={symbol_context.get('return_5', 0):.2f}%, Ret20={symbol_context.get('return_20', symbol_context.get('ret_20', 0)):.2f}%, "
             f"VolRatio={symbol_context.get('vol_ratio', 1.0):.2f}x\n"
-            'Return strict JSON with keys: what_changed, is_material, expectation_gap, priced_in, '
-            'bull_case, bear_case, invalidation_risk, meta_confidence, quant_alignment, sentiment_label, impact_score, final_decision.'
+            "Return strict JSON (keep text fields concise under 25 words; meta_confidence and impact_score MUST be floats strictly in [0.0, 1.0]) with keys: "
+            "what_changed, is_material, expectation_gap, priced_in, "
+            "bull_case, bear_case, invalidation_risk, meta_confidence, quant_alignment, sentiment_label, impact_score, final_decision."
         )
 
     def _optional_live_llm(self, prompt: str) -> Dict[str, Any] | None:
@@ -189,34 +217,64 @@ class AIDebateEngine:
                 logging.getLogger(__name__).warning("Live catalyst OpenAI LLM failed closed: %s", exc)
                 return None
 
-        gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        gemini_key = (
+            os.environ.get("GEMINI_API_KEY", "").strip()
+            or os.environ.get("GOOGLE_AI_API_KEY", "").strip()
+        )
         if gemini_key:
-            try:
-                gemini_model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
+            if time.monotonic() < getattr(self, "_gemini_cooldown_until", 0.0):
+                return None
+            primary_model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+            candidates = list(dict.fromkeys([
+                primary_model,
+                "gemini-3.5-flash-lite",
+                "gemini-flash-lite-latest",
+                "gemini-3-flash-preview",
+            ]))
+            body = json.dumps({
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {
+                    "temperature": 0.1,
+                    "responseMimeType": "application/json",
+                    "responseSchema": GEMINI_RESPONSE_SCHEMA,
+                },
+            }).encode("utf-8")
+            rate_limited = 0
+            for gemini_model in candidates:
                 endpoint = (
                     f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}"
                     f":generateContent?key={gemini_key}"
                 )
-                body = json.dumps({
-                    "contents": [{"parts": [{"text": prompt}]}],
-                    "generationConfig": {
-                        "temperature": 0.1,
-                        "responseMimeType": "application/json",
-                    },
-                }).encode("utf-8")
-                req = urllib.request.Request(
-                    endpoint,
-                    data=body,
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                with urllib.request.urlopen(req, timeout=6.0) as resp:
-                    parsed = json.loads(resp.read().decode("utf-8"))
-                    content = parsed["candidates"][0]["content"]["parts"][0]["text"]
-                    return self._validate_llm_response(json.loads(content))
-            except (OSError, ValueError, KeyError, TypeError) as exc:
-                logging.getLogger(__name__).warning("Live catalyst Gemini LLM failed closed: %s", exc)
-                return None
+                try:
+                    req = urllib.request.Request(
+                        endpoint,
+                        data=body,
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=12.0) as resp:
+                        parsed = json.loads(resp.read().decode("utf-8"))
+                        content = parsed["candidates"][0]["content"]["parts"][0]["text"]
+                        validated = self._validate_llm_response(json.loads(content))
+                        if validated is not None:
+                            return validated
+                        logging.getLogger(__name__).warning(
+                            "Live catalyst Gemini LLM (%s) response failed schema bounds.", gemini_model
+                        )
+                except urllib.error.HTTPError as exc:
+                    logging.getLogger(__name__).warning(
+                        "Live catalyst Gemini LLM (%s) HTTP %s", gemini_model, exc.code
+                    )
+                    if exc.code == 429:
+                        rate_limited += 1
+                    continue
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    logging.getLogger(__name__).warning(
+                        "Live catalyst Gemini LLM (%s) failed: %s", gemini_model, exc
+                    )
+                    continue
+            if rate_limited >= len(candidates):
+                self._gemini_cooldown_until = time.monotonic() + 45.0
         return None
 
     def analyze_catalyst_deterministic(
@@ -389,10 +447,34 @@ class AIDebateEngine:
         ):
             return self._no_trade_result("Live news could not be verified.")
 
+        has_real_headline = bool(headline and headline != "NO_CATALYST")
+        openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+        gemini_key = (
+            os.environ.get("GEMINI_API_KEY", "").strip()
+            or os.environ.get("GOOGLE_AI_API_KEY", "").strip()
+        )
+        allow_gemini = bool(
+            gemini_key
+            and (
+                not os.environ.get("PYTEST_CURRENT_TEST")
+                or os.environ.get("ALLOW_LIVE_LLM_IN_TESTS") == "1"
+            )
+        )
         prompt = self.build_prompt(event, symbol_context, ml_probability)
-        if os.environ.get("OPENAI_API_KEY", "").strip() or os.environ.get("GEMINI_API_KEY", "").strip():
+        if has_real_headline and (openai_key or allow_gemini):
+            cache_key = (
+                f"{event.get('symbol', '')}|{headline}|"
+                f"{symbol_context.get('candidate_direction', 'LONG')}|{round(float(ml_probability), 2)}"
+            )
+            cache_store = getattr(self, "_llm_cache", None)
+            if cache_store is not None and cache_key in cache_store:
+                return dict(cache_store[cache_key])
             llm_res = self._validate_llm_response(self._optional_live_llm(prompt))
             if llm_res is not None:
+                if cache_store is not None:
+                    if len(cache_store) >= 200:
+                        cache_store.clear()
+                    cache_store[cache_key] = dict(llm_res)
                 return llm_res
             return self._no_trade_result("Catalyst LLM unavailable or returned invalid output.")
         return self.analyze_catalyst_deterministic(event, symbol_context, ml_probability)
