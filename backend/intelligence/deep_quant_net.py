@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -58,7 +59,7 @@ class TemporalAlphaPatchNet(nn.Module):
     with quantile prediction heads [q10, q50, q90] for distribution-free Conformal intervals.
     """
 
-    def __init__(self, n_features: int = len(SEQ_FEATURE_COLS), d_model: int = 64, n_heads: int = 4, dropout: float = 0.20) -> None:
+    def __init__(self, n_features: int = len(SEQ_FEATURE_COLS), d_model: int = 48, n_heads: int = 4, dropout: float = 0.20) -> None:
         super().__init__()
         self.revin = ReversibleInstanceNorm1d(n_features)
         self.stem_proj = nn.Linear(n_features, d_model)
@@ -95,14 +96,19 @@ class TemporalAlphaPatchNet(nn.Module):
         h_t = h.transpose(1, 2)  # [B, D, T]
         c3 = F.gelu(self.conv_k3(F.pad(h_t, (2, 0))))
         c5 = F.gelu(self.conv_k5(F.pad(h_t, (4, 0))))
-        multi = torch.cat([c3, c5], dim=1).transpose(1, 2)  # [B, T, D]
-        h = self.norm1(h + multi)
-        attn_out, _ = self.attn(h, h, h, need_weights=False)
-        h = self.norm2(h + attn_out)
-        h = h + self.ffn(h)
+        multi = torch.cat([c3, c5], dim=1)  # [B, D, T]
+        h_local = self.norm1(h + multi.transpose(1, 2))
+        # Aggregate into causal 5-day trading-week patches [B, T//5, D] for noise-resilient attention
+        if h_local.size(1) >= 10:
+            patches = F.avg_pool1d(h_local.transpose(1, 2), kernel_size=5, stride=5).transpose(1, 2)
+        else:
+            patches = h_local
+        attn_out, _ = self.attn(patches, patches, patches, need_weights=False)
+        p = self.norm2(patches + attn_out)
+        p = p + self.ffn(p)
 
-        pooled_mean = h.mean(dim=1)
-        last_tok = h[:, -1, :]
+        pooled_mean = p.mean(dim=1)
+        last_tok = p[:, -1, :]
         latest_feat = self.latest_residual(torch.clamp(latest_raw, -10.0, 10.0))
         fused = torch.cat([last_tok, pooled_mean, latest_feat], dim=-1)
         out = self.head(fused)
@@ -187,7 +193,8 @@ class DeepIntradayResNet(nn.Module):
 def _configure_torch_threads(train: bool = True) -> None:
     try:
         if train:
-            n_threads = max(1, min(8, os.cpu_count() or 4))
+            # Cap at 4 physical cores to avoid HyperThreading contention on CPU multihead attention
+            n_threads = max(1, min(4, (os.cpu_count() or 4) // 2 or 2))
             torch.set_num_threads(n_threads)
         else:
             torch.set_num_threads(1)
@@ -215,7 +222,7 @@ def build_swing_sequence_dataset(
         win = sliding_window_view(arr, (seq_len, len(SEQ_FEATURE_COLS)))[:, 0, :, :]  # [M, seq_len, C]
         seqs.append(np.ascontiguousarray(win, dtype=np.float32))
         tail_df = grp_clean.iloc[seq_len - 1 :].reset_index(drop=True)
-        meta_rows.append(tail_df[["dt", "symbol", "sector", "close", "mkt_above_sma200", "mkt_vol_20", *(["fwd_15d", "fwd_15d_excess"] if include_targets and "fwd_15d" in tail_df.columns else [])]])
+        meta_rows.append(tail_df[["dt", "symbol", "sector", "close", "vol_20", "mkt_above_sma200", "mkt_vol_20", *(["fwd_15d", "fwd_15d_excess"] if include_targets and "fwd_15d" in tail_df.columns else [])]])
         if include_targets:
             targets.append(tail_df["fwd_15d"].clip(-25.0, 25.0).to_numpy(dtype=np.float32))
 
@@ -232,9 +239,10 @@ def _fit_deep_model_on_slice(
     y_tr: np.ndarray,
     dt_tr: np.ndarray,
     *,
-    epochs: int = 16,
-    lr: float = 1.5e-3,
+    epochs: int = 12,
+    lr: float = 2.0e-3,
     seed: int = 42,
+    label: str = "slice",
 ) -> tuple[TemporalAlphaPatchNet, np.ndarray, np.ndarray, dict[str, Any]]:
     torch.manual_seed(seed)
     np.random.seed(seed)
@@ -251,7 +259,7 @@ def _fit_deep_model_on_slice(
     dt_series = pd.Series(dt_tr)
     unique_dates = dt_series.drop_duplicates().to_numpy()
     date_groups = [np.flatnonzero(dt_tr == d) for d in unique_dates]
-    # Pack multiple dates into mini-batches of ~256–512 samples preserving cross-sectional groups
+    # Pack multiple dates into ~1024-sample mini-batches preserving cross-sectional groups
     packed_batches: list[np.ndarray] = []
     cur: list[np.ndarray] = []
     cur_len = 0
@@ -260,7 +268,7 @@ def _fit_deep_model_on_slice(
             continue
         cur.append(grp)
         cur_len += len(grp)
-        if cur_len >= 384:
+        if cur_len >= 1024:
             packed_batches.append(np.concatenate(cur))
             cur, cur_len = [], 0
     if cur:
@@ -277,7 +285,7 @@ def _fit_deep_model_on_slice(
     rng = np.random.default_rng(seed)
 
     model.train()
-    for _epoch in range(epochs):
+    for epoch_idx in range(epochs):
         order = rng.permutation(len(packed_batches))
         epoch_loss = 0.0
         steps = 0
@@ -294,7 +302,10 @@ def _fit_deep_model_on_slice(
             epoch_loss += float(loss.item())
             steps += 1
         scheduler.step()
-        loss_history.append(round(epoch_loss / max(1, steps), 4))
+        mean_l = round(epoch_loss / max(1, steps), 4)
+        loss_history.append(mean_l)
+        if (epoch_idx + 1) % 3 == 0 or (epoch_idx + 1) == epochs:
+            print(f"[DeepQuant] {label} epoch {epoch_idx + 1}/{epochs} loss={mean_l:.4f}", flush=True)
 
     model.eval()
     return model, mean.squeeze(0), std.squeeze(0), {"loss_history": loss_history, "epochs": epochs, "batches_per_epoch": len(packed_batches)}
@@ -318,7 +329,7 @@ def train_and_evaluate_deep_swing_net(
     *,
     initial_capital: float = 50_000.0,
     holdout_sessions: int = 250,
-    epochs: int = 16,
+    epochs: int = 12,
     save_artifacts: bool = True,
 ) -> dict[str, Any]:
     """Train TemporalAlphaPatchNet with purged split conformal calibration and full blind holdout audit."""
@@ -353,7 +364,7 @@ def train_and_evaluate_deep_swing_net(
     ho_mask = (meta["dt"] >= holdout_start).to_numpy()
 
     ho_model, ho_mean, ho_std, train_info = _fit_deep_model_on_slice(
-        X_seq[fit_mask], y_all[fit_mask], meta.loc[fit_mask, "dt"].to_numpy(), epochs=epochs
+        X_seq[fit_mask], y_all[fit_mask], meta.loc[fit_mask, "dt"].to_numpy(), epochs=epochs, label="holdout_eval"
     )
     cal_preds = _predict_quantiles(ho_model, X_seq[cal_mask], ho_mean, ho_std)
     cal_y = y_all[cal_mask]
@@ -396,7 +407,7 @@ def train_and_evaluate_deep_swing_net(
     prod_fit_mask = (meta["dt"] <= prod_fit_cutoff).to_numpy()
     prod_cal_mask = (meta["dt"] >= prod_cal_dates[0]).to_numpy()
     prod_model, prod_mean, prod_std, prod_info = _fit_deep_model_on_slice(
-        X_seq[prod_fit_mask], y_all[prod_fit_mask], meta.loc[prod_fit_mask, "dt"].to_numpy(), epochs=epochs
+        X_seq[prod_fit_mask], y_all[prod_fit_mask], meta.loc[prod_fit_mask, "dt"].to_numpy(), epochs=epochs, label="production_conformal"
     )
     prod_cal_preds = _predict_quantiles(prod_model, X_seq[prod_cal_mask], prod_mean, prod_std)
     prod_cal_scores = np.maximum(prod_cal_preds[:, 0] - y_all[prod_cal_mask], y_all[prod_cal_mask] - prod_cal_preds[:, 2])
@@ -429,30 +440,39 @@ def train_and_evaluate_deep_swing_net(
 
     if save_artifacts:
         DEEP_SWING_MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+        payload_ckpt = {
+            "state_dict": prod_model.state_dict(),
+            "mean": prod_mean,
+            "std": prod_std,
+            "conformal_q90": prod_q90,
+            "seq_lookback": SEQ_LOOKBACK,
+            "feature_cols": list(SEQ_FEATURE_COLS),
+            "data_through": report["data_through"],
+            "generated_at": report["generated_at"],
+        }
         tmp_pt = DEEP_SWING_MODEL_PATH.with_suffix(".pt.tmp")
-        torch.save(
-            {
-                "state_dict": prod_model.state_dict(),
-                "mean": prod_mean,
-                "std": prod_std,
-                "conformal_q90": prod_q90,
-                "seq_lookback": SEQ_LOOKBACK,
-                "feature_cols": list(SEQ_FEATURE_COLS),
-                "data_through": report["data_through"],
-                "generated_at": report["generated_at"],
-            },
-            tmp_pt,
-        )
-        tmp_pt.replace(DEEP_SWING_MODEL_PATH)
+        try:
+            torch.save(payload_ckpt, tmp_pt)
+            tmp_pt.replace(DEEP_SWING_MODEL_PATH)
+        except OSError:
+            torch.save(payload_ckpt, DEEP_SWING_MODEL_PATH)
+            tmp_pt.unlink(missing_ok=True)
+
+        rep_text = json.dumps(report, indent=2)
         tmp_rep = DEEP_SWING_REPORT_PATH.with_suffix(".json.tmp")
-        tmp_rep.write_text(json.dumps(report, indent=2), encoding="utf-8")
-        tmp_rep.replace(DEEP_SWING_REPORT_PATH)
+        try:
+            tmp_rep.write_text(rep_text, encoding="utf-8")
+            tmp_rep.replace(DEEP_SWING_REPORT_PATH)
+        except OSError:
+            DEEP_SWING_REPORT_PATH.write_text(rep_text, encoding="utf-8")
+            tmp_rep.unlink(missing_ok=True)
 
     return report
 
 
 _CACHED_DEEP_SWING: dict[str, Any] | None = None
 _CACHED_DEEP_PREDS: dict[str, Any] = {"key": None, "results": {}}
+_DEEP_PRED_LOCK = threading.Lock()
 
 
 def _load_deep_swing_bundle() -> dict[str, Any] | None:
@@ -474,55 +494,61 @@ def predict_deep_swing_for_universe(historical_data: dict[str, list[dict[str, An
     """Run causal PyTorch TemporalAlphaPatchNet inference + 90% Conformal bounds for every NSE stock."""
     from intelligence.swing_alpha import DAILY_CACHE_PATH, build_swing_panel
 
-    bundle = _load_deep_swing_bundle()
-    if bundle is None:
-        return {}
-    use_disk_cache = historical_data is None
-    if historical_data is None:
-        if not DAILY_CACHE_PATH.is_file():
-            return {}
-        cache_key = (bundle["mtime"], DAILY_CACHE_PATH.stat().st_mtime_ns)
-        if _CACHED_DEEP_PREDS.get("key") == cache_key:
-            return dict(_CACHED_DEEP_PREDS["results"])
-        historical_data = json.loads(DAILY_CACHE_PATH.read_text(encoding="utf-8"))
-    if "ETERNAL" in historical_data and "ZOMATO" in historical_data:
-        historical_data = {k: v for k, v in historical_data.items() if k != "ZOMATO"}
-
-    panel = build_swing_panel(historical_data, include_targets=False)
-    latest_seqs: list[np.ndarray] = []
-    syms: list[str] = []
-    for sym, grp in panel.sort_values(["symbol", "dt"]).groupby("symbol", sort=True):
-        grp_clean = grp.dropna(subset=SEQ_FEATURE_COLS).tail(SEQ_LOOKBACK)
-        if len(grp_clean) < SEQ_LOOKBACK:
-            continue
-        latest_seqs.append(grp_clean[SEQ_FEATURE_COLS].to_numpy(dtype=np.float32))
-        syms.append(str(sym).upper())
-    if not latest_seqs:
-        return {}
-
-    _configure_torch_threads(train=False)
-    X_latest = np.stack(latest_seqs, axis=0)
-    preds = _predict_quantiles(bundle["model"], X_latest, bundle["mean"], bundle["std"])
-    q90_adj = float(bundle.get("conformal_q90", 2.5))
-    results: dict[str, dict[str, Any]] = {}
-    for sym, (p10, p50, p90) in zip(syms, preds):
-        conf_low = float(p10 - q90_adj)
-        conf_high = float(p90 + q90_adj)
-        width = round(conf_high - conf_low, 2)
-        results[sym] = {
-            "symbol": sym,
-            "deep_pred_15d_pct": round(float(p50), 3),
-            "q10_raw_pct": round(float(p10), 3),
-            "q90_raw_pct": round(float(p90), 3),
-            "conformal_low_90_pct": round(conf_low, 2),
-            "conformal_high_90_pct": round(conf_high, 2),
-            "conformal_width_90_pct": width,
-            "uncertainty_abstain": bool(width > 22.0 or (float(p50) > 0 and conf_high < 1.0)),
-        }
+    use_disk_cache = historical_data is None and "PYTEST_CURRENT_TEST" not in os.environ
     if use_disk_cache:
-        _CACHED_DEEP_PREDS["key"] = (bundle["mtime"], DAILY_CACHE_PATH.stat().st_mtime_ns)
-        _CACHED_DEEP_PREDS["results"] = dict(results)
-    return results
+        _DEEP_PRED_LOCK.acquire()
+    try:
+        bundle = _load_deep_swing_bundle()
+        if bundle is None:
+            return {}
+        if historical_data is None:
+            if not DAILY_CACHE_PATH.is_file():
+                return {}
+            cache_key = (bundle["mtime"], DAILY_CACHE_PATH.stat().st_mtime_ns)
+            if use_disk_cache and _CACHED_DEEP_PREDS.get("key") == cache_key:
+                return dict(_CACHED_DEEP_PREDS["results"])
+            historical_data = json.loads(DAILY_CACHE_PATH.read_text(encoding="utf-8"))
+        if "ETERNAL" in historical_data and "ZOMATO" in historical_data:
+            historical_data = {k: v for k, v in historical_data.items() if k != "ZOMATO"}
+
+        panel = build_swing_panel(historical_data, include_targets=False)
+        latest_seqs: list[np.ndarray] = []
+        syms: list[str] = []
+        for sym, grp in panel.sort_values(["symbol", "dt"]).groupby("symbol", sort=True):
+            grp_clean = grp.dropna(subset=SEQ_FEATURE_COLS).tail(SEQ_LOOKBACK)
+            if len(grp_clean) < SEQ_LOOKBACK:
+                continue
+            latest_seqs.append(grp_clean[SEQ_FEATURE_COLS].to_numpy(dtype=np.float32))
+            syms.append(str(sym).upper())
+        if not latest_seqs:
+            return {}
+
+        _configure_torch_threads(train=False)
+        X_latest = np.stack(latest_seqs, axis=0)
+        preds = _predict_quantiles(bundle["model"], X_latest, bundle["mean"], bundle["std"])
+        q90_adj = float(bundle.get("conformal_q90", 2.5))
+        results: dict[str, dict[str, Any]] = {}
+        for sym, (p10, p50, p90) in zip(syms, preds):
+            conf_low = float(p10 - q90_adj)
+            conf_high = float(p90 + q90_adj)
+            width = round(conf_high - conf_low, 2)
+            results[sym] = {
+                "symbol": sym,
+                "deep_pred_15d_pct": round(float(p50), 3),
+                "q10_raw_pct": round(float(p10), 3),
+                "q90_raw_pct": round(float(p90), 3),
+                "conformal_low_90_pct": round(conf_low, 2),
+                "conformal_high_90_pct": round(conf_high, 2),
+                "conformal_width_90_pct": width,
+                "uncertainty_abstain": bool(width > 22.0 or (float(p50) > 0 and conf_high < 1.0)),
+            }
+        if use_disk_cache:
+            _CACHED_DEEP_PREDS["key"] = (bundle["mtime"], DAILY_CACHE_PATH.stat().st_mtime_ns)
+            _CACHED_DEEP_PREDS["results"] = dict(results)
+        return results
+    finally:
+        if use_disk_cache:
+            _DEEP_PRED_LOCK.release()
 
 
 def get_deep_quant_status() -> dict[str, Any]:

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -915,6 +917,10 @@ def get_swing_status() -> dict[str, Any]:
         return {"state": "unavailable", "swing_oos_ready": False}
 
 
+_LATEST_SWING_CACHE: dict[str, Any] = {}
+_LATEST_SWING_LOCK = threading.Lock()
+
+
 def score_latest_swing_universe(
     historical_data: dict[str, list[dict[str, Any]]] | None = None,
     capital: float = 50_000.0,
@@ -925,118 +931,158 @@ def score_latest_swing_universe(
     if not SWING_MODEL_PATH.is_file():
         return {"status": "not_trained", "recommendations": [], "all_ranked": []}
 
-    data_source = "provided"
-    if historical_data is None:
+    use_cache = historical_data is None and "PYTEST_CURRENT_TEST" not in os.environ
+    cache_key: tuple[Any, ...] | None = None
+    if use_cache:
         if not DAILY_CACHE_PATH.is_file():
             return {"status": "no_daily_cache", "recommendations": [], "all_ranked": []}
-        historical_data = json.loads(DAILY_CACHE_PATH.read_text(encoding="utf-8"))
-        data_source = "cached_upstox_daily"
+        cache_key = (
+            str(SWING_MODEL_PATH),
+            SWING_MODEL_PATH.stat().st_mtime_ns,
+            str(DAILY_CACHE_PATH),
+            DAILY_CACHE_PATH.stat().st_mtime_ns,
+            round(float(capital), 2),
+        )
+        cached_hit = _LATEST_SWING_CACHE.get(cache_key)
+        if cached_hit is not None:
+            return {
+                **cached_hit,
+                "recommendations": list(cached_hit["recommendations"]),
+                "all_ranked": list(cached_hit["all_ranked"]),
+            }
 
-    bundle = joblib.load(SWING_MODEL_PATH)
-    model = bundle["model"]
-    feat_cols = bundle["feature_cols"]
-    eligible_set = {str(s).upper() for s in (bundle.get("eligible_symbols") or [])}
-    panel = build_swing_panel(historical_data, include_targets=False)
-    latest_rows = (
-        panel.dropna(subset=feat_cols)
-        .sort_values("dt")
-        .groupby("symbol", as_index=False)
-        .tail(1)
-        .copy()
-    )
-    if latest_rows.empty:
-        return {"status": "insufficient_history", "recommendations": [], "all_ranked": []}
-
-    # Keep only symbols on the latest session date and avoid duplicate ZOMATO/ETERNAL ISIN
-    latest_dt = latest_rows["dt"].max()
-    latest_rows = latest_rows[latest_rows["dt"] == latest_dt].copy()
-    present_syms = {str(s).upper() for s in latest_rows["symbol"]}
-    if "ETERNAL" in present_syms and "ZOMATO" in present_syms:
-        latest_rows = latest_rows[latest_rows["symbol"].str.upper() != "ZOMATO"].copy()
-    if eligible_set and not (eligible_set & present_syms):
-        eligible_set = set()
-
-    latest_rows["pred_15d"] = model.predict(latest_rows[feat_cols])
-    latest_rows = latest_rows.sort_values("pred_15d", ascending=False).reset_index(drop=True)
-
-    n_tranches = SWING_HORIZON_SESSIONS // SWING_REBALANCE_STEP
-    tranche_slot_pct = (SWING_TOTAL_ALLOCATION_PCT / SWING_MAX_POSITIONS) / max(n_tranches, 1)
-    tranche_budget = capital * (tranche_slot_pct / 100.0)
-
-    recommendations: list[dict[str, Any]] = []
-    all_ranked: list[dict[str, Any]] = []
-    sec_counts: dict[str, int] = {}
-
-    spark_map: dict[str, list[float]] = {}
-    for sym, candles in historical_data.items():
-        s_up = str(sym).upper()
-        if s_up == "NIFTY50" or not candles:
-            continue
-        spark_map[s_up] = [round(float(c["close"]), 2) for c in candles[-15:]]
-
-    for rank_idx, row in latest_rows.iterrows():
-        sym = str(row["symbol"])
-        sym_u = sym.upper()
-        pred_pct = round(float(row["pred_15d"]), 3)
-        close_px = round(float(row["close"]), 2)
-        sector = str(row["sector"])
-        net_after_cost = round(pred_pct - SWING_DELIVERY_RT_COST_PCT, 3)
-        is_core = (not eligible_set) or (sym_u in eligible_set)
-
-        entry = {
-            "rank": rank_idx + 1,
-            "symbol": sym,
-            "sector": sector,
-            "core_eligible": is_core,
-            "direction": "LONG" if pred_pct > SWING_DELIVERY_RT_COST_PCT else "NO_TRADE",
-            "product": "D",
-            "horizon_sessions": SWING_HORIZON_SESSIONS,
-            "last_close": close_px,
-            "predicted_15d_gross_pct": pred_pct,
-            "predicted_15d_net_pct": net_after_cost,
-            "rsi14": round(float(row["rsi14"]), 1),
-            "sharpe_20": round(float(row["sharpe_20"]), 2),
-            "sma200_dist_pct": round(float(row["sma200_dist"]), 2),
-            "ret_20": round(float(row["ret_20"]), 2),
-            "dist_20_high_pct": round(float(row["dist_20_high"]), 2),
-            "dist_60_high_pct": round(float(row["dist_60_high"]), 2),
-            "sparkline_15d": spark_map.get(sym_u, [close_px]),
-        }
-        all_ranked.append(entry)
-
-        if (
-            is_core
-            and pred_pct > SWING_DELIVERY_RT_COST_PCT
-            and sec_counts.get(sector, 0) < SWING_MAX_PER_SECTOR
-            and len(recommendations) < SWING_MAX_POSITIONS
-        ):
-            qty = int(tranche_budget / close_px) if close_px > 0 else 0
-            # NSE equities require >= 1 integer share; allow 1 share when it still respects the 10% single-name cap.
-            if qty == 0 and 0 < close_px <= capital * 0.10:
-                qty = 1
-            recommendations.append(
-                {
-                    **entry,
-                    "suggested_tranche_pct": round(tranche_slot_pct, 2),
-                    "suggested_budget_inr": round(tranche_budget, 2),
-                    "suggested_qty": qty,
+    if use_cache:
+        _LATEST_SWING_LOCK.acquire()
+    try:
+        if use_cache and cache_key is not None:
+            cached_hit = _LATEST_SWING_CACHE.get(cache_key)
+            if cached_hit is not None:
+                return {
+                    **cached_hit,
+                    "recommendations": list(cached_hit["recommendations"]),
+                    "all_ranked": list(cached_hit["all_ranked"]),
                 }
-            )
-            sec_counts[sector] = sec_counts.get(sector, 0) + 1
 
-    stale_days = max(0, int((datetime.now(timezone.utc).date() - latest_dt.date()).days))
-    return {
-        "status": "ok",
-        "data_source": data_source,
-        "as_of": latest_dt.isoformat(),
-        "stale_days": stale_days,
-        "nifty_above_sma200": bool(float(latest_rows["mkt_above_sma200"].iloc[0]) >= 0.5),
-        "nifty_above_sma50": bool(float(latest_rows["mkt_above_sma50"].iloc[0]) >= 0.5),
-        "capital": float(capital),
-        "tranche_slot_pct": round(tranche_slot_pct, 2),
-        "recommendations": recommendations,
-        "all_ranked": all_ranked,
-    }
+        data_source = "provided"
+        if historical_data is None:
+            if not DAILY_CACHE_PATH.is_file():
+                return {"status": "no_daily_cache", "recommendations": [], "all_ranked": []}
+            historical_data = json.loads(DAILY_CACHE_PATH.read_text(encoding="utf-8"))
+            data_source = "cached_upstox_daily"
+
+        bundle = joblib.load(SWING_MODEL_PATH)
+        model = bundle["model"]
+        feat_cols = bundle["feature_cols"]
+        eligible_set = {str(s).upper() for s in (bundle.get("eligible_symbols") or [])}
+        panel = build_swing_panel(historical_data, include_targets=False)
+        latest_rows = (
+            panel.dropna(subset=feat_cols)
+            .sort_values("dt")
+            .groupby("symbol", as_index=False)
+            .tail(1)
+            .copy()
+        )
+        if latest_rows.empty:
+            return {"status": "insufficient_history", "recommendations": [], "all_ranked": []}
+
+        # Keep only symbols on the latest session date and avoid duplicate ZOMATO/ETERNAL ISIN
+        latest_dt = latest_rows["dt"].max()
+        latest_rows = latest_rows[latest_rows["dt"] == latest_dt].copy()
+        present_syms = {str(s).upper() for s in latest_rows["symbol"]}
+        if "ETERNAL" in present_syms and "ZOMATO" in present_syms:
+            latest_rows = latest_rows[latest_rows["symbol"].str.upper() != "ZOMATO"].copy()
+        if eligible_set and not (eligible_set & present_syms):
+            eligible_set = set()
+
+        latest_rows["pred_15d"] = model.predict(latest_rows[feat_cols])
+        latest_rows = latest_rows.sort_values("pred_15d", ascending=False).reset_index(drop=True)
+
+        n_tranches = SWING_HORIZON_SESSIONS // SWING_REBALANCE_STEP
+        tranche_slot_pct = (SWING_TOTAL_ALLOCATION_PCT / SWING_MAX_POSITIONS) / max(n_tranches, 1)
+        tranche_budget = capital * (tranche_slot_pct / 100.0)
+
+        recommendations: list[dict[str, Any]] = []
+        all_ranked: list[dict[str, Any]] = []
+        sec_counts: dict[str, int] = {}
+
+        spark_map: dict[str, list[float]] = {}
+        for sym, candles in historical_data.items():
+            s_up = str(sym).upper()
+            if s_up == "NIFTY50" or not candles:
+                continue
+            spark_map[s_up] = [round(float(c["close"]), 2) for c in candles[-15:]]
+
+        for rank_idx, row in latest_rows.iterrows():
+            sym = str(row["symbol"])
+            sym_u = sym.upper()
+            pred_pct = round(float(row["pred_15d"]), 3)
+            close_px = round(float(row["close"]), 2)
+            sector = str(row["sector"])
+            net_after_cost = round(pred_pct - SWING_DELIVERY_RT_COST_PCT, 3)
+            is_core = (not eligible_set) or (sym_u in eligible_set)
+
+            entry = {
+                "rank": rank_idx + 1,
+                "symbol": sym,
+                "sector": sector,
+                "core_eligible": is_core,
+                "direction": "LONG" if pred_pct > SWING_DELIVERY_RT_COST_PCT else "NO_TRADE",
+                "product": "D",
+                "horizon_sessions": SWING_HORIZON_SESSIONS,
+                "last_close": close_px,
+                "predicted_15d_gross_pct": pred_pct,
+                "predicted_15d_net_pct": net_after_cost,
+                "rsi14": round(float(row["rsi14"]), 1),
+                "sharpe_20": round(float(row["sharpe_20"]), 2),
+                "sma200_dist_pct": round(float(row["sma200_dist"]), 2),
+                "ret_20": round(float(row["ret_20"]), 2),
+                "dist_20_high_pct": round(float(row["dist_20_high"]), 2),
+                "dist_60_high_pct": round(float(row["dist_60_high"]), 2),
+                "sparkline_15d": spark_map.get(sym_u, [close_px]),
+            }
+            all_ranked.append(entry)
+
+            if (
+                is_core
+                and pred_pct > SWING_DELIVERY_RT_COST_PCT
+                and sec_counts.get(sector, 0) < SWING_MAX_PER_SECTOR
+                and len(recommendations) < SWING_MAX_POSITIONS
+            ):
+                qty = int(tranche_budget / close_px) if close_px > 0 else 0
+                # NSE equities require >= 1 integer share; allow 1 share when it still respects the 10% single-name cap.
+                if qty == 0 and 0 < close_px <= capital * 0.10:
+                    qty = 1
+                recommendations.append(
+                    {
+                        **entry,
+                        "suggested_tranche_pct": round(tranche_slot_pct, 2),
+                        "suggested_budget_inr": round(tranche_budget, 2),
+                        "suggested_qty": qty,
+                    }
+                )
+                sec_counts[sector] = sec_counts.get(sector, 0) + 1
+
+        stale_days = max(0, int((datetime.now(timezone.utc).date() - latest_dt.date()).days))
+        out = {
+            "status": "ok",
+            "data_source": data_source,
+            "as_of": latest_dt.isoformat(),
+            "stale_days": stale_days,
+            "nifty_above_sma200": bool(float(latest_rows["mkt_above_sma200"].iloc[0]) >= 0.5),
+            "nifty_above_sma50": bool(float(latest_rows["mkt_above_sma50"].iloc[0]) >= 0.5),
+            "capital": float(capital),
+            "tranche_slot_pct": round(tranche_slot_pct, 2),
+            "recommendations": recommendations,
+            "all_ranked": all_ranked,
+        }
+        if use_cache and cache_key is not None:
+            if len(_LATEST_SWING_CACHE) > 8:
+                _LATEST_SWING_CACHE.clear()
+            _LATEST_SWING_CACHE[cache_key] = out
+        return out
+    finally:
+        if use_cache:
+            _LATEST_SWING_LOCK.release()
 
 
 # ── Prospective 15-Day CNC Paper Ledger ─────────────────────────────────────

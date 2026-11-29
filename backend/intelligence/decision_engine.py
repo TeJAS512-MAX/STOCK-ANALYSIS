@@ -207,9 +207,13 @@ def resolve_stock_query(query: str = "", symbol: str | None = None) -> tuple[str
     return None, exchange
 
 
+_DAILY_JSON_CACHE: dict[str, Any] = {"key": None, "data": None}
+
+
 def _daily_cache_features_fallback(symbol: str) -> Dict[str, Any]:
     """Build baseline OHLC/RSI/MACD/BB features from the 10Y daily cache if 30m live API is offline."""
     import json
+    import os
     import numpy as np
     import pandas as pd
     from intelligence.swing_alpha import DAILY_CACHE_PATH
@@ -217,7 +221,14 @@ def _daily_cache_features_fallback(symbol: str) -> Dict[str, Any]:
     if not DAILY_CACHE_PATH.is_file():
         return {"symbol": symbol, "ltp": 0.0, "close": 0.0}
     try:
-        cache = json.loads(DAILY_CACHE_PATH.read_text(encoding="utf-8"))
+        key = (str(DAILY_CACHE_PATH), DAILY_CACHE_PATH.stat().st_mtime_ns)
+        if "PYTEST_CURRENT_TEST" not in os.environ and _DAILY_JSON_CACHE.get("key") == key and _DAILY_JSON_CACHE.get("data") is not None:
+            cache = _DAILY_JSON_CACHE["data"]
+        else:
+            cache = json.loads(DAILY_CACHE_PATH.read_text(encoding="utf-8"))
+            if "PYTEST_CURRENT_TEST" not in os.environ:
+                _DAILY_JSON_CACHE["key"] = key
+                _DAILY_JSON_CACHE["data"] = cache
         candles = cache.get(symbol) or ([] if symbol != "ETERNAL" else cache.get("ZOMATO", []))
         if not candles or len(candles) < 25:
             return {"symbol": symbol, "ltp": 0.0, "close": 0.0}
@@ -324,8 +335,10 @@ async def answer_stock_question(
     symbol: str | None = None,
     exchange: str | None = None,
     capital: float = 50_000.0,
+    use_llm: bool = True,
 ) -> Dict[str, Any]:
     """Run all trained AI pillars and synthesize an exact, numbers-grounded answer for a user query."""
+    import asyncio
     import pandas as pd
     from intelligence import exit_engine
     from intelligence.event_radar import event_radar
@@ -341,7 +354,7 @@ async def answer_stock_question(
     resolved_sym, detected_exchange = resolve_stock_query(query, symbol=symbol)
     ex_u = (exchange or detected_exchange or "NSE").strip().upper()
 
-    swing_scored = score_latest_swing_universe(capital=capital)
+    swing_scored = await asyncio.to_thread(score_latest_swing_universe, capital=capital)
     all_ranked = swing_scored.get("all_ranked") or []
     top_picks = swing_scored.get("recommendations") or []
 
@@ -539,13 +552,17 @@ async def answer_stock_question(
             for r in top_picks[:3]
         ],
     }
-    gemini_reply = _optional_gemini_qa_answer(query, compact_context)
+    gemini_reply = (
+        await asyncio.to_thread(_optional_gemini_qa_answer, query, compact_context)
+        if use_llm
+        else None
+    )
 
     deep_entry: Dict[str, Any] = {}
     try:
         from intelligence.deep_quant_net import predict_deep_swing_for_universe
 
-        deep_all = predict_deep_swing_for_universe()
+        deep_all = await asyncio.to_thread(predict_deep_swing_for_universe)
         deep_entry = deep_all.get(resolved_sym, {})
     except Exception:
         deep_entry = {}

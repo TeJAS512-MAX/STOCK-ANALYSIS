@@ -414,7 +414,7 @@ class TradingChatAgent:
         if "COMPARE_STOCKS" in intents:
             target_syms = symbols[:4]
             if len(target_syms) < 2:
-                sw = await asyncio.to_thread(score_latest_swing_universe, None, capital)
+                sw = await asyncio.to_thread(score_latest_swing_universe, capital=capital)
                 for r in sw.get("all_ranked", []):
                     s = str(r["symbol"]).upper()
                     if s not in target_syms:
@@ -423,7 +423,7 @@ class TradingChatAgent:
                         break
             tools_run.append("multi_stock_quant_comparator")
             oracles = await asyncio.gather(*(
-                answer_stock_question(f"Analyze {s}", symbol=s, exchange=ex_u, capital=capital)
+                answer_stock_question(f"Analyze {s}", symbol=s, exchange=ex_u, capital=capital, use_llm=False)
                 for s in target_syms
             ))
             comp_rows = []
@@ -456,7 +456,7 @@ class TradingChatAgent:
         elif any(i in intents for i in ("TRADE_DECISION", "CONFORMAL_UNCERTAINTY", "COUNTERFACTUAL", "TOP_PICKS")):
             primary_sym = symbols[0] if symbols else None
             tools_run.append("unified_quant_oracle")
-            oracle = await answer_stock_question(message, symbol=primary_sym, exchange=ex_u, capital=capital)
+            oracle = await answer_stock_question(message, symbol=primary_sym, exchange=ex_u, capital=capital, use_llm=False)
             results["primary_oracle"] = oracle
             dq = deep_map.get(oracle["symbol"])
             if dq:
