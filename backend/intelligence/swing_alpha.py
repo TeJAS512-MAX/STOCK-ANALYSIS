@@ -11,11 +11,21 @@ from typing import Any
 import joblib
 import numpy as np
 import pandas as pd
-from sklearn.base import BaseEstimator, TransformerMixin
+from sklearn.base import BaseEstimator, RegressorMixin, TransformerMixin
 from sklearn.ensemble import HistGradientBoostingRegressor, VotingRegressor
 from sklearn.linear_model import Ridge
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
+
+try:
+    import xgboost as xgb
+except ImportError:  # pragma: no cover
+    xgb = None
+
+try:
+    import lightgbm as lgb
+except ImportError:  # pragma: no cover
+    lgb = None
 
 DATA_DIR = Path(__file__).parent.parent / "data"
 DAILY_CACHE_PATH = DATA_DIR / "historical_candles_upstox_daily.json"
@@ -298,9 +308,142 @@ def build_swing_panel(
     return panel
 
 
-def _make_swing_pipeline(ridge_alpha: float = SWING_RIDGE_ALPHA, ensemble: bool = False) -> Pipeline:
+class _SklearnXGBRegressor(RegressorMixin, BaseEstimator):
+    """Sklearn 1.8+ compatible adapter for CUDA/CPU XGBRegressor."""
+
+    def __init__(
+        self,
+        n_estimators: int = 160,
+        max_depth: int = 3,
+        learning_rate: float = 0.04,
+        subsample: float = 0.85,
+        colsample_bytree: float = 0.85,
+        reg_lambda: float = 8.0,
+        min_child_weight: int = 30,
+        tree_method: str = "gpu_hist",
+        predictor: str = "gpu_predictor",
+        gpu_id: int = 0,
+        n_jobs: int = -1,
+        random_state: int = 42,
+    ) -> None:
+        self.n_estimators = n_estimators
+        self.max_depth = max_depth
+        self.learning_rate = learning_rate
+        self.subsample = subsample
+        self.colsample_bytree = colsample_bytree
+        self.reg_lambda = reg_lambda
+        self.min_child_weight = min_child_weight
+        self.tree_method = tree_method
+        self.predictor = predictor
+        self.gpu_id = gpu_id
+        self.n_jobs = n_jobs
+        self.random_state = random_state
+
+    def fit(self, X, y):
+        if xgb is None:
+            raise ImportError("xgboost is required for _SklearnXGBRegressor")
+        X32 = np.asarray(X, dtype=np.float32)
+        y32 = np.asarray(y, dtype=np.float32)
+        self.model_ = xgb.XGBRegressor(
+            n_estimators=self.n_estimators,
+            max_depth=self.max_depth,
+            learning_rate=self.learning_rate,
+            subsample=self.subsample,
+            colsample_bytree=self.colsample_bytree,
+            reg_lambda=self.reg_lambda,
+            min_child_weight=self.min_child_weight,
+            tree_method=self.tree_method,
+            predictor=self.predictor,
+            gpu_id=self.gpu_id,
+            n_jobs=self.n_jobs,
+            random_state=self.random_state,
+        )
+        self.model_.fit(X32, y32)
+        return self
+
+    def predict(self, X):
+        return self.model_.predict(np.asarray(X, dtype=np.float32))
+
+
+def _make_swing_pipeline(
+    ridge_alpha: float = SWING_RIDGE_ALPHA,
+    ensemble: bool = False,
+    model_family: str = "default",
+) -> Pipeline:
     regressor = Ridge(alpha=ridge_alpha)
-    if ensemble:
+    if ensemble and model_family == "gpu_ensemble" and xgb is not None and lgb is not None:
+        try:
+            probe_x = np.array([[0.0, 1.0], [1.0, 0.0], [0.5, 0.5], [1.5, -0.5]], dtype=np.float32)
+            probe_y = np.array([0.1, -0.1, 0.2, -0.2], dtype=np.float32)
+            xgb.XGBRegressor(
+                n_estimators=2, max_depth=2, tree_method="gpu_hist", predictor="gpu_predictor", gpu_id=0
+            ).fit(probe_x, probe_y)
+            xgb_est = _SklearnXGBRegressor(
+                n_estimators=160,
+                max_depth=3,
+                learning_rate=0.04,
+                subsample=0.85,
+                colsample_bytree=0.85,
+                reg_lambda=8.0,
+                min_child_weight=30,
+                tree_method="gpu_hist",
+                predictor="gpu_predictor",
+                gpu_id=0,
+                n_jobs=1,
+                random_state=42,
+            )
+        except Exception:
+            xgb_est = _SklearnXGBRegressor(
+                n_estimators=160,
+                max_depth=3,
+                learning_rate=0.04,
+                subsample=0.85,
+                colsample_bytree=0.85,
+                reg_lambda=8.0,
+                min_child_weight=30,
+                tree_method="hist",
+                predictor="cpu_predictor",
+                n_jobs=-1,
+                random_state=42,
+            )
+        regressor = VotingRegressor(
+            estimators=[
+                ("ridge", regressor),
+                (
+                    "hist_gradient_boosting",
+                    HistGradientBoostingRegressor(
+                        max_depth=3,
+                        learning_rate=0.05,
+                        max_iter=100,
+                        max_leaf_nodes=7,
+                        min_samples_leaf=30,
+                        l2_regularization=2.0,
+                        early_stopping=False,
+                        random_state=42,
+                    ),
+                ),
+                ("xgb_gpu", xgb_est),
+                (
+                    "lgbm",
+                    lgb.LGBMRegressor(
+                        n_estimators=160,
+                        max_depth=3,
+                        num_leaves=7,
+                        learning_rate=0.04,
+                        subsample=0.85,
+                        subsample_freq=1,
+                        colsample_bytree=0.85,
+                        reg_lambda=8.0,
+                        min_child_samples=40,
+                        n_jobs=-1,
+                        random_state=42,
+                        verbose=-1,
+                    ),
+                ),
+            ],
+            weights=[0.50, 0.18, 0.17, 0.15],
+        )
+    elif ensemble:
         regressor = VotingRegressor(
             estimators=[
                 ("ridge", regressor),
@@ -334,9 +477,20 @@ def _fit_swing_model(
     target_column: str = "fwd_15d",
     ridge_alpha: float = SWING_RIDGE_ALPHA,
     ensemble: bool = True,
+    model_family: str = "default",
 ) -> Pipeline:
+    from intelligence.ml_filter import force_xgb_cpu_inference
+
     target = frame[target_column].clip(-SWING_TARGET_CLIP_PCT, SWING_TARGET_CLIP_PCT)
-    return _make_swing_pipeline(ridge_alpha, ensemble).fit(frame[SWING_FEATURE_COLUMNS], target)
+    pipe = _make_swing_pipeline(ridge_alpha, ensemble, model_family=model_family).fit(
+        frame[SWING_FEATURE_COLUMNS], target
+    )
+    reg = pipe.named_steps.get("regressor")
+    for est in getattr(reg, "estimators_", []) or []:
+        if hasattr(est, "n_jobs"):
+            est.n_jobs = 1
+        force_xgb_cpu_inference(est)
+    return pipe
 
 
 def _regime_allocation_pct(mkt_above_sma200: float, mkt_vol_20: float) -> float:
@@ -504,6 +658,7 @@ def train_and_evaluate_swing_alpha(
     ensemble: bool = True,
     regime_throttling: bool = False,
     inverse_volatility: bool = False,
+    model_family: str = "default",
 ) -> dict[str, Any]:
     """Evaluate one 15-day CNC model configuration across purged folds and a blind holdout."""
     if target_mode not in {"absolute_return", "cross_sectional_excess"}:
@@ -559,7 +714,7 @@ def train_and_evaluate_swing_alpha(
         tr_cutoff = dev_dates[max(0, oos_idx - SWING_PURGE_SESSIONS)]
         tr = _purged_train_slice(tr_cutoff)
         oos = clean[(clean["dt"] >= oos_start) & (clean["dt"] <= oos_end)].copy()
-        model = _fit_swing_model(tr, target_column, ridge_alpha, ensemble)
+        model = _fit_swing_model(tr, target_column, ridge_alpha, ensemble, model_family=model_family)
         oos["pred_15d"] = model.predict(oos[SWING_FEATURE_COLUMNS])
 
         fold_res = _simulate_swing_partition_all_offsets(
@@ -587,7 +742,7 @@ def train_and_evaluate_swing_alpha(
     # Strict zero-leakage blind holdout evaluation
     ho_train = _purged_train_slice(holdout_train_cutoff)
     ho_test = clean[clean["dt"] >= holdout_start].copy()
-    ho_model = _fit_swing_model(ho_train, target_column, ridge_alpha, ensemble)
+    ho_model = _fit_swing_model(ho_train, target_column, ridge_alpha, ensemble, model_family=model_family)
     ho_test["pred_15d"] = ho_model.predict(ho_test[SWING_FEATURE_COLUMNS])
     holdout_res = _simulate_swing_partition_all_offsets(
         ho_test,
@@ -609,7 +764,7 @@ def train_and_evaluate_swing_alpha(
 
     # Fit production artifact on full labeled dataset
     full_train = pd.concat([clean, extra_clean], ignore_index=True) if extra_clean is not None else clean
-    final_model = _fit_swing_model(full_train, target_column, ridge_alpha, ensemble)
+    final_model = _fit_swing_model(full_train, target_column, ridge_alpha, ensemble, model_family=model_family)
     final_regressor = final_model.named_steps["regressor"]
     ridge_model = (
         final_regressor.named_estimators_["ridge"]
@@ -658,14 +813,20 @@ def train_and_evaluate_swing_alpha(
     report = {
         "schema_version": SWING_SCHEMA_VERSION,
         "architecture": (
-            "long_only_15d_cnc_ridge_hgb_ensemble_staggered_5d"
-            if ensemble
-            else "long_only_15d_cnc_ridge_staggered_5d"
+            "long_only_15d_cnc_ridge_hgb_xgb_lgbm_ensemble_staggered_5d"
+            if (ensemble and model_family == "gpu_ensemble")
+            else (
+                "long_only_15d_cnc_ridge_hgb_ensemble_staggered_5d"
+                if ensemble
+                else "long_only_15d_cnc_ridge_staggered_5d"
+            )
         ),
         "model_configuration": {
             "target_mode": target_mode,
             "target_column": target_column,
             "ridge_alpha": ridge_alpha,
+            "ensemble": ensemble,
+            "model_family": model_family,
             "ensemble": ensemble,
             "regime_throttling": regime_throttling,
             "inverse_volatility": inverse_volatility,

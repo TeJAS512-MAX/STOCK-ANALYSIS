@@ -29,6 +29,18 @@ from sklearn.model_selection import TimeSeriesSplit
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
+from intelligence.swing_alpha import _SklearnXGBRegressor
+
+try:
+    import xgboost as xgb
+except ImportError:  # pragma: no cover
+    xgb = None
+
+try:
+    import lightgbm as lgb
+except ImportError:  # pragma: no cover
+    lgb = None
+
 DATA_DIR = Path(__file__).parent.parent / "data"
 MODEL_PATH = DATA_DIR / "stock_direction_candidate.joblib"
 METADATA_PATH = DATA_DIR / "stock_direction_candidate_meta.json"
@@ -47,6 +59,8 @@ MODEL_NAMES = (
     "regularized_hist_gradient_boosting",
     "ridge_hgb_blend_regression",
     "tree_voting_regression",
+    *(("xgb_gpu_regression",) if xgb is not None else ()),
+    *(("lgbm_regression",) if lgb is not None else ()),
 )
 FEATURE_COLUMNS = [
     "rsi",
@@ -505,8 +519,11 @@ class _ConvictionThresholdEstimator:
 
 
 def _set_single_thread_inference(estimator: Any) -> None:
+    from intelligence.ml_filter import force_xgb_cpu_inference
+
     if hasattr(estimator, "n_jobs"):
         estimator.n_jobs = 1
+    force_xgb_cpu_inference(estimator)
     for nested in getattr(estimator, "estimators_", []) or []:
         _set_single_thread_inference(nested)
     for _, step in getattr(estimator, "steps", []) or []:
@@ -547,14 +564,14 @@ def _make_regressor(name: str) -> Any:
 
     regressor = {
         "random_forest_regression": RandomForestRegressor(
-            n_estimators=240,
+            n_estimators=100,
             max_depth=8,
             min_samples_leaf=25,
             n_jobs=-1,
             random_state=42,
         ),
         "extra_trees_regression": ExtraTreesRegressor(
-            n_estimators=240,
+            n_estimators=100,
             max_depth=8,
             min_samples_leaf=25,
             n_jobs=-1,
@@ -578,6 +595,56 @@ def _make_regressor(name: str) -> Any:
             random_state=42,
         ),
     }.get(name)
+    if name == "xgb_gpu_regression" and xgb is not None:
+        try:
+            probe_x = np.array([[0.0, 1.0], [1.0, 0.0], [0.5, 0.5], [1.5, -0.5]], dtype=np.float32)
+            probe_y = np.array([0.1, -0.1, 0.2, -0.2], dtype=np.float32)
+            xgb.XGBRegressor(
+                n_estimators=2, max_depth=2, tree_method="gpu_hist", predictor="gpu_predictor", gpu_id=0
+            ).fit(probe_x, probe_y)
+            return _SklearnXGBRegressor(
+                n_estimators=220,
+                max_depth=4,
+                learning_rate=0.03,
+                subsample=0.85,
+                colsample_bytree=0.85,
+                reg_lambda=8.0,
+                min_child_weight=35,
+                tree_method="gpu_hist",
+                predictor="gpu_predictor",
+                gpu_id=0,
+                n_jobs=1,
+                random_state=42,
+            )
+        except Exception:
+            return _SklearnXGBRegressor(
+                n_estimators=200,
+                max_depth=4,
+                learning_rate=0.03,
+                subsample=0.85,
+                colsample_bytree=0.85,
+                reg_lambda=8.0,
+                min_child_weight=35,
+                tree_method="hist",
+                predictor="cpu_predictor",
+                n_jobs=-1,
+                random_state=42,
+            )
+    if name == "lgbm_regression" and lgb is not None:
+        return lgb.LGBMRegressor(
+            n_estimators=220,
+            max_depth=4,
+            num_leaves=15,
+            learning_rate=0.03,
+            subsample=0.85,
+            subsample_freq=1,
+            colsample_bytree=0.85,
+            reg_lambda=8.0,
+            min_child_samples=45,
+            n_jobs=-1,
+            random_state=42,
+            verbose=-1,
+        )
     if name == "zero_return_baseline":
         return DummyRegressor(strategy="constant", constant=0.0)
     if name == "ridge_regression":

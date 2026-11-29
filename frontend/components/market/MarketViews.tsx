@@ -1716,3 +1716,167 @@ export function RobustnessView() {
   )
 }
 
+export function AskAiOraclePanel({ onQuickTrade }: { onQuickTrade?: (symbol: string) => void }) {
+  const [question, setQuestion] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [answer, setAnswer] = useState<any | null>(null)
+
+  const handleAsk = async (preset?: string) => {
+    const q = (preset ?? question).trim()
+    if (!q) return
+    if (preset) setQuestion(preset)
+    setLoading(true)
+    setError(null)
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/signals/ask`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: q }),
+      })
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        throw new Error(err?.detail || `HTTP ${res.status}`)
+      }
+      setAnswer(await res.json())
+    } catch (e: any) {
+      setError(e?.message || 'Failed to query AI Oracle')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return (
+    <section className="card p-5 border border-blue-200/70 bg-gradient-to-br from-white via-blue-50/30 to-indigo-50/20">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-3">
+        <div>
+          <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+            <BrainCircuit size={16} className="text-blue-600" />
+            Ask AI Stock Analyst
+          </h3>
+          <p className="text-xs text-slate-500">
+            Ask about any of the 66 NSE/BSE equities or top picks for exact Entry, Stop-Loss, Target, Qty &amp; 4-Pillar Verdict
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {['Best stocks to buy now?', 'Should I buy RELIANCE?', 'TCS exact target & SL', 'HAL swing analysis'].map((p) => (
+            <button
+              key={p}
+              type="button"
+              onClick={() => handleAsk(p)}
+              className="text-[11px] font-medium px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-600 hover:border-blue-300 hover:text-blue-700 transition-colors"
+            >
+              {p}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          handleAsk()
+        }}
+        className="flex flex-col sm:flex-row gap-2"
+      >
+        <input
+          type="text"
+          value={question}
+          onChange={(e) => setQuestion(e.target.value)}
+          placeholder="Ask e.g. Should I buy INFY? / Exact entry & stop loss for HDFCBANK / Top pick today"
+          className="flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400"
+        />
+        <button
+          type="submit"
+          disabled={loading || !question.trim()}
+          className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors shadow-sm"
+        >
+          {loading ? <RefreshCw size={13} className="animate-spin" /> : <Zap size={13} />}
+          {loading ? 'Analyzing...' : 'Ask AI'}
+        </button>
+      </form>
+
+      {error && <p className="mt-2 text-xs text-rose-600 font-medium">{error}</p>}
+
+      {answer && (
+        <div className="mt-4 rounded-xl border border-slate-200/80 bg-white/90 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-bold text-slate-900">{answer.symbol}</span>
+              <span className="text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-mono">{answer.exchange}</span>
+              <span
+                className={clsx(
+                  'text-[11px] font-bold px-2.5 py-0.5 rounded-full',
+                  answer.verdict === 'BUY'
+                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                    : answer.verdict === 'SELL'
+                      ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                      : 'bg-slate-100 text-slate-700 border border-slate-200'
+                )}
+              >
+                {answer.verdict}
+              </span>
+              <span className="text-xs text-slate-500">{answer.strategy}</span>
+            </div>
+            {onQuickTrade && (
+              <button
+                type="button"
+                onClick={() => onQuickTrade(answer.symbol)}
+                className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-slate-900 text-white hover:bg-slate-800 transition-colors"
+              >
+                Quick Paper Order →
+              </button>
+            )}
+          </div>
+
+          <p className="text-xs text-slate-800 whitespace-pre-line leading-relaxed">{answer.exact_answer}</p>
+
+          <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 pt-1 text-xs">
+            <div className="rounded-lg bg-slate-50 px-2.5 py-1.5 border border-slate-100">
+              <div className="text-[10px] text-slate-500">Entry</div>
+              <div className="font-mono font-semibold text-slate-900">₹{answer.levels?.entry_price_inr ?? '--'}</div>
+            </div>
+            <div className="rounded-lg bg-rose-50/60 px-2.5 py-1.5 border border-rose-100">
+              <div className="text-[10px] text-rose-600">Stop-Loss</div>
+              <div className="font-mono font-semibold text-rose-700">₹{answer.levels?.stop_loss_inr ?? '--'}</div>
+            </div>
+            <div className="rounded-lg bg-emerald-50/60 px-2.5 py-1.5 border border-emerald-100">
+              <div className="text-[10px] text-emerald-600">Target</div>
+              <div className="font-mono font-semibold text-emerald-700">₹{answer.levels?.target_price_inr ?? '--'}</div>
+            </div>
+            <div className="rounded-lg bg-slate-50 px-2.5 py-1.5 border border-slate-100">
+              <div className="text-[10px] text-slate-500">Suggested Qty</div>
+              <div className="font-mono font-semibold text-slate-900">{answer.levels?.suggested_qty ?? 0}</div>
+            </div>
+            <div className="rounded-lg bg-slate-50 px-2.5 py-1.5 border border-slate-100">
+              <div className="text-[10px] text-slate-500">15D Est Net</div>
+              <div className="font-mono font-semibold text-slate-900">
+                {answer.models?.swing_15d?.predicted_15d_net_pct != null ? `${answer.models.swing_15d.predicted_15d_net_pct > 0 ? '+' : ''}${answer.models.swing_15d.predicted_15d_net_pct}%` : '--'}
+              </div>
+            </div>
+            <div className="rounded-lg bg-slate-50 px-2.5 py-1.5 border border-slate-100">
+              <div className="text-[10px] text-slate-500">ML Tribunal</div>
+              <div className="font-mono font-semibold text-slate-900">
+                {answer.models?.intraday_ml?.raw_probability != null ? `${(answer.models.intraday_ml.raw_probability * 100).toFixed(1)}%` : '--'}
+              </div>
+            </div>
+          </div>
+
+          {answer.ensemble?.pillar_votes && (
+            <div className="flex flex-wrap gap-1.5 text-[11px] font-mono pt-1">
+              {Object.entries(answer.ensemble.pillar_votes).map(([pillar, vote]) => (
+                <span key={pillar} className="px-2 py-0.5 rounded bg-slate-100 text-slate-700">
+                  {pillar}: {String(vote)}
+                </span>
+              ))}
+              <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700">
+                RSI {answer.technicals?.rsi} · MACD {answer.technicals?.macd_hist} · BB% {answer.technicals?.bb_pct_b}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}
+

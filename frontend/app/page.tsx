@@ -20,7 +20,7 @@ import {
   TradeSignalsView, OrderBookView, PortfolioView, RiskMonitorView,
   TokenSettingsView, NewsSection, TradingBotView, LivePositions,
   AITerminalView, OpportunitiesView,
-  PaperValidationView, RobustnessView,
+  PaperValidationView, RobustnessView, AskAiOraclePanel,
 } from '@/components/market/MarketViews'
 import {
   MarketOverviewView, EventRadarView, CompanyIntelView, CausalMapView,
@@ -261,6 +261,8 @@ export default function DashboardPage() {
                 onInspectSymbol={handleInspectSymbol}
                 onQuickTrade={(sym) => setQuickTradeSymbol(sym || selectedSymbol)}
               />
+
+              <AskAiOraclePanel onQuickTrade={(sym) => setQuickTradeSymbol(sym || selectedSymbol)} />
 
               {/* ── Main Bento Grid ── */}
               <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">

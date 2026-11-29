@@ -5,8 +5,9 @@ from datetime import datetime, time
 from time import monotonic
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 import httpx
+from pydantic import BaseModel, Field
 
 from api.deps import require_api_access
 from core.logging_config import get_logger
@@ -217,6 +218,39 @@ async def get_symbol_live_quote(symbol: str):
         **quote,
         "sector": SYMBOL_SECTORS.get(sym, "OTHER"),
     }
+
+
+class AskSignalRequest(BaseModel):
+    question: str = Field(default="", description="Natural language stock question or ticker query")
+    symbol: str | None = Field(default=None, description="Optional explicit NSE/BSE equity symbol")
+    exchange: str | None = Field(default=None, description="NSE or BSE")
+
+
+@router.post("/ask", summary="Ask the multi-model AI for exact entry, stop-loss, target, and verdict", dependencies=[Depends(require_api_access("read:signals"))])
+async def ask_signal_post(payload: AskSignalRequest):
+    from core.config import get_settings
+    from intelligence.decision_engine import answer_stock_question
+
+    capital = round(float(get_settings().paper_trading_initial_capital), 2)
+    return await answer_stock_question(
+        payload.question,
+        symbol=payload.symbol,
+        exchange=payload.exchange,
+        capital=capital,
+    )
+
+
+@router.get("/ask", summary="Ask the multi-model AI via query string", dependencies=[Depends(require_api_access("read:signals"))])
+async def ask_signal_get(
+    q: str = Query(default="", description="Question or ticker, e.g. Should I buy RELIANCE?"),
+    symbol: str | None = Query(default=None),
+    exchange: str | None = Query(default=None),
+):
+    from core.config import get_settings
+    from intelligence.decision_engine import answer_stock_question
+
+    capital = round(float(get_settings().paper_trading_initial_capital), 2)
+    return await answer_stock_question(q, symbol=symbol, exchange=exchange, capital=capital)
 
 
 @router.get("/{thesis_id}", summary="Get trade thesis detail", dependencies=[Depends(require_api_access("read:signals"))])

@@ -1,5 +1,5 @@
 {
-  "approval_threshold": 0.6,
+  "approval_threshold": 0.66,
   "training_mode": "standard",
   "feature_cols": [
     "rsi",
@@ -19,13 +19,30 @@
     "body_pct",
     "return_1",
     "hour_ist",
-    "direction"
+    "direction",
+    "macd",
+    "macd_signal",
+    "macd_hist",
+    "bb_pct_b",
+    "bb_width"
   ],
+  "models": [
+    "hgb",
+    "rf",
+    "et",
+    "dnn",
+    "xgb",
+    "lgbm"
+  ],
+  "hardware_acceleration": {
+    "cpu_threads": 8,
+    "gpu_cuda_used": true
+  },
   "training_rows": 164102,
   "validation_rows": 41026,
-  "validation_accuracy": 0.6906,
-  "validation_selected_signals": 107,
-  "validation_selected_win_rate": 0.4206,
+  "validation_accuracy": 0.691,
+  "validation_selected_signals": 59,
+  "validation_selected_win_rate": 0.4915,
   "class_balance": {
     "wins": 61093,
     "losses": 144035

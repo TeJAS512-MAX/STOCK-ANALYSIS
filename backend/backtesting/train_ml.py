@@ -29,6 +29,7 @@ def build_triple_barrier_dataset(
         "vol_ratio", "momentum", "volatility", "trend_strength",
         "range_pct", "return_1", "return_5", "return_20",
         "frac_diff", "frac_diff_pct", "cusum_event", "body_pct", "hour_ist",
+        "macd", "macd_signal", "macd_hist", "bb_pct_b", "bb_width",
     ]
     parts = []
 

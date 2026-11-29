@@ -470,3 +470,12 @@ def test_evaluate_ensemble_consensus_votes_and_veto():
         de_mod.opportunity_ranker.score = orig_rank
         de_mod.ml_filter.predict = orig_pred
         de_mod.ai_debate_engine.analyze_event = orig_deb
+
+
+def test_resolve_stock_query_handles_tickers_aliases_and_bse():
+    from intelligence.decision_engine import resolve_stock_query
+
+    assert resolve_stock_query("Should I buy Reliance Industries today?") == ("RELIANCE", "NSE")
+    assert resolve_stock_query("What is the BSE target for tcs?") == ("TCS", "BSE")
+    assert resolve_stock_query("Check Hindustan Aeronautics on NSE") == ("HAL", "NSE")
+    assert resolve_stock_query("Best stocks to buy right now?") == (None, "NSE")

@@ -739,6 +739,66 @@ def test_closed_trade_learning_and_performance_endpoints(open_client):
         assert field in perf
 
 
+def test_signals_ask_post_and_get_returns_exact_levels(open_client, monkeypatch):
+    from intelligence import decision_engine as de_mod, event_radar as er_mod, readiness as r_mod, swing_alpha as sa_mod
+    from services.providers import upstox_market_data as umd
+
+    monkeypatch.setattr(er_mod.event_radar, "events_db", [])
+
+    async def fake_quote(sym: str):
+        return {"symbol": sym, "ltp": 1400.0, "close": 1395.0, "bid": 1399.5, "ask": 1400.5}
+
+    async def fake_features(sym: str, interval: str = "30m"):
+        return {
+            "symbol": sym, "ltp": 1400.0, "close": 1400.0, "rsi": 57.5, "prev_rsi": 54.0,
+            "macd": 4.2, "macd_signal": 3.1, "macd_hist": 1.1,
+            "bb_upper": 1435.0, "bb_lower": 1360.0, "bb_pct_b": 0.53, "bb_width": 5.3,
+            "ema9": 1394.0, "ema21": 1385.0, "vwap": 1392.0, "atr14": 18.0,
+            "vol_ratio": 1.35, "momentum": 1.8, "volatility": 1.28, "trend_strength": 0.64,
+            "range_pct": 1.5, "return_1": 0.5, "return_5": 1.6, "return_20": 3.8,
+            "frac_diff_pct": 0.4, "cusum_event": 1.0, "body_pct": 0.55, "hour_ist": 11.5,
+            "source": "mock_live",
+        }
+
+    ranked_payload = {
+        "status": "ok",
+        "as_of": "2026-11-28",
+        "nifty_above_sma200": True,
+        "nifty_above_sma50": True,
+        "recommendations": [
+            {"rank": 1, "symbol": "RELIANCE", "sector": "ENERGY_POWER", "last_close": 1400.0, "predicted_15d_gross_pct": 2.72, "predicted_15d_net_pct": 2.40, "suggested_budget_inr": 4500.0, "suggested_qty": 3},
+        ],
+        "all_ranked": [
+            {"rank": 1, "symbol": "RELIANCE", "sector": "ENERGY_POWER", "last_close": 1400.0, "predicted_15d_gross_pct": 2.72, "predicted_15d_net_pct": 2.40},
+        ],
+    }
+
+    monkeypatch.setattr(umd, "get_live_quote", fake_quote)
+    monkeypatch.setattr(umd, "compute_features", fake_features)
+    monkeypatch.setattr(sa_mod, "score_latest_swing_universe", lambda capital=50_000.0: ranked_payload)
+    monkeypatch.setattr(r_mod, "get_readiness_snapshot", lambda: {"swing_oos_ready": True, "intraday_oos_ready": False})
+    monkeypatch.setattr(de_mod, "_optional_gemini_qa_answer", lambda q, ctx: None)
+
+    post_res = open_client.post("/api/v1/signals/ask", json={"question": "Should I buy RELIANCE on BSE?"})
+    assert post_res.status_code == 200
+    body = post_res.json()
+    assert body["symbol"] == "RELIANCE"
+    assert body["exchange"] == "BSE"
+    assert body["instrument_keys"]["bse"].startswith("BSE_EQ|")
+    assert body["verdict"] == "BUY"
+    assert body["levels"]["entry_price_inr"] == 1400.0
+    assert body["levels"]["stop_loss_inr"] < 1400.0
+    assert body["levels"]["target_price_inr"] > 1400.0
+    assert body["levels"]["suggested_qty"] >= 1
+    assert "RELIANCE" in body["exact_answer"]
+
+    get_res = open_client.get("/api/v1/signals/ask?q=Best+stocks+now")
+    assert get_res.status_code == 200
+    get_body = get_res.json()
+    assert get_body["auto_selected_top_pick"] is True
+    assert get_body["symbol"] == "RELIANCE"
+
+
 
 
 

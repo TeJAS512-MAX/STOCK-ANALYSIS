@@ -97,7 +97,7 @@ def evaluate_walk_forward_intraday(
                         market_trend_filter=True,
                         top_k_per_bar=1,
                         max_concurrent_positions=2,
-                        ml_threshold_override=0.59,
+                        ml_threshold_override=max(0.59, float(flt.approval_threshold)),
                     )
                 finally:
                     eng.ml_filter = orig_flt
@@ -183,7 +183,7 @@ def evaluate_system_readiness(
 
     swing_oos_ready = bool(swing_status.get("swing_oos_ready", False))
     checks = {
-        "intraday_ml_loaded": bool(flt.is_loaded and len(flt.models) == 4),
+        "intraday_ml_loaded": bool(flt.is_loaded and len(flt.models) >= 4),
         "intraday_single_thread_inference": bool(models_single_threaded),
         "emergency_kill_switch_clear": not settings.emergency_kill_switch_active,
         "live_broker_transport_ready": live_transport_ready,

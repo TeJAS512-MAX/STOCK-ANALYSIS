@@ -169,10 +169,21 @@ def _compute_features_for_df(df: pd.DataFrame) -> pd.DataFrame:
     df["rsi"] = 100 - (100 / (1 + rs))
     df["prev_rsi"] = df["rsi"].shift(1)
 
-    # MAs
+    # MAs, Bollinger Bands (20, 2 sigma), and MACD (12, 26, 9)
     df["sma20"] = close.rolling(20).mean()
+    bb_std20 = close.rolling(20).std()
+    df["bb_upper"] = df["sma20"] + 2.0 * bb_std20
+    df["bb_lower"] = df["sma20"] - 2.0 * bb_std20
+    bb_span = (df["bb_upper"] - df["bb_lower"]).replace(0.0, np.nan)
+    df["bb_pct_b"] = ((close - df["bb_lower"]) / bb_span).fillna(0.5)
+    df["bb_width"] = ((bb_span / df["sma20"]) * 100.0).fillna(0.0)
     df["ema9"] = close.ewm(span=9, adjust=False).mean()
     df["ema21"] = close.ewm(span=21, adjust=False).mean()
+    ema12 = close.ewm(span=12, adjust=False).mean()
+    ema26 = close.ewm(span=26, adjust=False).mean()
+    df["macd"] = ema12 - ema26
+    df["macd_signal"] = df["macd"].ewm(span=9, adjust=False).mean()
+    df["macd_hist"] = df["macd"] - df["macd_signal"]
 
     # ATR
     prev_close = close.shift(1)
