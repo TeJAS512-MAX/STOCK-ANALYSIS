@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 import zoneinfo
 
+from intelligence.decision_engine import evaluate_ensemble_consensus
 from risk.risk_manager import RiskManager
 from services.providers.upstox_market_data import get_live_quote
 
@@ -127,6 +128,8 @@ class AITradingEngine:
         self._last_cache_refresh: float = 0.0
         self._exit_plans: Dict[str, Dict] = {}
         self._entry_times: Dict[str, datetime] = {}
+        self._closed_trades: List[Dict[str, Any]] = []
+        self._adaptive_size_multiplier: float = 1.0
         self.manifest = self._load_manifest()
         self.risk_manager = RiskManager()
         self.consecutive_losses = 0
@@ -141,10 +144,121 @@ class AITradingEngine:
             "INVALID_MODEL_VERSION_KILL": True,
         }
         self.regime_stats = {
-            "trending": {"trades": 0, "wins": 0, "pnl": 0.0},
-            "ranging": {"trades": 0, "wins": 0, "pnl": 0.0},
-            "high_volatility": {"trades": 0, "wins": 0, "pnl": 0.0},
-            "low_volatility": {"trades": 0, "wins": 0, "pnl": 0.0},
+            "trending": {"trades": 0, "wins": 0, "pnl": 0.0, "expectancy": 0.0, "win_rate_pct": 0.0},
+            "ranging": {"trades": 0, "wins": 0, "pnl": 0.0, "expectancy": 0.0, "win_rate_pct": 0.0},
+            "high_volatility": {"trades": 0, "wins": 0, "pnl": 0.0, "expectancy": 0.0, "win_rate_pct": 0.0},
+            "low_volatility": {"trades": 0, "wins": 0, "pnl": 0.0, "expectancy": 0.0, "win_rate_pct": 0.0},
+        }
+
+    def _record_closed_trade_learning(
+        self,
+        *,
+        symbol: str,
+        regime: str,
+        realized_pnl: float,
+        notional: float = 0.0,
+        commission: float = 0.0,
+        reason: str = "",
+    ) -> None:
+        """Update regime telemetry, realized trade history, and adaptive sizing factor."""
+        reg_key = regime if regime in self.regime_stats else "trending"
+        stats = self.regime_stats[reg_key]
+        stats["trades"] += 1
+        if realized_pnl > 0:
+            stats["wins"] += 1
+        stats["pnl"] = round(float(stats["pnl"]) + float(realized_pnl), 2)
+        stats["expectancy"] = round(stats["pnl"] / stats["trades"], 2)
+        stats["win_rate_pct"] = round(stats["wins"] / stats["trades"] * 100.0, 2)
+
+        ret_pct = (realized_pnl / notional * 100.0) if notional > 0 else 0.0
+        self._closed_trades.append({
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "symbol": symbol,
+            "regime": reg_key,
+            "pnl": round(float(realized_pnl), 2),
+            "notional": round(float(notional), 2),
+            "commission": round(float(commission), 2),
+            "return_pct": round(float(ret_pct), 4),
+            "reason": reason,
+        })
+        if len(self._closed_trades) > 500:
+            self._closed_trades = self._closed_trades[-500:]
+
+        recent = self._closed_trades[-8:]
+        if len(recent) >= 4:
+            gw = sum(t["pnl"] for t in recent if t["pnl"] > 0)
+            gl = abs(sum(t["pnl"] for t in recent if t["pnl"] <= 0))
+            pf = (gw / gl) if gl > 0 else (2.0 if gw > 0 else 1.0)
+            exp = sum(t["pnl"] for t in recent) / len(recent)
+            new_mult = 0.65 if (exp < 0.0 or pf < 0.90) else 1.0
+            if new_mult != self._adaptive_size_multiplier:
+                self._adaptive_size_multiplier = new_mult
+                self.add_log(
+                    "INFO",
+                    f"[AI LEARN] Adjusted adaptive sizing -> {new_mult:.2f}x (rolling Expectancy=Rs.{exp:.2f}, PF={pf:.2f}).",
+                )
+
+    def get_performance_metrics(self) -> Dict[str, Any]:
+        """Compute institutional evaluation metrics from closed-loop realized trades."""
+        import math
+
+        trades = list(self._closed_trades)
+        n = len(trades)
+        if n == 0:
+            return {
+                "total_trades": 0,
+                "win_rate_pct": 0.0,
+                "profit_factor": 0.0,
+                "expectancy_inr": 0.0,
+                "max_drawdown_pct": 0.0,
+                "sharpe_ratio": 0.0,
+                "total_realized_pnl": 0.0,
+                "total_costs_inr": 0.0,
+                "adaptive_size_multiplier": self._adaptive_size_multiplier,
+                "regime_stats": self.regime_stats,
+            }
+
+        pnls = [float(t["pnl"]) for t in trades]
+        wins = [p for p in pnls if p > 0]
+        losses = [p for p in pnls if p <= 0]
+        gw = sum(wins)
+        gl = abs(sum(losses))
+        pf = round(gw / gl, 2) if gl > 0 else round(gw, 2)
+        expectancy = round(sum(pnls) / n, 2)
+        win_rate = round(len(wins) / n * 100.0, 2)
+
+        # Equity trajectory peak-to-trough drawdown over closed trades
+        base_cap = 50_000.0
+        eq = base_cap
+        peak = base_cap
+        max_dd_pct = 0.0
+        for p in pnls:
+            eq += p
+            peak = max(peak, eq)
+            if peak > 0:
+                max_dd_pct = max(max_dd_pct, (peak - eq) / peak * 100.0)
+
+        rets = [float(t["return_pct"]) for t in trades if abs(float(t.get("notional", 0.0))) > 0]
+        sharpe = 0.0
+        if len(rets) >= 2:
+            mean_r = sum(rets) / len(rets)
+            var_r = sum((r - mean_r) ** 2 for r in rets) / (len(rets) - 1)
+            std_r = math.sqrt(max(0.0, var_r))
+            if std_r > 1e-9:
+                sharpe = round((mean_r / std_r) * math.sqrt(len(rets)), 2)
+
+        total_costs = round(sum(float(t.get("commission", 0.0)) for t in trades), 2)
+        return {
+            "total_trades": n,
+            "win_rate_pct": win_rate,
+            "profit_factor": pf,
+            "expectancy_inr": expectancy,
+            "max_drawdown_pct": round(max_dd_pct, 2),
+            "sharpe_ratio": sharpe,
+            "total_realized_pnl": round(sum(pnls), 2),
+            "total_costs_inr": total_costs,
+            "adaptive_size_multiplier": self._adaptive_size_multiplier,
+            "regime_stats": self.regime_stats,
         }
 
     def _load_manifest(self):
@@ -381,6 +495,14 @@ class AITradingEngine:
                         exit_reasons[sym] = reason
                         realized = float(sell_res.get("realized_pnl", 0.0))
                         self.daily_realised_loss += min(0.0, realized)
+                        self._record_closed_trade_learning(
+                            symbol=sym,
+                            regime="trending" if pnl_pct >= 0 else "ranging",
+                            realized_pnl=realized,
+                            notional=float(sell_res.get("notional") or ltp * qty_to_sell),
+                            commission=float(sell_res.get("commission") or 0.0),
+                            reason=reason,
+                        )
                         summary["exited"].append({"symbol": sym, "qty": qty_to_sell, "price": ltp, "reason": reason, "pnl": realized})
                         self.add_log("INFO", f"[SWING EXIT] {sym} x{qty_to_sell} @ Rs.{ltp:.2f} | {reason} | PnL: Rs.{realized:.2f}")
 
@@ -526,6 +648,7 @@ class AITradingEngine:
             )
             sector_pct = (sector_notional / equity * 100.0) if equity > 0 else 0.0
             budget = float(rec.get("suggested_budget_inr") or (equity * (SWING_TOTAL_ALLOCATION_PCT / SWING_MAX_POSITIONS / max_tranches) / 100.0))
+            budget *= float(getattr(self, "_adaptive_size_multiplier", 1.0))
             qty = int(budget / exec_price) if exec_price > 0 else 0
             max_cap_qty = int((equity * (settings.max_position_size_pct / 100.0)) / exec_price) if exec_price > 0 else 0
             if max_cap_qty > 0:
@@ -588,6 +711,18 @@ class AITradingEngine:
                 self.add_log("WARN", f"[SWING RISK] Skipped {sym}: {', '.join(risk_dec.reasons)}")
                 continue
 
+            swing_tech_score = round(min(99.0, 60.0 + float(rec.get("predicted_15d_net_pct", 0)) * 10.0), 1)
+            swing_consensus = evaluate_ensemble_consensus(
+                technical_score=swing_tech_score,
+                candidate_direction="LONG",
+                ml_probability=None,
+                quant_net_return_pct=float(rec.get("predicted_15d_net_pct", 0.0)),
+                debate_analysis=None,
+            )
+            if not swing_consensus["approved"]:
+                self.add_log("INFO", f"[SWING ENSEMBLE] Skipped {sym}: {'; '.join(swing_consensus['reasons']) or 'NO_TRADE'}")
+                continue
+
             order_res = await broker.place_order(
                 ticker=sym,
                 direction="BUY",
@@ -611,7 +746,7 @@ class AITradingEngine:
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                     "market_mode": self.market_mode,
                     "symbol": sym,
-                    "technical_score": round(min(99.0, 60.0 + float(rec.get("predicted_15d_net_pct", 0)) * 10.0), 1),
+                    "technical_score": swing_tech_score,
                     "ml_probability": round(min(0.95, 0.58 + float(rec.get("predicted_15d_net_pct", 0)) * 0.05), 3),
                     "event_headline": f"15d Swing CNC Ridge Rank #{rec['rank']} ({sector})",
                     "event_source": "swing_alpha_v3",
@@ -627,6 +762,7 @@ class AITradingEngine:
                         "edge_exceeds_costs": True,
                         "final_decision": "TRADE",
                     },
+                    "ensemble": swing_consensus,
                     "final_decision": "TRADE",
                     "decision_price": exec_price,
                     "simulated_fill_price": order_res.get("fill_price", exec_price),
@@ -776,10 +912,20 @@ class AITradingEngine:
                     {**best, "macro_headline": macro_hl},
                     ml_probability=prob,
                 )
+                consensus = evaluate_ensemble_consensus(
+                    technical_score=float(best.get("opportunity_score", 0.0)),
+                    candidate_direction=best["candidate_direction"],
+                    ml_probability=prob,
+                    ml_threshold=ml_threshold,
+                    debate_analysis=analysis,
+                    macd_hist=best.get("macd_hist"),
+                    bb_pct_b=best.get("bb_pct_b"),
+                )
                 processing_end_time = datetime.now(timezone.utc)
                 decision_price = best.get("ltp", 0)
                 simulated_fill_price = decision_price * (1.0005 if best["candidate_direction"] == "LONG" else 0.9995)
 
+                effective_decision = analysis["final_decision"] if consensus["approved"] else "NO_TRADE"
                 self.trade_journal.insert(0, {
                     "timestamp": processing_end_time.isoformat(),
                     "market_mode": self.market_mode,
@@ -789,7 +935,8 @@ class AITradingEngine:
                     "event_headline": ev_to_analyze.get("headline", "NO_CATALYST"),
                     "event_source": ev_to_analyze.get("source", "NONE"),
                     "analysis": analysis,
-                    "final_decision": analysis["final_decision"],
+                    "ensemble": consensus,
+                    "final_decision": effective_decision,
                     "v1_decision": v1_decisions.get(best["symbol"], {}).get("direction", "NO_TRADE"),
                     "phase1_decision": best["candidate_direction"],
                     "phase2_decision": "TRADE" if prob >= ml_threshold else "NO_TRADE",
@@ -800,7 +947,7 @@ class AITradingEngine:
                 })
                 self.trade_journal = self.trade_journal[:50]
 
-                if analysis["final_decision"] != "NO_TRADE":
+                if effective_decision != "NO_TRADE":
                     sym = best["symbol"]
                     try:
                         live_q = await get_live_quote(sym)
@@ -824,6 +971,8 @@ class AITradingEngine:
                     qty_risk = int((total_equity * 0.005) / sl_distance) if sl_distance > 0 else 0
                     max_qty = int(min(buying_power, total_equity * settings.max_position_size_pct / 100) / (ltp * 1.001)) if ltp > 0 else 0
                     qty = min(qty_risk, max_qty)
+                    if qty > 0 and self._adaptive_size_multiplier < 1.0:
+                        qty = max(1, int(qty * self._adaptive_size_multiplier))
                     if qty > 0:
                         current_positions = await broker.get_positions()
                         positions_map = {p.get("ticker", p.get("symbol")): p for p in current_positions}
@@ -905,6 +1054,14 @@ class AITradingEngine:
                     realised_pnl = float(exit_resp.get("realized_pnl", 0.0))
                     self.daily_realised_loss += min(0.0, realised_pnl)
                     self.consecutive_losses = 0 if realised_pnl > 0 else self.consecutive_losses + 1
+                    self._record_closed_trade_learning(
+                        symbol=sym,
+                        regime=str(plan.get("regime", "trending")),
+                        realized_pnl=realised_pnl,
+                        notional=float(exit_resp.get("notional") or current_price * qty),
+                        commission=float(exit_resp.get("commission") or 0.0),
+                        reason=str(decision["reason"]),
+                    )
                     self._exit_plans.pop(position_ticker, None)
                     self._entry_times.pop(position_ticker, None)
                     self.add_log("INFO", f"[INTRADAY EXIT] Closed {sym} x{qty} | {decision['reason']} | PnL: Rs.{realised_pnl:.2f}")

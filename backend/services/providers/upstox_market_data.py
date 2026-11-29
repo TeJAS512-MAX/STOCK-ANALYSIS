@@ -100,6 +100,21 @@ MARKET_CONTEXT_INSTRUMENT_KEYS: Dict[str, str] = {
     "NIFTY50": "NSE_INDEX|Nifty 50",
 }
 
+
+def get_exchange_instrument_key(symbol: str, exchange: str = "NSE") -> str:
+    """Resolve an NSE or BSE Upstox V2/V3 instrument key using mapped CDSL/NSDL ISIN."""
+    sym_u = symbol.strip().upper()
+    ex_u = exchange.strip().upper()
+    if sym_u in MARKET_CONTEXT_INSTRUMENT_KEYS:
+        return MARKET_CONTEXT_INSTRUMENT_KEYS[sym_u]
+    base_key = INSTRUMENT_KEYS.get(sym_u)
+    if not base_key:
+        raise ValueError(f"Unknown symbol: {symbol}. Add it to INSTRUMENT_KEYS.")
+    if ex_u == "BSE" and "|" in base_key:
+        _, isin = base_key.split("|", 1)
+        return f"BSE_EQ|{isin}"
+    return base_key
+
 # Upstox candle interval mapping
 INTERVAL_MAP = {
     "1m":  "1minute",
@@ -362,10 +377,21 @@ async def compute_features(symbol: str, interval: str = "5m") -> Dict[str, Any]:
     rs = gain / loss
     rsi_series = 100 - (100 / (1 + rs))
 
-    # 2. Moving Averages
+    # 2. Moving Averages, MACD (12/26/9), & Bollinger Bands (20, 2.0 sigma)
     sma20 = close.rolling(20).mean()
+    std20 = close.rolling(20).std()
+    bb_upper = sma20 + 2.0 * std20
+    bb_lower = sma20 - 2.0 * std20
+    bb_span = (bb_upper - bb_lower).replace(0.0, np.nan)
+    bb_pct_b_series = (close - bb_lower) / bb_span
+    bb_width_series = (bb_span / sma20) * 100.0
     ema9 = close.ewm(span=9, adjust=False).mean()
     ema21 = close.ewm(span=21, adjust=False).mean()
+    ema12 = close.ewm(span=12, adjust=False).mean()
+    ema26 = close.ewm(span=26, adjust=False).mean()
+    macd_series = ema12 - ema26
+    macd_sig_series = macd_series.ewm(span=9, adjust=False).mean()
+    macd_hist_series = macd_series - macd_sig_series
 
     # 3. True Range and ATR (14)
     prev_close = close.shift(1)
@@ -468,6 +494,13 @@ async def compute_features(symbol: str, interval: str = "5m") -> Dict[str, Any]:
         "sma20":        float(sma20.iloc[idx]),
         "ema9":         ema9_val,
         "ema21":        ema21_val,
+        "macd":         float(macd_series.iloc[idx]) if pd.notna(macd_series.iloc[idx]) else 0.0,
+        "macd_signal":  float(macd_sig_series.iloc[idx]) if pd.notna(macd_sig_series.iloc[idx]) else 0.0,
+        "macd_hist":    float(macd_hist_series.iloc[idx]) if pd.notna(macd_hist_series.iloc[idx]) else 0.0,
+        "bb_upper":     float(bb_upper.iloc[idx]) if pd.notna(bb_upper.iloc[idx]) else ltp_val,
+        "bb_lower":     float(bb_lower.iloc[idx]) if pd.notna(bb_lower.iloc[idx]) else ltp_val,
+        "bb_pct_b":     float(bb_pct_b_series.iloc[idx]) if pd.notna(bb_pct_b_series.iloc[idx]) else 0.5,
+        "bb_width":     float(bb_width_series.iloc[idx]) if pd.notna(bb_width_series.iloc[idx]) else 0.0,
         "ema9_dist_pct":  ((ltp_val - ema9_val) / ltp_val * 100.0) if ltp_val > 0 else 0.0,
         "ema21_dist_pct": ((ltp_val - ema21_val) / ltp_val * 100.0) if ltp_val > 0 else 0.0,
         "atr14":        float(atr14.iloc[idx]),

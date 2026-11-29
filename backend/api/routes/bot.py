@@ -43,7 +43,22 @@ async def get_status():
         "protected_swing_symbols": protected_syms,
         "recent_decisions_count": len(engine.trade_journal),
         "market_open_ist": _is_nse_intraday_open(datetime.now(timezone.utc)),
+        "performance_metrics": engine.get_performance_metrics(),
         "logs": engine.logs,
+    }
+
+
+@router.get("/performance", dependencies=[Depends(require_api_access("read:signals"))])
+async def get_performance():
+    """Return closed-loop learning & institutional risk/return telemetry."""
+    from intelligence.readiness import get_readiness_snapshot
+
+    readiness = get_readiness_snapshot()
+    return {
+        **engine.get_performance_metrics(),
+        "swing_oos_ready": readiness.get("swing_oos_ready", False),
+        "intraday_oos_ready": readiness.get("intraday_oos_ready", False),
+        "recommended_strategy": readiness.get("recommended_strategy"),
     }
 
 @router.post("/start", dependencies=[Depends(require_api_access("paper_trade"))])

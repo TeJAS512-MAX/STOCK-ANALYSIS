@@ -704,6 +704,41 @@ def test_event_radar_purge_noise_and_rss_macro_feeds():
     assert any("%5ENSEI" in u or "^NSEI" in u for u in urls)
 
 
+def test_closed_trade_learning_and_performance_endpoints(open_client):
+    from trading.bot_engine import AITradingEngine
+
+    eng = AITradingEngine()
+    assert eng._adaptive_size_multiplier == 1.0
+    eng._record_closed_trade_learning(symbol="RELIANCE", regime="ranging", realized_pnl=-400.0, notional=10000.0, commission=12.5, reason="SL")
+    eng._record_closed_trade_learning(symbol="INFY", regime="ranging", realized_pnl=-300.0, notional=10000.0, commission=12.5, reason="SL")
+    eng._record_closed_trade_learning(symbol="TCS", regime="trending", realized_pnl=200.0, notional=10000.0, commission=12.5, reason="TP")
+    eng._record_closed_trade_learning(symbol="SBIN", regime="ranging", realized_pnl=-250.0, notional=10000.0, commission=12.5, reason="SL")
+
+    assert eng._adaptive_size_multiplier == 0.65
+    metrics = eng.get_performance_metrics()
+    assert metrics["total_trades"] == 4
+    assert metrics["win_rate_pct"] == 25.0
+    assert metrics["total_realized_pnl"] == -750.0
+    assert metrics["total_costs_inr"] == 50.0
+    assert metrics["expectancy_inr"] == -187.5
+    assert metrics["profit_factor"] == round(200.0 / 950.0, 2)
+    assert metrics["max_drawdown_pct"] > 0.0
+    assert "sharpe_ratio" in metrics
+    assert metrics["adaptive_size_multiplier"] == 0.65
+    assert metrics["regime_stats"]["ranging"]["trades"] == 3
+    assert metrics["regime_stats"]["trending"]["win_rate_pct"] == 100.0
+
+    status_resp = open_client.get("/api/v1/bot/status")
+    assert status_resp.status_code == 200
+    assert "performance_metrics" in status_resp.json()
+
+    perf_resp = open_client.get("/api/v1/bot/performance")
+    assert perf_resp.status_code == 200
+    perf = perf_resp.json()
+    for field in ("profit_factor", "expectancy_inr", "max_drawdown_pct", "sharpe_ratio", "adaptive_size_multiplier", "regime_stats"):
+        assert field in perf
+
+
 
 
 

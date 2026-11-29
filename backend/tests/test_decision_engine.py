@@ -394,3 +394,79 @@ def test_triple_barrier_dataset_skips_nifty50_index():
     assert not df.empty
     assert "NIFTY50" not in set(df["symbol"])
     assert set(df["symbol"]) == {"RELIANCE"}
+
+
+def test_evaluate_ensemble_consensus_votes_and_veto():
+    from intelligence.decision_engine import analyze_setup, evaluate_ensemble_consensus
+
+    approved = evaluate_ensemble_consensus(
+        technical_score=78.0,
+        candidate_direction="LONG",
+        ml_probability=0.72,
+        ml_threshold=0.60,
+        debate_analysis={"final_decision": "TRADE", "quant_alignment": "SUPPORTS", "bear_case": ""},
+        macd_hist=1.2,
+        bb_pct_b=0.65,
+    )
+    assert approved["action"] == "BUY"
+    assert approved["approved"] is True
+    assert approved["agreement_count"] == 3
+    assert approved["pillar_votes"]["technical"] == "BUY"
+    assert approved["pillar_votes"]["ml"] == "APPROVE"
+    assert approved["pillar_votes"]["news"] == "SUPPORTS"
+
+    vetoed = evaluate_ensemble_consensus(
+        technical_score=78.0,
+        candidate_direction="LONG",
+        ml_probability=0.72,
+        ml_threshold=0.60,
+        debate_analysis={"final_decision": "NO_TRADE", "quant_alignment": "CONTRADICTS", "bear_case": "SEBI regulatory notice"},
+    )
+    assert vetoed["action"] == "NO_TRADE"
+    assert vetoed["approved"] is False
+    assert vetoed["pillar_votes"]["news"] == "VETO"
+
+    quant_veto = evaluate_ensemble_consensus(
+        technical_score=75.0,
+        candidate_direction="LONG",
+        ml_probability=0.70,
+        ml_threshold=0.60,
+        quant_net_return_pct=-0.8,
+    )
+    assert quant_veto["action"] == "NO_TRADE"
+    assert quant_veto["approved"] is False
+    assert quant_veto["pillar_votes"]["quant"] == "VETO"
+
+    overextended = evaluate_ensemble_consensus(
+        technical_score=75.0,
+        candidate_direction="LONG",
+        ml_probability=0.70,
+        ml_threshold=0.60,
+        macd_hist=-0.5,
+        bb_pct_b=1.25,
+    )
+    assert overextended["action"] == "NO_TRADE"
+    assert overextended["approved"] is False
+    assert overextended["pillar_votes"]["technical"] == "NO_TRADE"
+
+    # Verify analyze_setup populates ensemble telemetry on approved setup
+    from intelligence import decision_engine as de_mod
+    orig_rank = de_mod.opportunity_ranker.score
+    orig_pred = de_mod.ml_filter.predict
+    orig_deb = de_mod.ai_debate_engine.analyze_event
+    try:
+        de_mod.opportunity_ranker.score = lambda f: {**f, "opportunity_score": 82.0, "candidate_direction": "LONG"}
+        de_mod.ml_filter.predict = lambda s: 0.75
+        de_mod.ai_debate_engine.analyze_event = lambda ev, ctx, ml_probability=None: {
+            "final_decision": "TRADE",
+            "quant_alignment": "SUPPORTS",
+            "bear_case": "",
+        }
+        res = analyze_setup({"symbol": "RELIANCE", "macd_hist": 0.4, "bb_pct_b": 0.55})
+        assert res["decision"] == "TRADE"
+        assert res["ensemble"]["action"] == "BUY"
+        assert res["ensemble"]["approved"] is True
+    finally:
+        de_mod.opportunity_ranker.score = orig_rank
+        de_mod.ml_filter.predict = orig_pred
+        de_mod.ai_debate_engine.analyze_event = orig_deb

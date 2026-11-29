@@ -130,3 +130,38 @@ async def test_get_candles_resolves_nifty50_market_context_key(monkeypatch):
     candles = await mod.get_candles("NIFTY50", interval="30m", days_back=5)
     assert len(candles) == 1
     assert "NSE_INDEX|Nifty 50" in requested_urls[0]
+
+
+@pytest.mark.asyncio
+async def test_exchange_instrument_keys_and_macd_bollinger_features(monkeypatch):
+    import math
+
+    nse_key = mod.get_exchange_instrument_key("RELIANCE", "NSE")
+    bse_key = mod.get_exchange_instrument_key("RELIANCE", "BSE")
+    idx_key = mod.get_exchange_instrument_key("NIFTY50", "NSE")
+    assert nse_key.startswith("NSE_EQ|")
+    assert bse_key == nse_key.replace("NSE_EQ|", "BSE_EQ|", 1)
+    assert idx_key == "NSE_INDEX|Nifty 50"
+
+    base = datetime(2026, 1, 1, 9, 15, tzinfo=timezone.utc)
+    candles = []
+    for i in range(45):
+        close = 100.0 + i * 0.8 + (0.6 if i % 2 == 0 else -0.3)
+        candles.append({
+            "timestamp": (base + timedelta(days=i)).isoformat(),
+            "open": close - 0.5,
+            "high": close + 1.5,
+            "low": close - 1.5,
+            "close": close,
+            "volume": 10000.0 + i * 250.0,
+        })
+
+    async def fake_candles(symbol, interval="5m", days_back=10):
+        return candles
+
+    monkeypatch.setattr(mod, "get_candles", fake_candles)
+    feats = await mod.compute_features("RELIANCE", interval="5m")
+    assert feats["bb_upper"] > feats["bb_lower"] > 0.0
+    assert feats["bb_width"] > 0.0
+    for key in ("macd", "macd_signal", "macd_hist", "bb_upper", "bb_lower", "bb_pct_b", "bb_width"):
+        assert math.isfinite(float(feats[key]))
