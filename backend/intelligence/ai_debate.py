@@ -155,37 +155,68 @@ class AIDebateEngine:
         )
 
     def _optional_live_llm(self, prompt: str) -> Dict[str, Any] | None:
-        """Query OpenAI ChatCompletions only when OPENAI_API_KEY is explicitly configured."""
+        """Query OpenAI-compatible or Gemini REST LLM when an API key is configured, failing closed on error."""
         api_key = os.environ.get("OPENAI_API_KEY", "").strip()
-        if not api_key:
-            return None
-        try:
-            model = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
-            body = json.dumps({
-                "model": model,
-                "temperature": 0.1,
-                "response_format": {"type": "json_object"},
-                "messages": [
-                    {"role": "system", "content": "Respond only with valid JSON matching the requested schema."},
-                    {"role": "user", "content": prompt},
-                ],
-            }).encode("utf-8")
-            req = urllib.request.Request(
-                "https://api.openai.com/v1/chat/completions",
-                data=body,
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                },
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=6.0) as resp:
-                parsed = json.loads(resp.read().decode("utf-8"))
-                content = parsed["choices"][0]["message"]["content"]
-                return self._validate_llm_response(json.loads(content))
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            logging.getLogger(__name__).warning("Live catalyst LLM failed closed: %s", exc)
-            return None
+        if api_key:
+            try:
+                base_url = os.environ.get(
+                    "OPENAI_BASE_URL", "https://api.openai.com/v1/chat/completions"
+                ).strip()
+                model = os.environ.get("OPENAI_MODEL", "gpt-4o-mini").strip()
+                body = json.dumps({
+                    "model": model,
+                    "temperature": 0.1,
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {"role": "system", "content": "Respond only with valid JSON matching the requested schema."},
+                        {"role": "user", "content": prompt},
+                    ],
+                }).encode("utf-8")
+                req = urllib.request.Request(
+                    base_url,
+                    data=body,
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=6.0) as resp:
+                    parsed = json.loads(resp.read().decode("utf-8"))
+                    content = parsed["choices"][0]["message"]["content"]
+                    return self._validate_llm_response(json.loads(content))
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                logging.getLogger(__name__).warning("Live catalyst OpenAI LLM failed closed: %s", exc)
+                return None
+
+        gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if gemini_key:
+            try:
+                gemini_model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
+                endpoint = (
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}"
+                    f":generateContent?key={gemini_key}"
+                )
+                body = json.dumps({
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {
+                        "temperature": 0.1,
+                        "responseMimeType": "application/json",
+                    },
+                }).encode("utf-8")
+                req = urllib.request.Request(
+                    endpoint,
+                    data=body,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=6.0) as resp:
+                    parsed = json.loads(resp.read().decode("utf-8"))
+                    content = parsed["candidates"][0]["content"]["parts"][0]["text"]
+                    return self._validate_llm_response(json.loads(content))
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                logging.getLogger(__name__).warning("Live catalyst Gemini LLM failed closed: %s", exc)
+                return None
         return None
 
     def analyze_catalyst_deterministic(
@@ -347,7 +378,10 @@ class AIDebateEngine:
             event["headline"] = self.fetch_live_news(event.get("symbol", "UNKNOWN"))
 
         headline = str(event.get("headline") or "").strip()
-        veto_reason = self._hard_veto_reason(headline)
+        macro_headline = str(symbol_context.get("macro_headline") or "").strip()
+        veto_reason = self._hard_veto_reason(headline) or (
+            self._hard_veto_reason(macro_headline) if macro_headline else None
+        )
         if veto_reason:
             return self._no_trade_result(veto_reason)
         if event.get("live_mode", False) and (
@@ -356,7 +390,7 @@ class AIDebateEngine:
             return self._no_trade_result("Live news could not be verified.")
 
         prompt = self.build_prompt(event, symbol_context, ml_probability)
-        if os.environ.get("OPENAI_API_KEY", "").strip():
+        if os.environ.get("OPENAI_API_KEY", "").strip() or os.environ.get("GEMINI_API_KEY", "").strip():
             llm_res = self._validate_llm_response(self._optional_live_llm(prompt))
             if llm_res is not None:
                 return llm_res

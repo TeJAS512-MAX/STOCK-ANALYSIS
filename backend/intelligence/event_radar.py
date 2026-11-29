@@ -130,6 +130,24 @@ class EventRadar:
     def get_unprocessed_events(self) -> List[Dict[str, Any]]:
         return [e for e in self.events_db if e["status"] == "AWAITING_ANALYSIS"]
 
+    def purge_noise_events(self, noise_terms: tuple[str, ...]) -> int:
+        """Remove off-universe noise headlines (e.g. crypto spam) from the event store."""
+        lowered_terms = tuple(t.lower() for t in noise_terms if t)
+        if not lowered_terms or not self.events_db:
+            return 0
+        kept = []
+        removed = 0
+        for ev in self.events_db:
+            headline = str(ev.get("headline") or "").lower()
+            if any(term in headline for term in lowered_terms):
+                removed += 1
+            else:
+                kept.append(ev)
+        if removed > 0:
+            self.events_db = kept
+            self._save_db()
+        return removed
+
     def update_event(self, event_id: str, updates: Dict[str, Any]):
         for e in self.events_db:
             if e["event_id"] == event_id:

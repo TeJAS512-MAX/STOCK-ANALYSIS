@@ -621,24 +621,88 @@ def test_bot_engine_opening_gap_guard_and_trailing_stop_logic():
         _update_swing_trailing_stop,
         SWING_TRAILING_ACTIVATION_PCT,
         SWING_TRAILING_LOCK_PCT,
+        SWING_ENTRY_MAX_GAP_PCT,
     )
 
-    # Gap guard: <= +2.5% is acceptable; > +2.5% is rejected
+    assert SWING_ENTRY_MAX_GAP_PCT == 2.0
+    assert SWING_TRAILING_LOCK_PCT == 0.5
+    assert SWING_TRAILING_ACTIVATION_PCT == 6.0
+
+    # Gap guard: [-4.0%, +2.0%] is acceptable; > +2.0% or < -4.0% is rejected
     assert _is_swing_entry_gap_acceptable(1020.0, 1000.0) is True  # +2.0%
-    assert _is_swing_entry_gap_acceptable(1025.0, 1000.0) is True  # +2.5%
-    assert _is_swing_entry_gap_acceptable(1030.0, 1000.0) is False  # +3.0%
+    assert _is_swing_entry_gap_acceptable(1021.0, 1000.0) is False  # +2.1%
+    assert _is_swing_entry_gap_acceptable(955.0, 1000.0) is False  # -4.5%
 
     # Trailing stop: below +6% activation -> trailing not active
     pos = {"entry_close": 1000.0, "highest_price": 1000.0, "trailing_stop_active": False}
     _update_swing_trailing_stop(pos, entry_price=1000.0, current_price=1040.0)
     assert pos["trailing_stop_active"] is False
 
-    # Price hits +7% (> +6%) -> trailing activates and locks +1.0% floor
+    # Price hits +7% (> +6%) -> trailing activates and locks +0.5% breakeven-plus floor
     _update_swing_trailing_stop(pos, entry_price=1000.0, current_price=1070.0)
     assert pos["trailing_stop_active"] is True
     assert pos["highest_price"] == 1070.0
     expected_stop = round(1000.0 * (1.0 + SWING_TRAILING_LOCK_PCT / 100.0), 4)
-    assert pos["trailing_stop_price"] == expected_stop
+    assert pos["trailing_stop_price"] == expected_stop == 1005.0
+
+
+@pytest.mark.asyncio
+async def test_swing_cycle_skips_gapped_and_vetoed_candidates_and_backfills(monkeypatch, tmp_path):
+    from trading import bot_engine
+    from trading.paper_broker import PaperBroker
+    from intelligence import swing_alpha, event_radar as er_mod
+
+    monkeypatch.setattr(swing_alpha, "SWING_PAPER_LEDGER_PATH", tmp_path / "swing_ledger.json")
+    import intelligence.readiness as readiness_mod
+    monkeypatch.setattr(readiness_mod, "get_readiness_snapshot", lambda: {"swing_oos_ready": True, "intraday_oos_ready": False})
+
+    fake_events = [
+        {"event_id": "v1", "symbol": "TCS", "headline": "SEBI issues investigation notice on accounting", "is_simulated": False, "published_at": "2026-11-28T00:00:00+00:00"}
+    ]
+    monkeypatch.setattr(er_mod.event_radar, "events_db", fake_events)
+
+    ranked_recs = [
+        {"symbol": "INFY", "rank": 1, "sector": "IT", "direction": "LONG", "core_eligible": True, "last_close": 1000.0, "suggested_budget_inr": 3000.0, "predicted_15d_net_pct": 2.1, "sma200_dist_pct": 1.5, "sharpe_20": 0.9, "rsi14": 55.0},
+        {"symbol": "TCS", "rank": 2, "sector": "IT", "direction": "LONG", "core_eligible": True, "last_close": 1000.0, "suggested_budget_inr": 3000.0, "predicted_15d_net_pct": 1.9, "sma200_dist_pct": 1.2, "sharpe_20": 0.8, "rsi14": 53.0},
+        {"symbol": "RELIANCE", "rank": 6, "sector": "ENERGY_POWER", "direction": "LONG", "core_eligible": True, "last_close": 1000.0, "suggested_budget_inr": 3000.0, "predicted_15d_net_pct": 1.2, "sma200_dist_pct": 1.0, "sharpe_20": 0.6, "rsi14": 50.0},
+    ]
+    monkeypatch.setattr(swing_alpha, "score_latest_swing_universe", lambda capital: {"status": "ok", "as_of": "2026-11-28", "nifty_above_sma200": True, "all_ranked": ranked_recs})
+
+    async def fake_quote(sym: str):
+        # INFY gapped +3.0% (must skip), RELIANCE flat 0% (must fill slot)
+        ltp = 1030.0 if sym == "INFY" else 1000.0
+        return {"symbol": sym, "ltp": ltp, "close": ltp, "timestamp": datetime.now(timezone.utc).isoformat()}
+
+    monkeypatch.setattr(bot_engine, "get_live_quote", fake_quote)
+
+    broker = PaperBroker(initial_capital=50_000.0)
+    eng = bot_engine.AITradingEngine()
+    summary = await eng._run_swing_cycle(broker, {"INFY": "NSE_EQ|1", "TCS": "NSE_EQ|2", "RELIANCE": "NSE_EQ|3"}, {})
+    entered_syms = [e["symbol"] for e in summary["entered"]]
+    assert "INFY" not in entered_syms
+    assert "TCS" not in entered_syms
+    assert "RELIANCE" in entered_syms
+    assert "TCS" in summary["skipped_veto"]
+    assert any(g["symbol"] == "INFY" for g in summary["skipped_gap"])
+
+
+def test_event_radar_purge_noise_and_rss_macro_feeds():
+    from intelligence.event_radar import EventRadar
+    from intelligence.rss_ingester import NOISE_TERMS, _feed_urls, _match_nse_symbols
+
+    er = EventRadar.__new__(EventRadar)
+    er.events_db = [
+        {"event_id": "1", "headline": "Litecoin and Bitcoin surge 12%"},
+        {"event_id": "2", "headline": "Kotak Mahindra Bank reports strong Q2 net profit rises"},
+    ]
+    er._save_db = lambda: None
+    removed = er.purge_noise_events(NOISE_TERMS)
+    assert removed == 1
+    assert len(er.events_db) == 1
+    assert "KOTAKBANK" in _match_nse_symbols("Kotak Mahindra Bank reports strong Q2 results")
+    urls = _feed_urls(["RELIANCE"])
+    assert any("%5ENSEI" in u or "^NSEI" in u for u in urls)
+
 
 
 

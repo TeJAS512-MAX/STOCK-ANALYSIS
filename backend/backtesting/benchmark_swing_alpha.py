@@ -56,6 +56,7 @@ def run_benchmark() -> dict[str, Any]:
             {
                 "target_mode": "absolute_return",
                 "ridge_alpha": 800.0,
+                "ensemble": False,
             },
             extra_data,
         ),
@@ -64,6 +65,7 @@ def run_benchmark() -> dict[str, Any]:
             {
                 "target_mode": "absolute_return",
                 "ridge_alpha": 800.0,
+                "ensemble": False,
             },
             None,
         ),
@@ -72,6 +74,7 @@ def run_benchmark() -> dict[str, Any]:
             {
                 "target_mode": "cross_sectional_excess",
                 "ridge_alpha": 500.0,
+                "ensemble": False,
             },
             None,
         ),
@@ -80,6 +83,7 @@ def run_benchmark() -> dict[str, Any]:
             {
                 "target_mode": "cross_sectional_excess",
                 "ridge_alpha": 500.0,
+                "ensemble": False,
                 "regime_throttling": True,
                 "inverse_volatility": True,
             },
@@ -103,6 +107,7 @@ def run_benchmark() -> dict[str, Any]:
             {
                 "target_mode": "cross_sectional_excess",
                 "ridge_alpha": alpha,
+                "ensemble": False,
                 "regime_throttling": True,
                 "inverse_volatility": True,
             },

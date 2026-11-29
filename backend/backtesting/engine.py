@@ -241,6 +241,10 @@ def run_backtest(
     take_profit_mult: float | None = None,
     stop_loss_mult: float | None = None,
     max_hold_minutes: int | None = None,
+    market_trend_filter: bool = False,
+    top_k_per_bar: int = 5,
+    max_concurrent_positions: int = 5,
+    ml_threshold_override: float | None = None,
 ):
     """
     Replay history tick-by-tick across all symbols.
@@ -383,8 +387,25 @@ def run_backtest(
         # Decide entries
         if use_phase1 and use_ml_filter:
             ml_candidates = []
-            ml_threshold = float(getattr(ml_filter, "approval_threshold", 0.56))
-            for f in current_features:
+            base_threshold = float(getattr(ml_filter, "approval_threshold", 0.56))
+            ml_threshold = (
+                max(base_threshold, float(ml_threshold_override))
+                if ml_threshold_override is not None
+                else base_threshold
+            )
+            equity_features = [f for f in current_features if str(f.get("symbol", "")).upper() != "NIFTY50"]
+            nifty_row = next((f for f in current_features if str(f.get("symbol", "")).upper() == "NIFTY50"), None)
+            mkt_bull_breadth = (
+                sum(1 for f in equity_features if f.get("ema9", 0) > f.get("ema21", 0)) / len(equity_features)
+                if equity_features
+                else 0.5
+            )
+            nifty_uptrend = (
+                float(nifty_row.get("ema9", 0.0)) > float(nifty_row.get("ema21", 0.0))
+                if nifty_row is not None
+                else mkt_bull_breadth >= 0.50
+            )
+            for f in equity_features:
                 sym = f["symbol"]
                 if sym in broker.positions:
                     continue
@@ -401,21 +422,27 @@ def run_backtest(
                     prob = ml_filter.predict(f_cand)
                 if prob < ml_threshold:
                     continue
+                if market_trend_filter:
+                    if best_dir == "LONG" and (not nifty_uptrend or mkt_bull_breadth < 0.50):
+                        continue
+                    if best_dir == "SHORT" and (nifty_uptrend or mkt_bull_breadth > 0.50):
+                        continue
                 mock_event = {"headline": "NO_CATALYST"}
                 debate_res = ai_debate_engine.analyze_event(
-                    mock_event, {}, ml_probability=prob
+                    mock_event, {**f, "candidate_direction": best_dir}, ml_probability=prob
                 )
                 if debate_res.get("final_decision") != "TRADE":
                     continue
                 ml_candidates.append({**f, "candidate_direction": best_dir, "direction": best_dir, "_ml_prob": prob})
 
             ml_candidates.sort(key=lambda x: x["_ml_prob"], reverse=True)
+            entered_this_bar = 0
             for candidate in ml_candidates:
-                if len(broker.positions) >= 5:
+                if len(broker.positions) >= max_concurrent_positions or entered_this_bar >= top_k_per_bar:
                     break
                 if candidate["symbol"] in broker.positions:
                     continue
-                broker.buy(
+                if broker.buy(
                     symbol=candidate["symbol"],
                     price=candidate["ltp"],
                     atr=candidate["atr14"],
@@ -426,7 +453,8 @@ def run_backtest(
                     stop_loss_mult=stop_loss_mult,
                     max_hold_minutes=max_hold_minutes,
                     ml_probability=candidate["_ml_prob"],
-                )
+                ):
+                    entered_this_bar += 1
         elif use_phase1:
             scored = [opportunity_ranker.score(f) for f in current_features]
             ranked = opportunity_ranker.rank(scored)

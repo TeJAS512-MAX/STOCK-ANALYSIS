@@ -89,7 +89,16 @@ def evaluate_walk_forward_intraday(
                 eng.ml_filter = flt
                 try:
                     p1 = eng.run_backtest(oos_data, use_phase1=True, use_ml_filter=False, initial_capital=initial_capital)
-                    p2 = eng.run_backtest(oos_data, use_phase1=True, use_ml_filter=True, initial_capital=initial_capital)
+                    p2 = eng.run_backtest(
+                        oos_data,
+                        use_phase1=True,
+                        use_ml_filter=True,
+                        initial_capital=initial_capital,
+                        market_trend_filter=True,
+                        top_k_per_bar=1,
+                        max_concurrent_positions=2,
+                        ml_threshold_override=0.59,
+                    )
                 finally:
                     eng.ml_filter = orig_flt
 

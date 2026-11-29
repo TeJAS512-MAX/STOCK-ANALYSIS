@@ -57,11 +57,52 @@ COMPANY_ALIASES: dict[str, tuple[str, ...]] = {
     "GAIL": ("gail india",),
     "PNB": ("punjab national bank",),
     "VBL": ("varun beverages",),
+    "HAVELLS": ("havells india",),
+    "PIDILITIND": ("pidilite industries", "fevicol"),
+    "BHEL": ("bharat heavy electricals",),
+    "BAJAJFINSV": ("bajaj finserv",),
+    "HCLTECH": ("hcl technologies", "hcl tech"),
+    "KOTAKBANK": ("kotak mahindra bank", "kotak bank"),
+    "BAJAJ-AUTO": ("bajaj auto",),
+    "EICHERMOT": ("eicher motors", "royal enfield"),
+    "HEROMOTOCO": ("hero motocorp",),
+    "TVSMOTOR": ("tvs motor",),
+    "M&M": ("mahindra & mahindra", "mahindra and mahindra"),
+    "NTPC": ("ntpc limited", "ntpc ltd"),
+    "POWERGRID": ("power grid", "powergrid"),
+    "ONGC": ("oil and natural gas",),
+    "TATAPOWER": ("tata power",),
+    "INDIGO": ("interglobe aviation", "indigo airlines"),
+    "SIEMENS": ("siemens india", "siemens ltd"),
+    "PERSISTENT": ("persistent systems",),
+    "COFORGE": ("coforge",),
+    "LTIM": ("ltimindtree", "l&t infotech"),
+    "SHRIRAMFIN": ("shriram finance",),
+    "CHOLAFIN": ("cholamandalam",),
+    "BANKBARODA": ("bank of baroda",),
+    "DIVISLAB": ("divi's laboratories", "divis lab"),
+    "DRREDDY": ("dr reddy", "dr. reddy"),
+    "CIPLA": ("cipla",),
+    "LUPIN": ("lupin ltd", "lupin limited"),
+    "APOLLOHOSP": ("apollo hospitals",),
+    "TORNTPHARM": ("torrent pharma", "torrent pharmaceuticals"),
+    "ASIANPAINT": ("asian paints",),
+    "TITAN": ("titan company",),
+    "BRITANNIA": ("britannia industries",),
+    "HINDUNILVR": ("hindustan unilever", "hul"),
+    "GODREJCP": ("godrej consumer",),
+    "DABUR": ("dabur india",),
+    "COLPAL": ("colgate palmolive", "colgate-palmolive"),
+    "TATASTEEL": ("tata steel",),
+    "JSWSTEEL": ("jsw steel",),
+    "ULTRACEMCO": ("ultratech cement",),
+    "GRASIM": ("grasim industries",),
 }
 
 NOISE_TERMS = (
     "litecoin", "bitcoin", "ethereum", "dogecoin", "cardano", "solana",
     "stellar", "chainlink", "altcoin", "memecoin", "shiba inu",
+    "xrp", "ripple", "binance", "coinbase", "cryptocurrency", "crypto rally",
 )
 MACRO_TERMS = (
     "reserve bank of india",
@@ -70,6 +111,10 @@ MACRO_TERMS = (
     "consumer price index",
     "cpi inflation",
     "inflation data",
+    "monetary policy",
+    "repo rate",
+    "india vix",
+    "nifty 50",
 )
 
 logger = logging.getLogger(__name__)
@@ -100,6 +145,8 @@ def _feed_urls(symbols: list[str], chunk_size: int = 8) -> list[str]:
         f"{YAHOO_TICKER_OVERRIDES.get(symbol, symbol)}.NS"
         for symbol in symbols
     ]
+    if tickers:
+        tickers.append("^NSEI")
     return [
         "https://feeds.finance.yahoo.com/rss/2.0/headline?"
         + urlencode({"s": ",".join(tickers[index : index + chunk_size])})
@@ -109,10 +156,11 @@ def _feed_urls(symbols: list[str], chunk_size: int = 8) -> list[str]:
 
 async def ingest_public_news():
     """
-    Fetch real public news for tracked NSE leaders from Yahoo Finance RSS,
-    attribute cleanly using word boundaries, and score sentiment via AI Debate.
+    Fetch real public news for tracked NSE leaders + NIFTY50 macro from Yahoo Finance RSS,
+    attribute cleanly using word boundaries, and score sentiment/vetoes via AI Debate.
     """
     try:
+        event_radar.purge_noise_events(NOISE_TERMS)
         async with httpx.AsyncClient(timeout=10.0, headers={"User-Agent": "Mozilla/5.0"}) as client:
             semaphore = asyncio.Semaphore(3)
 
@@ -197,8 +245,13 @@ async def ingest_public_news():
                         is_simulated=False,
                     )
                     if added:
-                        scored = ai_debate_engine.analyze_catalyst_deterministic(
-                            added, {"candidate_direction": "LONG"}, ml_probability=0.55
+                        veto_msg = ai_debate_engine._hard_veto_reason(title)
+                        scored = (
+                            ai_debate_engine._no_trade_result(veto_msg)
+                            if veto_msg
+                            else ai_debate_engine.analyze_catalyst_deterministic(
+                                added, {"candidate_direction": "LONG"}, ml_probability=0.55
+                            )
                         )
                         event_radar.update_event(added["event_id"], {
                             "available_at": available_at,
@@ -208,6 +261,8 @@ async def ingest_public_news():
                             "expectation_gap": scored.get("expectation_gap", "LOW"),
                             "priced_in": scored.get("priced_in", "PARTIALLY"),
                             "financial_impact": scored.get("sentiment_label", "NEUTRAL"),
+                            "final_decision": scored.get("final_decision", "WATCH"),
+                            "vetoed": bool(veto_msg),
                             "status": "ANALYZED",
                         })
                         new_events += 1

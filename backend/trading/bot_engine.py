@@ -11,8 +11,10 @@ from services.providers.upstox_market_data import get_live_quote
 AutoStrategyMode = Literal["swing_cnc", "hybrid", "intraday"]
 SWING_PROTECTIVE_STOP_PCT = -8.0
 SWING_TRAILING_ACTIVATION_PCT = 6.0
-SWING_TRAILING_LOCK_PCT = 1.0
-SWING_ENTRY_MAX_GAP_PCT = 2.5
+SWING_TRAILING_LOCK_PCT = 0.5
+SWING_ENTRY_MAX_GAP_PCT = 2.0
+SWING_ENTRY_MIN_GAP_PCT = -4.0
+SWING_MAX_SPREAD_PCT = 0.8
 MAX_SWING_ENTRY_GAP_PCT = SWING_ENTRY_MAX_GAP_PCT
 SWING_TRAILING_ARM_PCT = SWING_TRAILING_ACTIVATION_PCT
 
@@ -108,7 +110,7 @@ def _is_swing_entry_gap_acceptable(current_price: float, reference_close: float)
     if current_price <= 0 or reference_close <= 0:
         return False
     gap_pct = (current_price / reference_close - 1.0) * 100.0
-    return gap_pct <= SWING_ENTRY_MAX_GAP_PCT + 1e-9
+    return (SWING_ENTRY_MIN_GAP_PCT - 1e-9) <= gap_pct <= (SWING_ENTRY_MAX_GAP_PCT + 1e-9)
 
 
 class AITradingEngine:
@@ -289,7 +291,13 @@ class AITradingEngine:
         settings = get_settings()
         readiness = get_readiness_snapshot()
         now_dt = datetime.now(timezone.utc)
-        summary: Dict[str, Any] = {"entered": [], "exited": [], "skipped_reason": None}
+        summary: Dict[str, Any] = {
+            "entered": [],
+            "exited": [],
+            "skipped_gap": [],
+            "skipped_veto": [],
+            "skipped_reason": None,
+        }
 
         if not readiness.get("swing_oos_ready"):
             summary["skipped_reason"] = "swing_oos_not_ready"
@@ -427,6 +435,19 @@ class AITradingEngine:
         accepted_recs: List[dict] = []
         accepted_sector_counts: Dict[str, int] = {}
 
+        from intelligence.event_radar import event_radar
+        from intelligence.ai_debate import ai_debate_engine
+
+        macro_events = event_radar.fetch_recent_events("NIFTY50", include_simulated=False)
+        macro_veto = next(
+            (ai_debate_engine._hard_veto_reason(str(e.get("headline", ""))) for e in macro_events if ai_debate_engine._hard_veto_reason(str(e.get("headline", "")))),
+            None,
+        )
+        if macro_veto:
+            summary["skipped_reason"] = "macro_event_veto"
+            self.add_log("WARN", f"[SWING MACRO VETO] Halted new Swing entries: {macro_veto}")
+            return summary
+
         candidates = scored.get("all_ranked") or scored.get("recommendations", [])
         for rec in candidates[: max(SWING_MAX_POSITIONS * 3, 20)]:
             if len(accepted_recs) >= SWING_MAX_POSITIONS:
@@ -434,11 +455,22 @@ class AITradingEngine:
             sym = str(rec.get("symbol", "")).upper()
             if (
                 not sym
+                or sym == "NIFTY50"
                 or sym in existing_syms
                 or not rec.get("core_eligible", True)
                 or rec.get("direction") != "LONG"
                 or float(rec.get("predicted_15d_net_pct", 0.0)) <= 0.0
             ):
+                continue
+
+            sym_events = event_radar.fetch_recent_events(sym, include_simulated=False)
+            sym_veto = next(
+                (ai_debate_engine._hard_veto_reason(str(e.get("headline", ""))) for e in sym_events if ai_debate_engine._hard_veto_reason(str(e.get("headline", "")))),
+                None,
+            )
+            if sym_veto:
+                summary["skipped_veto"].append(sym)
+                self.add_log("WARN", f"[SWING EVENT VETO] Skipped {sym}: {sym_veto}; checking next rank.")
                 continue
 
             sector = str(rec.get("sector") or SYMBOL_SECTORS.get(sym, "OTHER"))
@@ -461,6 +493,13 @@ class AITradingEngine:
                 if exec_price <= 0:
                     self.add_log("WARN", f"[SWING ENTRY] Skipped {sym}: live quote is unavailable.")
                     continue
+                bid_px = float(q.get("bid") or 0.0)
+                ask_px = float(q.get("ask") or 0.0)
+                if bid_px > 0 and ask_px > bid_px:
+                    spread_pct = (ask_px - bid_px) / exec_price * 100.0
+                    if spread_pct > SWING_MAX_SPREAD_PCT:
+                        self.add_log("WARN", f"[SWING LIQUIDITY GUARD] Skipped {sym}: wide bid-ask spread {spread_pct:.2f}% > {SWING_MAX_SPREAD_PCT:.1f}%.")
+                        continue
                 if q.get("timestamp"):
                     q_ts = datetime.fromisoformat(str(q["timestamp"]).replace("Z", "+00:00"))
                     price_age = max(0.0, (datetime.now(timezone.utc) - q_ts).total_seconds())
@@ -472,10 +511,11 @@ class AITradingEngine:
 
             opening_gap_pct = (exec_price / last_close - 1.0) * 100.0
             if not _is_swing_entry_gap_acceptable(exec_price, last_close):
+                summary["skipped_gap"].append({"symbol": sym, "gap_pct": round(opening_gap_pct, 2)})
                 self.add_log(
                     "INFO",
-                    f"[SWING ENTRY] Skipped {sym}: live gap +{opening_gap_pct:.2f}% exceeds "
-                    f"{SWING_ENTRY_MAX_GAP_PCT:.1f}%; checking next rank.",
+                    f"[SWING ENTRY] Skipped {sym}: live gap {opening_gap_pct:+.2f}% outside "
+                    f"[{SWING_ENTRY_MIN_GAP_PCT:.1f}%, +{SWING_ENTRY_MAX_GAP_PCT:.1f}%]; checking next rank.",
                 )
                 continue
 
@@ -662,21 +702,27 @@ class AITradingEngine:
                 continue
             valid_features.append(f)
 
-        v1_decisions = {feat["symbol"]: strategy_v1.evaluate(feat) for feat in valid_features}
-        scored = [opportunity_ranker.score(f) for f in valid_features]
+        nifty_feat = next((f for f in valid_features if str(f.get("symbol", "")).upper() == "NIFTY50"), None)
+        equity_features = [f for f in valid_features if str(f.get("symbol", "")).upper() != "NIFTY50"]
+        if not equity_features:
+            self.add_log("WARN", "[INTRADAY] No valid equity 30m features available.")
+            return
+
+        v1_decisions = {feat["symbol"]: strategy_v1.evaluate(feat) for feat in equity_features}
+        scored = [opportunity_ranker.score(f) for f in equity_features]
         ranked = opportunity_ranker.rank(scored)
-        max_positions = min(5, max(1, int(self.manifest.get("strategy_parameters", {}).get("max_positions", 3))))
+        max_positions = min(2, max(1, int(self.manifest.get("strategy_parameters", {}).get("max_positions", 2))))
 
         best = opportunity_ranker.best_candidate(ranked, min_score=40.0)
         if best is None and getattr(ml_filter, "is_loaded", False):
             ml_screened = []
-            for f in valid_features:
+            for f in equity_features:
                 if f["close"] == f["open"] and f.get("vol_ratio", 1.0) <= 1.0:
                     continue
                 for cdir in ("LONG", "SHORT"):
                     cand = {**f, "candidate_direction": cdir, "direction": cdir}
                     p = ml_filter.predict(cand)
-                    if p >= float(getattr(ml_filter, "approval_threshold", 0.58)):
+                    if p >= max(0.59, float(getattr(ml_filter, "approval_threshold", 0.59))):
                         ml_screened.append({**cand, "opportunity_score": round(p * 100, 1), "_ml_prob": p})
             if ml_screened:
                 ml_screened.sort(key=lambda x: x["_ml_prob"], reverse=True)
@@ -693,18 +739,40 @@ class AITradingEngine:
         if best and best["candidate_direction"] == "SHORT" and getattr(broker, "is_paper", False):
             best = None
 
-        long_breadth = sum(1 for f in valid_features if f.get("ema9", 0) > f.get("ema21", 0)) / max(1, len(valid_features))
-        if best and best.get("candidate_direction") == "LONG" and long_breadth < 0.45:
-            self.add_log("WARN", f"[INTRADAY BREADTH VETO] {best['symbol']} LONG vetoed (market breadth {long_breadth:.1%} < 45%).")
+        long_breadth = sum(1 for f in equity_features if f.get("ema9", 0) > f.get("ema21", 0)) / max(1, len(equity_features))
+        nifty_uptrend = (
+            float(nifty_feat.get("ema9", 0.0)) > float(nifty_feat.get("ema21", 0.0))
+            if nifty_feat is not None
+            else long_breadth >= 0.50
+        )
+        if best and best.get("candidate_direction") == "LONG" and (not nifty_uptrend or long_breadth < 0.45):
+            self.add_log(
+                "WARN",
+                f"[INTRADAY NIFTY/BREADTH VETO] {best['symbol']} LONG vetoed "
+                f"(nifty_uptrend={nifty_uptrend}, breadth={long_breadth:.1%}).",
+            )
+            best = None
+        elif best and best.get("candidate_direction") == "SHORT" and (nifty_uptrend or long_breadth > 0.55):
+            self.add_log(
+                "WARN",
+                f"[INTRADAY NIFTY/BREADTH VETO] {best['symbol']} SHORT vetoed "
+                f"(nifty_uptrend={nifty_uptrend}, breadth={long_breadth:.1%}).",
+            )
             best = None
 
         if best and best["candidate_direction"] in ("LONG", "SHORT") and len(open_tokens) < max_positions:
             prob = ml_filter.predict(best)
-            ml_threshold = max(0.62, float(getattr(ml_filter, "approval_threshold", 0.6)))
+            ml_threshold = max(0.59, float(getattr(ml_filter, "approval_threshold", 0.59)))
             if prob >= ml_threshold:
                 events = event_radar.fetch_recent_events(best["symbol"], include_simulated=False)
+                macro_events = event_radar.fetch_recent_events("NIFTY50", include_simulated=False)
+                macro_hl = macro_events[0].get("headline", "") if macro_events else ""
                 ev_to_analyze = events[0] if events else {"headline": "NO_CATALYST", "symbol": best["symbol"], "event_type": "NONE", "source": "NONE"}
-                analysis = ai_debate_engine.analyze_event(ev_to_analyze, best, ml_probability=prob)
+                analysis = ai_debate_engine.analyze_event(
+                    ev_to_analyze,
+                    {**best, "macro_headline": macro_hl},
+                    ml_probability=prob,
+                )
                 processing_end_time = datetime.now(timezone.utc)
                 decision_price = best.get("ltp", 0)
                 simulated_fill_price = decision_price * (1.0005 if best["candidate_direction"] == "LONG" else 0.9995)

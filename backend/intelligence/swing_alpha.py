@@ -307,6 +307,7 @@ def _make_swing_pipeline(ridge_alpha: float = SWING_RIDGE_ALPHA, ensemble: bool 
                 (
                     "hist_gradient_boosting",
                     HistGradientBoostingRegressor(
+                        max_depth=3,
                         learning_rate=0.05,
                         max_iter=100,
                         max_leaf_nodes=7,
@@ -332,7 +333,7 @@ def _fit_swing_model(
     frame: pd.DataFrame,
     target_column: str = "fwd_15d",
     ridge_alpha: float = SWING_RIDGE_ALPHA,
-    ensemble: bool = False,
+    ensemble: bool = True,
 ) -> Pipeline:
     target = frame[target_column].clip(-SWING_TARGET_CLIP_PCT, SWING_TARGET_CLIP_PCT)
     return _make_swing_pipeline(ridge_alpha, ensemble).fit(frame[SWING_FEATURE_COLUMNS], target)
@@ -500,7 +501,7 @@ def train_and_evaluate_swing_alpha(
     extra_training_data: dict[str, list[dict[str, Any]]] | None = None,
     target_mode: str = "absolute_return",
     ridge_alpha: float = SWING_RIDGE_ALPHA,
-    ensemble: bool = False,
+    ensemble: bool = True,
     regime_throttling: bool = False,
     inverse_volatility: bool = False,
 ) -> dict[str, Any]:
