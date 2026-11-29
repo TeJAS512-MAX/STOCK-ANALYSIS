@@ -124,20 +124,26 @@ class TemporalAlphaPatchNet(nn.Module):
 class CrossSectionalICQuantileLoss(nn.Module):
     """Differentiable Cross-Sectional Information Coefficient + Pinball Quantile + Huber Loss."""
 
-    def __init__(self, ic_weight: float = 0.55, pinball_weight: float = 0.30, huber_weight: float = 0.15) -> None:
+    def __init__(self, ic_weight: float = 0.60, pinball_weight: float = 0.25, huber_weight: float = 0.15) -> None:
         super().__init__()
         self.ic_weight = ic_weight
         self.pinball_weight = pinball_weight
         self.huber_weight = huber_weight
         self.taus = (0.10, 0.50, 0.90)
 
-    def forward(self, preds: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        preds: torch.Tensor,
+        target: torch.Tensor,
+        target_excess: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         q50 = preds[:, 1]
-        # Cross-sectional Pearson IC over the current date/batch slice
+        ic_target = target_excess if target_excess is not None else target
+        # Cross-sectional Pearson IC over the current date/batch slice using excess alpha
         ic_loss = preds.new_tensor(0.0)
-        if target.numel() >= 8:
+        if ic_target.numel() >= 8:
             px = q50 - q50.mean()
-            ty = target - target.mean()
+            ty = ic_target - ic_target.mean()
             denom = torch.sqrt((px.pow(2).sum() + 1e-8) * (ty.pow(2).sum() + 1e-8))
             corr = (px * ty).sum() / denom
             ic_loss = 1.0 - corr
@@ -239,6 +245,7 @@ def _fit_deep_model_on_slice(
     y_tr: np.ndarray,
     dt_tr: np.ndarray,
     *,
+    y_excess_tr: np.ndarray | None = None,
     epochs: int = 12,
     lr: float = 2.0e-3,
     seed: int = 42,
@@ -281,6 +288,7 @@ def _fit_deep_model_on_slice(
 
     X_tensor = torch.from_numpy(X_scaled)
     y_tensor = torch.from_numpy(y_tr.astype(np.float32))
+    y_ex_tensor = torch.from_numpy(y_excess_tr.astype(np.float32)) if y_excess_tr is not None else None
     loss_history: list[float] = []
     rng = np.random.default_rng(seed)
 
@@ -293,9 +301,10 @@ def _fit_deep_model_on_slice(
             idx = packed_batches[b_idx]
             xb = X_tensor[idx]
             yb = y_tensor[idx]
+            y_ex_b = y_ex_tensor[idx] if y_ex_tensor is not None else None
             opt.zero_grad(set_to_none=True)
             preds = model(xb)
-            loss = criterion(preds, yb)
+            loss = criterion(preds, yb, y_ex_b)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
@@ -363,8 +372,18 @@ def train_and_evaluate_deep_swing_net(
     cal_mask = ((meta["dt"] >= cal_start) & (meta["dt"] <= train_cutoff)).to_numpy()
     ho_mask = (meta["dt"] >= holdout_start).to_numpy()
 
+    y_excess_all = (
+        meta["fwd_15d_excess"].clip(-25.0, 25.0).to_numpy(dtype=np.float32)
+        if "fwd_15d_excess" in meta.columns
+        else y_all
+    )
     ho_model, ho_mean, ho_std, train_info = _fit_deep_model_on_slice(
-        X_seq[fit_mask], y_all[fit_mask], meta.loc[fit_mask, "dt"].to_numpy(), epochs=epochs, label="holdout_eval"
+        X_seq[fit_mask],
+        y_all[fit_mask],
+        meta.loc[fit_mask, "dt"].to_numpy(),
+        y_excess_tr=y_excess_all[fit_mask],
+        epochs=epochs,
+        label="holdout_eval",
     )
     cal_preds = _predict_quantiles(ho_model, X_seq[cal_mask], ho_mean, ho_std)
     cal_y = y_all[cal_mask]
@@ -407,7 +426,12 @@ def train_and_evaluate_deep_swing_net(
     prod_fit_mask = (meta["dt"] <= prod_fit_cutoff).to_numpy()
     prod_cal_mask = (meta["dt"] >= prod_cal_dates[0]).to_numpy()
     prod_model, prod_mean, prod_std, prod_info = _fit_deep_model_on_slice(
-        X_seq[prod_fit_mask], y_all[prod_fit_mask], meta.loc[prod_fit_mask, "dt"].to_numpy(), epochs=epochs, label="production_conformal"
+        X_seq[prod_fit_mask],
+        y_all[prod_fit_mask],
+        meta.loc[prod_fit_mask, "dt"].to_numpy(),
+        y_excess_tr=y_excess_all[prod_fit_mask],
+        epochs=epochs,
+        label="production_conformal",
     )
     prod_cal_preds = _predict_quantiles(prod_model, X_seq[prod_cal_mask], prod_mean, prod_std)
     prod_cal_scores = np.maximum(prod_cal_preds[:, 0] - y_all[prod_cal_mask], y_all[prod_cal_mask] - prod_cal_preds[:, 2])

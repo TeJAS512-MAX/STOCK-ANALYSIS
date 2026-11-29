@@ -37,7 +37,7 @@ Market Intelligence AI
 | Layer | Technology |
 |-------|-----------|
 | Backend | Python 3.12, FastAPI, Pydantic v2 |
-| Database | MongoDB + Redis |
+| Database | MongoDB (runtime) + Redis |
 | Live Market Data | Zerodha Kite Connect WebSocket + historical candles |
 | Historical / Backtesting Data | Yahoo Finance |
 | Cache / Queue | Redis 7, Celery |
@@ -57,8 +57,8 @@ market-intelligence-ai/
 ├── backend/
 │   ├── api/            # FastAPI routes (including /api/v1/finance SME Finance Hub)
 │   ├── core/           # Config, logging, security, exceptions
-│   ├── db/             # MongoDB / SQLAlchemy session
-│   ├── models/         # ORM models (SQLAlchemy)
+│   ├── db/             # MongoDB connection/session
+│   ├── models/         # Legacy SQLAlchemy ORM models (not used by current runtime)
 │   ├── schemas/        # Pydantic schemas (incl. SME finance schemas)
 │   ├── services/       # Abstract provider interfaces
 │   ├── data/           # Ingestion, market data, SME finance archetypes
@@ -72,7 +72,7 @@ market-intelligence-ai/
 │   ├── notifications/  # Alert system + providers
 │   ├── security/       # Audit logs, RBAC
 │   ├── tests/          # Unit + integration + finance + security tests
-│   ├── alembic/        # DB migrations
+│   ├── alembic/        # Legacy PostgreSQL migrations (not used by current runtime)
 │   ├── main.py         # FastAPI entry point
 │   ├── requirements.txt
 │   └── Dockerfile
@@ -107,6 +107,11 @@ market-intelligence-ai/
 ├── .gitignore
 └── README.md
 ```
+
+The running API connects to MongoDB through Motor. The SQLAlchemy models and
+Alembic migrations are retained legacy PostgreSQL artifacts; they are not
+connected to the current runtime or Compose services. No Alembic migration step
+is required to start the application.
 
 ---
 
@@ -151,16 +156,10 @@ cp .env.example .env
 ### 2. Start all services
 
 ```bash
-docker compose up -d
+docker compose -f infrastructure/docker-compose.yml up -d
 ```
 
-### 3. Run database migrations
-
-```bash
-docker compose exec backend alembic upgrade head
-```
-
-### 4. Open the dashboard
+### 3. Open the dashboard
 
 - Frontend & SME Finance Hub: http://localhost:3000 (select **SME Finance Hub** under **BUSINESS FINANCE** in the dashboard sidebar)
 - Unified API docs (Market Intelligence + `/api/v1/finance/*`): http://localhost:8000/docs
@@ -210,14 +209,14 @@ Auto-generated OpenAPI docs available at: `http://localhost:8000/docs`
 
 ```bash
 # All tests
-docker compose exec backend pytest
+docker compose -f infrastructure/docker-compose.yml exec backend pytest
 
 # Specific suites
-docker compose exec backend pytest tests/test_risk.py -v
-docker compose exec backend pytest tests/test_paper_trading.py -v
+docker compose -f infrastructure/docker-compose.yml exec backend pytest tests/test_risk.py -v
+docker compose -f infrastructure/docker-compose.yml exec backend pytest tests/test_paper_trading.py -v
 
 # Critical: verify live trading cannot be activated accidentally
-docker compose exec backend pytest tests/test_live_trading_safety.py -v
+docker compose -f infrastructure/docker-compose.yml exec backend pytest tests/test_live_trading_safety.py -v
 ```
 
 ## Next-session return research

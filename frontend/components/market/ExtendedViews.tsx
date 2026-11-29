@@ -32,7 +32,7 @@ export function MarketOverviewView({
   const [search, setSearch] = useState('')
   const [sectorFilter, setSectorFilter] = useState('ALL')
 
-  const ranked: any[] = swing?.all_ranked || []
+  const ranked: any[] = useMemo(() => swing?.all_ranked || [], [swing?.all_ranked])
   const sectors = useMemo(() => ['ALL', ...Array.from(new Set(ranked.map((r) => String(r.sector || 'OTHER'))))], [ranked])
   const filtered = useMemo(() => {
     const q = search.trim().toUpperCase()
@@ -193,7 +193,7 @@ export function MarketOverviewView({
 export function EventRadarView() {
   const { data, isValidating } = useSWR(`${API_BASE}/api/v1/news?limit=50`, fetcher, { refreshInterval: 20000 })
   const [filter, setFilter] = useState<'ALL' | 'POSITIVE' | 'NEGATIVE' | 'HIGH_CRED'>('ALL')
-  const items: any[] = data?.items || []
+  const items: any[] = useMemo(() => data?.items || [], [data?.items])
 
   const filtered = useMemo(() => items.filter((n) => {
     if (filter === 'POSITIVE') return n.sentiment_label === 'POSITIVE'
@@ -549,7 +549,7 @@ export function ExpectationsView() {
 
 export function PricedInView() {
   const { data: swing } = useSWR(`${API_BASE}/api/v1/signals/swing`, fetcher, { refreshInterval: 15000 })
-  const ranked: any[] = swing?.all_ranked || []
+  const ranked: any[] = useMemo(() => swing?.all_ranked || [], [swing?.all_ranked])
   const oversoldPullbacks = [...ranked].filter((r) => Number(r.sma200_dist_pct) > -5 && Number(r.rsi14) <= 45).slice(0, 10)
   const stretchedNames = [...ranked].sort((a, b) => Number(b.rsi14) - Number(a.rsi14)).slice(0, 10)
 

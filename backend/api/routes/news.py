@@ -26,6 +26,7 @@ async def list_news(limit: int = Query(default=10, ge=1, le=100)):
     items = [
         {
             "id": event.get("event_id"),
+            "symbol": event.get("symbol"),
             "headline": event.get("headline"),
             "publisher": event.get("source", "Unknown"),
             "published_at": event.get("published_at"),
