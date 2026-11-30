@@ -1998,6 +1998,8 @@ export function AIQuantChatView({ onQuickTrade }: { onQuickTrade?: (symbol: stri
           text: data.reply,
           nlp: data.nlp,
           tools_run: data.tools_run || [],
+          tool_calls_trace: data.tool_calls_trace || [],
+          agent_mode: data.agent_mode,
           cards: data.cards || {},
           answer_source: data.answer_source,
           timestamp: data.timestamp,
@@ -2068,10 +2070,26 @@ export function AIQuantChatView({ onQuickTrade }: { onQuickTrade?: (symbol: stri
           ) : (
             messages.map((m, idx) => (
               <div key={idx} className={clsx('rounded-2xl p-4 border', m.role === 'user' ? 'bg-blue-600 text-white border-blue-600 ml-8' : 'bg-slate-50/90 text-slate-800 border-slate-200 mr-4 space-y-3')}>
-                <div className="flex items-center justify-between gap-2 text-[11px] opacity-80 mb-1">
-                  <span className="font-semibold uppercase tracking-wider">{m.role === 'user' ? 'You' : 'Quant NLP Agent'}</span>
-                  {m.tools_run?.length > 0 && (
-                    <span className="font-mono text-[10px]">Tools: {m.tools_run.join(' · ')}</span>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] opacity-85 mb-1">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold uppercase tracking-wider">{m.role === 'user' ? 'You' : 'Quant AI Agent'}</span>
+                    {m.role === 'assistant' && (
+                      <span className={clsx(
+                        'font-mono text-[10px] px-1.5 py-0.5 rounded border',
+                        m.agent_mode === 'autonomous_tool_calling'
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-slate-100 text-slate-600 border-slate-200'
+                      )}>
+                        {m.agent_mode === 'autonomous_tool_calling' ? 'LIVE REACT AGENT' : 'OFFLINE FALLBACK'}
+                      </span>
+                    )}
+                  </div>
+                  {(m.tool_calls_trace?.length > 0 || m.tools_run?.length > 0) && (
+                    <span className="font-mono text-[10px]">
+                      {m.tool_calls_trace?.length > 0
+                        ? `Executed: ${m.tool_calls_trace.map((t: any) => `${t.tool}(${Object.values(t.args || {}).join(',')})`).join(' → ')}`
+                        : `Tools: ${m.tools_run.join(' · ')}`}
+                    </span>
                   )}
                 </div>
                 <p className="text-xs whitespace-pre-line leading-relaxed">{m.text}</p>

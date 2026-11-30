@@ -336,8 +336,94 @@ def _optional_gemini_chat_synthesis(
     return ai_debate_engine.generate_text(prompt, temperature=0.15, max_output_tokens=360)
 
 
+_AGENT_TOOL_DECLARATIONS: List[Dict[str, Any]] = [
+    {
+        "name": "get_live_nse_quote",
+        "description": "Fetch live real-time Upstox NSE market quote (LTP, open, high, low, volume, circuit limits) for an NSE stock symbol.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "symbol": {"type": "STRING", "description": "NSE equity ticker, e.g. RELIANCE, TCS, INFY, COFORGE, TECHM"},
+            },
+            "required": ["symbol"],
+        },
+    },
+    {
+        "name": "analyze_nse_stock_setup",
+        "description": "Run full 4-pillar ensemble analysis (15d Swing CNC + Intraday 6-model ML Tribunal + Exit Engine + Catalyst Risk) returning exact verdict, entry, stop-loss, target, qty, and counterfactual blockers.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "symbol": {"type": "STRING", "description": "NSE equity ticker, e.g. RELIANCE, COFORGE"},
+                "exchange": {"type": "STRING", "description": "NSE or BSE (default NSE)"},
+                "capital": {"type": "NUMBER", "description": "Portfolio capital in INR (default 50000)"},
+            },
+            "required": ["symbol"],
+        },
+    },
+    {
+        "name": "get_pytorch_conformal_prediction",
+        "description": "Run PyTorch TemporalAlphaPatchNet neural network and 90% distribution-free Conformal Uncertainty Intervals for a symbol or top ranked universe.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "symbol": {"type": "STRING", "description": "Optional NSE ticker; omit to inspect top universe signals and model calibration status"},
+            },
+        },
+    },
+    {
+        "name": "get_top_swing_opportunities",
+        "description": "Run the 8/8 OOS-validated 15-day CNC delivery Swing Ensemble ranker across all NIFTY-50 stocks for top ranked BUY picks and market regime.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "capital": {"type": "NUMBER", "description": "Capital in INR for share quantity sizing"},
+                "limit": {"type": "INTEGER", "description": "Number of top ranked stocks to return (1-10)"},
+            },
+        },
+    },
+    {
+        "name": "compare_nse_stocks",
+        "description": "Compare 2 to 4 NSE equities side-by-side across 15d Swing CNC forecast, PyTorch Conformal 90% intervals, ML probability, LTP, SL, and Target.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "symbols": {
+                    "type": "ARRAY",
+                    "items": {"type": "STRING"},
+                    "description": "List of 2 to 4 NSE ticker symbols to compare",
+                },
+                "capital": {"type": "NUMBER", "description": "Capital in INR"},
+            },
+            "required": ["symbols"],
+        },
+    },
+    {
+        "name": "fetch_live_news_and_sentiment",
+        "description": "Fetch live Yahoo Finance headlines and EventRadar catalysts for an NSE stock (or NIFTY50 macro) and score sentiment, category, and hard risk vetoes.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "symbol": {"type": "STRING", "description": "NSE ticker or NIFTY50"},
+            },
+            "required": ["symbol"],
+        },
+    },
+    {
+        "name": "get_portfolio_and_performance",
+        "description": "Inspect live PaperBroker equity, available cash, open positions, profit factor, Sharpe ratio, expectancy, and drawdown metrics.",
+        "parameters": {"type": "OBJECT", "properties": {}},
+    },
+    {
+        "name": "get_system_readiness_and_oos_gates",
+        "description": "Inspect live bot readiness, token health, recommended strategy, OOS validation gates, blocking reasons, and PyTorch DeepQuant status.",
+        "parameters": {"type": "OBJECT", "properties": {}},
+    },
+]
+
+
 class TradingChatAgent:
-    """Multi-turn Agentic Financial NLP Chat orchestrating PyTorch, ML, Quant, Portfolio & Risk tools."""
+    """Multi-turn Agentic Financial NLP Chat orchestrating ReAct LLM tool-calling + PyTorch/ML/Risk tools."""
 
     def get_history(self, session_id: str) -> List[Dict[str, Any]]:
         return list(_CHAT_SESSIONS.get(session_id, {}).get("history", []))
@@ -351,11 +437,13 @@ class TradingChatAgent:
         exchange: str | None = None,
     ) -> Dict[str, Any]:
         from core.config import get_settings
+        from intelligence.ai_debate import ai_debate_engine
         from intelligence.decision_engine import answer_stock_question
         from intelligence.deep_quant_net import get_deep_quant_status, predict_deep_swing_for_universe
         from intelligence.event_radar import event_radar
         from intelligence.readiness import get_readiness_snapshot
         from intelligence.swing_alpha import score_latest_swing_universe
+        from services.providers.upstox_market_data import INSTRUMENT_KEYS, get_live_quote
         from trading.bot_engine import engine as trading_engine
 
         sess = _CHAT_SESSIONS.get(session_id)
@@ -384,8 +472,284 @@ class TradingChatAgent:
         tools_run: list[str] = []
         results: dict[str, Any] = {}
         cards: dict[str, Any] = {}
+        observed_symbols: list[str] = list(symbols)
 
-        # Load PyTorch deep conformal predictions cleanly in thread if needed
+        def _norm_sym(raw_sym: str) -> str:
+            s = str(raw_sym or "").strip().upper()
+            return "ETERNAL" if s == "ZOMATO" and "ETERNAL" in INSTRUMENT_KEYS else s
+
+        async def _execute_agent_tool(tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+            if tool_name == "get_live_nse_quote":
+                sym_u = _norm_sym(args.get("symbol") or (symbols[0] if symbols else "NIFTY50"))
+                if "live_quote_feed" not in tools_run:
+                    tools_run.append("live_quote_feed")
+                if sym_u not in observed_symbols and sym_u in INSTRUMENT_KEYS:
+                    observed_symbols.append(sym_u)
+                try:
+                    return await get_live_quote(sym_u)
+                except Exception as exc:
+                    return {"symbol": sym_u, "error": str(exc)}
+
+            if tool_name == "analyze_nse_stock_setup":
+                sym_u = _norm_sym(args.get("symbol") or (symbols[0] if symbols else "")) or None
+                ex_arg = str(args.get("exchange") or ex_u).upper()
+                cap_arg = float(args.get("capital") or capital)
+                if "unified_quant_oracle" not in tools_run:
+                    tools_run.append("unified_quant_oracle")
+                if "pytorch_temporal_conformal_net" not in tools_run:
+                    tools_run.append("pytorch_temporal_conformal_net")
+                oracle = await answer_stock_question(message, symbol=sym_u, exchange=ex_arg, capital=cap_arg, use_llm=False)
+                deep_map = await asyncio.to_thread(predict_deep_swing_for_universe)
+                dq = deep_map.get(oracle["symbol"])
+                cf = _compute_counterfactual(oracle, dq)
+                results["primary_oracle"] = oracle
+                if dq:
+                    results["primary_deep_quant"] = dq
+                    cards["deep_quant_conformal"] = dq
+                cards["trade_plan"] = {
+                    "symbol": oracle["symbol"],
+                    "exchange": oracle["exchange"],
+                    "verdict": oracle["verdict"],
+                    "strategy": oracle["strategy"],
+                    "levels": oracle["levels"],
+                    "ensemble": oracle["ensemble"],
+                    "swing_15d": oracle["models"]["swing_15d"],
+                    "intraday_ml": oracle["models"]["intraday_ml"],
+                }
+                cards["counterfactual"] = cf
+                results["counterfactual"] = cf
+                if oracle["symbol"] not in observed_symbols:
+                    observed_symbols.insert(0, oracle["symbol"])
+                return {
+                    "symbol": oracle["symbol"],
+                    "exchange": oracle["exchange"],
+                    "verdict": oracle["verdict"],
+                    "strategy": oracle["strategy"],
+                    "levels": oracle["levels"],
+                    "technicals": oracle["technicals"],
+                    "swing_15d": oracle["models"]["swing_15d"],
+                    "intraday_ml": oracle["models"]["intraday_ml"],
+                    "ensemble": oracle["ensemble"],
+                    "deep_quant_pytorch": dq,
+                    "counterfactual": cf,
+                    "news_debate": oracle["models"].get("news_debate"),
+                }
+
+            if tool_name == "get_pytorch_conformal_prediction":
+                if "pytorch_temporal_conformal_net" not in tools_run:
+                    tools_run.append("pytorch_temporal_conformal_net")
+                deep_map = await asyncio.to_thread(predict_deep_swing_for_universe)
+                dq_st = get_deep_quant_status()
+                results["deep_quant_status"] = dq_st
+                sym_u = _norm_sym(args.get("symbol") or "")
+                if sym_u and sym_u in deep_map:
+                    dq = deep_map[sym_u]
+                    cards["deep_quant_conformal"] = dq
+                    results["primary_deep_quant"] = dq
+                    if sym_u not in observed_symbols:
+                        observed_symbols.append(sym_u)
+                    return {"status": dq_st, "prediction": dq}
+                top_deep = sorted(deep_map.values(), key=lambda x: x.get("deep_pred_15d_pct", 0.0), reverse=True)[:5]
+                return {"status": dq_st, "top_5_predictions": top_deep}
+
+            if tool_name == "get_top_swing_opportunities":
+                if "swing_15d_cnc_ranker" not in tools_run:
+                    tools_run.append("swing_15d_cnc_ranker")
+                cap_arg = float(args.get("capital") or capital)
+                lim = max(1, min(int(args.get("limit") or 5), 10))
+                sw = await asyncio.to_thread(score_latest_swing_universe, capital=cap_arg)
+                picks = (sw.get("recommendations") or [])[:lim]
+                results["top_picks"] = picks
+                cards["top_picks"] = picks
+                return {
+                    "as_of": sw.get("as_of"),
+                    "stale_days": sw.get("stale_days"),
+                    "nifty_above_sma200": sw.get("nifty_above_sma200"),
+                    "nifty_above_sma50": sw.get("nifty_above_sma50"),
+                    "recommendations": picks,
+                }
+
+            if tool_name == "compare_nse_stocks":
+                if "multi_stock_quant_comparator" not in tools_run:
+                    tools_run.append("multi_stock_quant_comparator")
+                if "pytorch_temporal_conformal_net" not in tools_run:
+                    tools_run.append("pytorch_temporal_conformal_net")
+                cap_arg = float(args.get("capital") or capital)
+                raw_syms = args.get("symbols") or symbols or ["RELIANCE", "TCS"]
+                target_syms = [_norm_sym(s) for s in raw_syms if _norm_sym(s) in INSTRUMENT_KEYS][:4]
+                if len(target_syms) < 2:
+                    sw = await asyncio.to_thread(score_latest_swing_universe, capital=cap_arg)
+                    for r in sw.get("all_ranked", []):
+                        cand_s = str(r["symbol"]).upper()
+                        if cand_s not in target_syms:
+                            target_syms.append(cand_s)
+                        if len(target_syms) >= 3:
+                            break
+                deep_map = await asyncio.to_thread(predict_deep_swing_for_universe)
+                oracles = await asyncio.gather(*(
+                    answer_stock_question(f"Analyze {s}", symbol=s, exchange=ex_u, capital=cap_arg, use_llm=False)
+                    for s in target_syms
+                ))
+                comp_rows = []
+                for o in oracles:
+                    s = o["symbol"]
+                    if s not in observed_symbols:
+                        observed_symbols.append(s)
+                    dq = deep_map.get(s, {})
+                    sw_m = o["models"]["swing_15d"]
+                    ml_m = o["models"]["intraday_ml"]
+                    comp_rows.append({
+                        "symbol": s,
+                        "verdict": o["verdict"],
+                        "ltp": o["levels"]["entry_price_inr"],
+                        "stop_loss": o["levels"]["stop_loss_inr"],
+                        "target": o["levels"]["target_price_inr"],
+                        "suggested_qty": o["levels"]["suggested_qty"],
+                        "swing_rank": sw_m.get("rank"),
+                        "swing_15d_net_pct": sw_m.get("predicted_15d_net_pct"),
+                        "deep_pred_15d_pct": dq.get("deep_pred_15d_pct"),
+                        "conformal_low_90_pct": dq.get("conformal_low_90_pct"),
+                        "conformal_high_90_pct": dq.get("conformal_high_90_pct"),
+                        "conformal_width_90_pct": dq.get("conformal_width_90_pct"),
+                        "ml_prob_pct": round(float(ml_m["raw_probability"]) * 100.0, 1) if ml_m.get("raw_probability") is not None else None,
+                        "rsi": o["technicals"]["rsi"],
+                    })
+                results["comparison_table"] = comp_rows
+                cards["comparison_table"] = comp_rows
+                return {"comparison": comp_rows}
+
+            if tool_name == "fetch_live_news_and_sentiment":
+                sym_u = _norm_sym(args.get("symbol") or (symbols[0] if symbols else "NIFTY50"))
+                if "live_news_sentiment_agent" not in tools_run:
+                    tools_run.append("live_news_sentiment_agent")
+                live_items = await asyncio.to_thread(ai_debate_engine.fetch_live_headlines, sym_u, 3)
+                radar_items = event_radar.fetch_recent_events(sym_u, include_simulated=False)[:2]
+                seen_hl: set[str] = set()
+                news_rows = []
+                for src_item in live_items + radar_items:
+                    hl = str(src_item.get("headline") or "").strip()
+                    if not hl or hl in seen_hl:
+                        continue
+                    seen_hl.add(hl)
+                    news_rows.append({
+                        "symbol": sym_u,
+                        "headline": hl,
+                        "source": src_item.get("source"),
+                        "published_at": src_item.get("published_at"),
+                        "nlp": score_financial_text_nlp(hl),
+                    })
+                results["news_nlp"] = news_rows
+                cards["news_nlp"] = news_rows
+                return {"symbol": sym_u, "headlines": news_rows}
+
+            if tool_name == "get_portfolio_and_performance":
+                if "portfolio_and_learning_audit" not in tools_run:
+                    tools_run.append("portfolio_and_learning_audit")
+                pm = trading_engine.get_performance_metrics()
+                eq = capital
+                cash = capital
+                positions: list[dict[str, Any]] = []
+                try:
+                    broker = trading_engine.broker
+                    if broker is not None:
+                        acct = await broker.get_account()
+                        positions = await broker.get_positions()
+                        eq = float(acct.get("total_equity", capital))
+                        cash = float(acct.get("cash", capital))
+                except Exception:
+                    pass
+                port_snap = {
+                    "equity": round(eq, 2),
+                    "cash": round(cash, 2),
+                    "open_positions_count": len(positions),
+                    "positions": positions[:10],
+                    "performance_metrics": pm,
+                }
+                results["portfolio"] = port_snap
+                cards["portfolio"] = port_snap
+                return port_snap
+
+            if tool_name == "get_system_readiness_and_oos_gates":
+                if "oos_readiness_gates" not in tools_run:
+                    tools_run.append("oos_readiness_gates")
+                rd = get_readiness_snapshot()
+                dq_st = get_deep_quant_status()
+                results["readiness"] = rd
+                results["deep_quant_status"] = dq_st
+                cards["readiness"] = {
+                    "paper_ready": rd.get("paper_ready"),
+                    "swing_oos_ready": rd.get("swing_oos_ready"),
+                    "intraday_oos_ready": rd.get("intraday_oos_ready"),
+                    "live_capital_ready": rd.get("live_capital_ready"),
+                    "recommended_strategy": rd.get("recommended_strategy"),
+                    "blocking_reasons": rd.get("blocking_reasons", []),
+                    "deep_quant_state": dq_st.get("state"),
+                }
+                return {
+                    **cards["readiness"],
+                    "checks": rd.get("checks"),
+                    "daily_model": rd.get("daily_model"),
+                    "walk_forward_oos_summary": {
+                        k: (rd.get("walk_forward_oos") or {}).get(k)
+                        for k in ("combined_trades", "combined_net_profit", "combined_profit_factor", "mean_trade_pnl_95pct_ci")
+                    },
+                    "swing_summary": (rd.get("swing_15d_model") or {}).get("summary"),
+                }
+
+            return {"error": f"Unknown tool: {tool_name}"}
+
+        # 1. Try authentic autonomous multi-step ReAct tool-calling AI Agent first
+        system_prompt = (
+            "You are an autonomous NSE/BSE Quantitative Trading AI Agent backed by real executable backend tools: "
+            "live Upstox quotes, PyTorch TemporalAlphaPatchNet + 90% Conformal Uncertainty Intervals, "
+            "an 8/8 OOS-validated 15d CNC Swing Ensemble, a 6-model Intraday ML Tribunal, live Yahoo/EventRadar news, "
+            "PaperBroker portfolio state, and OOS readiness gates.\n"
+            f"Session defaults: exchange={ex_u}, capital_inr={capital:.0f}, recent_symbols={sess.get('last_symbols') or []}.\n"
+            "INSTRUCTIONS:\n"
+            "- Decide on your own which tool(s) to call (and call multiple tools if needed) to gather real evidence before answering.\n"
+            "- Use ONLY numbers and headlines actually returned by your tools—never invent prices, metrics, or override NO_TRADE/safety gates.\n"
+            "- If the user asks a general question or what-if scenario, inspect relevant readiness/portfolio/news/market tools as needed and reason clearly and naturally."
+        )
+        react_res = await ai_debate_engine.run_tool_calling_agent(
+            system_prompt=system_prompt,
+            user_message=message,
+            history=sess["history"],
+            tool_declarations=_AGENT_TOOL_DECLARATIONS,
+            tool_executor=_execute_agent_tool,
+            max_steps=4,
+            temperature=0.15,
+            max_output_tokens=650,
+        )
+        if react_res and react_res.get("reply"):
+            reply = str(react_res["reply"])
+            resolved_syms = (
+                [r["symbol"] for r in results["comparison_table"]]
+                if "comparison_table" in results
+                else ([results["primary_oracle"]["symbol"]] if "primary_oracle" in results else observed_symbols)
+            )
+            if resolved_syms:
+                sess["last_symbols"] = resolved_syms
+            sess["last_exchange"] = ex_u
+            sess["last_capital"] = capital
+            now_iso = datetime.now(timezone.utc).isoformat()
+            sess["history"].append({"role": "user", "text": message, "timestamp": now_iso, "symbols": resolved_syms, "intents": intents})
+            sess["history"].append({"role": "assistant", "text": reply, "timestamp": now_iso, "tools_run": tools_run, "cards": cards})
+            sess["history"] = sess["history"][-_MAX_HISTORY_TURNS * 2 :]
+            return {
+                "session_id": session_id,
+                "timestamp": now_iso,
+                "nlp": parsed,
+                "tools_run": tools_run,
+                "tool_calls_trace": react_res.get("tool_calls_trace", []),
+                "agent_mode": "autonomous_tool_calling",
+                "reply": reply,
+                "structured_reply": _compose_deterministic_chat_reply(parsed, tools_run, results) if results else reply,
+                "answer_source": react_res.get("provider", "gemini_react_tool_agent"),
+                "cards": cards,
+                "history_length": len(sess["history"]),
+            }
+
+        # 2. Deterministic offline/test fallback when remote LLMs are disabled or unreachable
         deep_map: dict[str, dict[str, Any]] = {}
         if any(i in intents for i in ("TRADE_DECISION", "COMPARE_STOCKS", "CONFORMAL_UNCERTAINTY", "TOP_PICKS", "COUNTERFACTUAL")):
             tools_run.append("pytorch_temporal_conformal_net")
@@ -519,7 +883,6 @@ class TradingChatAgent:
             }
 
         det_reply = _compose_deterministic_chat_reply(parsed, tools_run, results)
-        # Keep Gemini payload concise
         compact_for_llm = {
             "parsed": parsed,
             "tools_run": tools_run,
@@ -529,7 +892,6 @@ class TradingChatAgent:
         llm_reply = await asyncio.to_thread(_optional_gemini_chat_synthesis, message, sess["history"], compact_for_llm)
         reply = llm_reply or det_reply
 
-        # Update session memory
         resolved_syms = (
             [r["symbol"] for r in results["comparison_table"]]
             if "comparison_table" in results
@@ -549,6 +911,7 @@ class TradingChatAgent:
             "timestamp": now_iso,
             "nlp": parsed,
             "tools_run": tools_run,
+            "agent_mode": "gemini_synthesis" if llm_reply else "deterministic_fallback",
             "reply": reply,
             "structured_reply": det_reply,
             "answer_source": "gemini_agentic_grounded" if llm_reply else "deterministic_nlp_agent",

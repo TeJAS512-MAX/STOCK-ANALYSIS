@@ -192,3 +192,150 @@ def test_freemodel_openai_compat_fallback_and_cooldown(monkeypatch):
     assert eng.generate_text("Analyze TCS") is None
     assert eng.generate_text("Analyze INFY") is None
     assert len(calls) == 1
+
+
+def test_autonomous_react_tool_calling_agent_executes_tools_and_populates_cards(monkeypatch):
+    from intelligence import (
+        ai_debate as ad_mod,
+        decision_engine as de_mod,
+        deep_quant_net as dq_mod,
+        event_radar as er_mod,
+        readiness as r_mod,
+        swing_alpha as sa_mod,
+    )
+    from services.providers import upstox_market_data as umd
+    from main import app
+
+    monkeypatch.setenv("ALLOW_LIVE_LLM_IN_TESTS", "1")
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-gemini-key")
+    monkeypatch.setattr(er_mod.event_radar, "events_db", [])
+
+    async def fake_quote(sym: str):
+        return {"symbol": sym, "ltp": 1390.5, "close": 1390.5}
+
+    async def fake_features(sym: str, interval: str = "30m"):
+        return {
+            "symbol": sym, "ltp": 1390.5, "close": 1390.5, "rsi": 48.0, "prev_rsi": 46.0,
+            "macd": 1.2, "macd_signal": 0.9, "macd_hist": 0.3,
+            "bb_upper": 1430.0, "bb_lower": 1350.0, "bb_pct_b": 0.5, "bb_width": 5.7,
+            "ema9": 1388.0, "ema21": 1380.0, "vwap": 1389.0, "atr14": 20.0, "vol_ratio": 1.3,
+            "momentum": 1.1, "volatility": 1.4, "trend_strength": 0.8, "range_pct": 1.4,
+            "return_1": 0.4, "return_5": 1.1, "return_20": 2.2, "frac_diff_pct": 0.1,
+            "cusum_event": 1.0, "body_pct": 0.3, "hour_ist": 11.0, "source": "mock",
+        }
+
+    ranked = {
+        "status": "ok",
+        "as_of": "2026-11-30",
+        "nifty_above_sma200": True,
+        "nifty_above_sma50": True,
+        "recommendations": [
+            {"rank": 1, "symbol": "RELIANCE", "sector": "ENERGY_POWER", "last_close": 1390.5, "predicted_15d_gross_pct": 2.2, "predicted_15d_net_pct": 1.88, "suggested_budget_inr": 3500.0, "suggested_qty": 2},
+        ],
+        "all_ranked": [
+            {"rank": 1, "symbol": "RELIANCE", "sector": "ENERGY_POWER", "last_close": 1390.5, "predicted_15d_gross_pct": 2.2, "predicted_15d_net_pct": 1.88},
+        ],
+    }
+    mock_deep = {
+        "RELIANCE": {"symbol": "RELIANCE", "deep_pred_15d_pct": 1.9, "q10_raw_pct": -1.1, "q90_raw_pct": 4.9, "conformal_low_90_pct": -2.8, "conformal_high_90_pct": 6.8, "conformal_width_90_pct": 9.6, "uncertainty_abstain": False},
+    }
+
+    monkeypatch.setattr(umd, "get_live_quote", fake_quote)
+    monkeypatch.setattr(umd, "compute_features", fake_features)
+    monkeypatch.setattr(sa_mod, "score_latest_swing_universe", lambda historical_data=None, capital=50_000.0: ranked)
+    monkeypatch.setattr(r_mod, "get_readiness_snapshot", lambda: {"paper_ready": True, "swing_oos_ready": True, "intraday_oos_ready": False, "live_capital_ready": False, "recommended_strategy": "swing_15d_cnc_delivery", "blocking_reasons": []})
+    monkeypatch.setattr(dq_mod, "predict_deep_swing_for_universe", lambda historical_data=None: mock_deep)
+    monkeypatch.setattr(dq_mod, "get_deep_quant_status", lambda: {"state": "ready", "torch_installed": True})
+    monkeypatch.setattr(ad_mod.ai_debate_engine, "fetch_live_headlines", lambda sym, limit=3: [])
+    monkeypatch.setattr(de_mod.ai_debate_engine, "fetch_live_news", lambda sym: "NO_CATALYST")
+
+    gemini_turns = []
+
+    class _FakeHttpResp:
+        def __init__(self, status_code: int, payload: dict) -> None:
+            self.status_code = status_code
+            self._payload = payload
+            self.text = str(payload)
+
+        def json(self) -> dict:
+            return self._payload
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url: str, json: dict | None = None):
+            gemini_turns.append(json)
+            if len(gemini_turns) == 1:
+                return _FakeHttpResp(200, {
+                    "candidates": [{
+                        "content": {
+                            "role": "model",
+                            "parts": [{
+                                "functionCall": {"name": "analyze_nse_stock_setup", "args": {"symbol": "RELIANCE", "capital": 50000}},
+                                "thoughtSignature": "sig_step_1",
+                            }],
+                        }
+                    }]
+                })
+            # Second turn: verify tool output returned in functionResponse & emit grounded natural language
+            last_parts = (json or {}).get("contents", [])[-1].get("parts", [])
+            assert last_parts[0]["functionResponse"]["name"] == "analyze_nse_stock_setup"
+            assert last_parts[0]["functionResponse"]["response"]["result"]["verdict"] == "BUY"
+            return _FakeHttpResp(200, {
+                "candidates": [{
+                    "content": {
+                        "role": "model",
+                        "parts": [{"text": "RELIANCE passes the 15d Swing CNC setup (BUY at ₹1390.5, +1.88% net)."}],
+                    }
+                }]
+            })
+
+    monkeypatch.setattr(ad_mod.httpx, "AsyncClient", _FakeAsyncClient)
+
+    with TestClient(app) as client:
+        res = client.post("/api/v1/chat", json={"message": "Should I take a swing position in RELIANCE?", "session_id": "react_test"})
+        assert res.status_code == 200
+        body = res.json()
+        assert body["agent_mode"] == "autonomous_tool_calling"
+        assert body["answer_source"] == "gemini_react_tool_agent"
+        assert body["tool_calls_trace"][0]["tool"] == "analyze_nse_stock_setup"
+        assert "unified_quant_oracle" in body["tools_run"]
+        assert body["cards"]["trade_plan"]["symbol"] == "RELIANCE"
+        assert body["cards"]["deep_quant_conformal"]["conformal_high_90_pct"] == 6.8
+
+
+def test_sme_finance_responses_reflect_actual_state_without_hardcoded_companies(monkeypatch):
+    from finance.agents.parliament import AdversarialDebateParliament
+    from finance.cns import CentralNervousSystem
+
+    cns = CentralNervousSystem()
+    cns.reset_user_business(
+        company_name="Mehta Components Pvt Ltd",
+        bank_cash=20_000.0,
+        tax_vault=0.0,
+        monthly_burn=150_000.0,
+        use_live_date=False,
+    )
+    cns.add_custom_invoice("Zebra Motors", 500_000.0, gst_rate=0.18, due_days=30)
+    monkeypatch.setattr(cns.assistant, "try_answer", lambda msg, history=None: None)
+
+    health_res = cns.process_user_message("General liquidity review")
+    assert "Mehta Components Pvt Ltd" in health_res["plain_language_summary"]
+    assert "Reliance Infra" not in health_res["causal_explanation"]
+
+    res = cns.process_user_message("activate wormhole")
+    assert "Zebra Motors" in " ".join(res["top_recommended_actions"])
+    assert "Reliance" not in " ".join(res["top_recommended_actions"])
+    assert "debate_transcript" in res
+    transcript = AdversarialDebateParliament.deliberate(
+        cns.state.active_wormholes[0], cns.predict_current_singularity(), cns.state.physics_state
+    )
+    assert len(transcript.arguments) == 5
+    assert "88% behavioral compliance" not in transcript.arguments[-1].argument

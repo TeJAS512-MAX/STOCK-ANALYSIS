@@ -1,6 +1,7 @@
 """Phase 3: AI Debate & Fundamental Catalyst Analysis Engine."""
 from __future__ import annotations
 
+import httpx
 import json
 import logging
 import math
@@ -9,7 +10,7 @@ import re
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Dict
+from typing import Any, Awaitable, Callable, Dict, List
 
 
 POSITIVE_CATALYST_TERMS = (
@@ -112,6 +113,7 @@ class AIDebateEngine:
 
     def __init__(self):
         self.live_news_cache: Dict[str, str] = {}
+        self._live_news_ts: Dict[str, float] = {}
         self._llm_cache: Dict[str, Dict[str, Any]] = {}
         self._gemini_cooldown_until: float = 0.0
         self._freemodel_cooldown_until: float = 0.0
@@ -282,6 +284,288 @@ class AIDebateEngine:
                 return text
             if status in (401, 402, 403, 429):
                 self._freemodel_cooldown_until = time.monotonic() + 300.0
+        return None
+
+    @staticmethod
+    def _lowercase_json_types(schema: Any) -> Any:
+        """Convert Gemini upper-case JSON Schema types ('OBJECT') to OpenAI standard lowercase."""
+        if isinstance(schema, dict):
+            out = {}
+            for k, v in schema.items():
+                if k == "type" and isinstance(v, str):
+                    out[k] = v.lower()
+                else:
+                    out[k] = AIDebateEngine._lowercase_json_types(v)
+            return out
+        if isinstance(schema, list):
+            return [AIDebateEngine._lowercase_json_types(item) for item in schema]
+        return schema
+
+    async def _run_gemini_react(
+        self,
+        *,
+        gemini_key: str,
+        system_prompt: str,
+        user_message: str,
+        history: List[Dict[str, Any]],
+        tool_declarations: List[Dict[str, Any]],
+        tool_executor: Callable[[str, Dict[str, Any]], Awaitable[Dict[str, Any]]],
+        max_steps: int,
+        temperature: float,
+        max_output_tokens: int,
+    ) -> Dict[str, Any] | None:
+        """Execute a native Gemini function-calling ReAct loop preserving thoughtSignature turns."""
+        import asyncio
+
+        primary_model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+        contents: List[Dict[str, Any]] = []
+        for item in history[-6:]:
+            role = "model" if item.get("role") == "assistant" else "user"
+            txt = str(item.get("text") or "").strip()
+            if txt:
+                contents.append({"role": role, "parts": [{"text": txt[:600]}]})
+        contents.append({"role": "user", "parts": [{"text": user_message}]})
+
+        endpoint = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/{primary_model}"
+            f":generateContent?key={gemini_key}"
+        )
+        trace: List[Dict[str, Any]] = []
+        async with httpx.AsyncClient(timeout=14.0) as client:
+            for _ in range(max_steps):
+                payload = {
+                    "systemInstruction": {"parts": [{"text": system_prompt}]},
+                    "contents": contents,
+                    "tools": [{"functionDeclarations": tool_declarations}],
+                    "generationConfig": {
+                        "temperature": temperature,
+                        "maxOutputTokens": max_output_tokens,
+                    },
+                }
+                try:
+                    resp = await client.post(endpoint, json=payload)
+                except httpx.HTTPError as exc:
+                    logging.getLogger(__name__).warning("Gemini ReAct request failed: %s", exc)
+                    return None
+                if resp.status_code == 429:
+                    self._gemini_cooldown_until = time.monotonic() + 45.0
+                    return None
+                if resp.status_code >= 400:
+                    logging.getLogger(__name__).warning("Gemini ReAct HTTP %s: %s", resp.status_code, resp.text[:200])
+                    return None
+
+                data = resp.json()
+                cands = data.get("candidates") or []
+                if not cands:
+                    return None
+                content = cands[0].get("content") or {}
+                parts = content.get("parts") or []
+                fn_calls = [p for p in parts if isinstance(p, dict) and "functionCall" in p]
+                if not fn_calls:
+                    text = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict) and "text" in p).strip()
+                    return {"reply": text, "provider": "gemini_react_tool_agent", "tool_calls_trace": trace} if text else None
+
+                contents.append(content)
+                call_specs = [
+                    (
+                        str(fc["functionCall"].get("name") or ""),
+                        fc["functionCall"].get("args") if isinstance(fc["functionCall"].get("args"), dict) else {},
+                    )
+                    for fc in fn_calls
+                ]
+                results = await asyncio.gather(*(tool_executor(name, args) for name, args in call_specs))
+                resp_parts: List[Dict[str, Any]] = []
+                for (name, args), result in zip(call_specs, results):
+                    trace.append({"tool": name, "args": args})
+                    resp_parts.append({
+                        "functionResponse": {
+                            "name": name,
+                            "response": {"result": result},
+                        }
+                    })
+                contents.append({"role": "user", "parts": resp_parts})
+
+            # Final synthesis pass if all steps spent calling tools
+            try:
+                final_resp = await client.post(
+                    endpoint,
+                    json={
+                        "systemInstruction": {"parts": [{"text": system_prompt}]},
+                        "contents": contents,
+                        "generationConfig": {"temperature": temperature, "maxOutputTokens": max_output_tokens},
+                    },
+                )
+                if final_resp.status_code == 200:
+                    parts = (final_resp.json().get("candidates") or [{}])[0].get("content", {}).get("parts") or []
+                    text = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict) and "text" in p).strip()
+                    if text:
+                        return {"reply": text, "provider": "gemini_react_tool_agent", "tool_calls_trace": trace}
+            except httpx.HTTPError:
+                pass
+        return None
+
+    async def _run_openai_compat_react(
+        self,
+        *,
+        api_key: str,
+        base_url: str,
+        model: str,
+        provider_name: str,
+        system_prompt: str,
+        user_message: str,
+        history: List[Dict[str, Any]],
+        tool_declarations: List[Dict[str, Any]],
+        tool_executor: Callable[[str, Dict[str, Any]], Awaitable[Dict[str, Any]]],
+        max_steps: int,
+        temperature: float,
+        max_output_tokens: int,
+        cooldown_on_auth_fail: bool = False,
+    ) -> Dict[str, Any] | None:
+        """Execute OpenAI-compatible /v1/chat/completions tool-calling ReAct loop."""
+        import asyncio
+
+        tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": td["name"],
+                    "description": td.get("description", ""),
+                    "parameters": self._lowercase_json_types(td.get("parameters", {"type": "object", "properties": {}})),
+                },
+            }
+            for td in tool_declarations
+        ]
+        messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+        for item in history[-6:]:
+            role = "assistant" if item.get("role") == "assistant" else "user"
+            txt = str(item.get("text") or "").strip()
+            if txt:
+                messages.append({"role": role, "content": txt[:600]})
+        messages.append({"role": "user", "content": user_message})
+        trace: List[Dict[str, Any]] = []
+
+        async with httpx.AsyncClient(timeout=14.0) as client:
+            for _ in range(max_steps):
+                try:
+                    resp = await client.post(
+                        base_url,
+                        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                        json={
+                            "model": model,
+                            "messages": messages,
+                            "tools": tools,
+                            "temperature": temperature,
+                            "max_tokens": max_output_tokens,
+                        },
+                    )
+                except httpx.HTTPError:
+                    return None
+                if resp.status_code in (401, 402, 403, 429):
+                    if cooldown_on_auth_fail:
+                        self._freemodel_cooldown_until = time.monotonic() + 300.0
+                    return None
+                if resp.status_code >= 400:
+                    return None
+
+                msg = (resp.json().get("choices") or [{}])[0].get("message") or {}
+                tool_calls = msg.get("tool_calls") or []
+                if not tool_calls:
+                    txt = str(msg.get("content") or "").strip()
+                    return {"reply": txt, "provider": provider_name, "tool_calls_trace": trace} if txt else None
+
+                messages.append(msg)
+                call_specs = []
+                for tc in tool_calls:
+                    fn = tc.get("function") or {}
+                    try:
+                        args = json.loads(fn.get("arguments") or "{}")
+                        if not isinstance(args, dict):
+                            args = {}
+                    except ValueError:
+                        args = {}
+                    call_specs.append((tc.get("id", "call"), str(fn.get("name") or ""), args))
+
+                results = await asyncio.gather(*(tool_executor(name, args) for _, name, args in call_specs))
+                for (tc_id, name, args), result in zip(call_specs, results):
+                    trace.append({"tool": name, "args": args})
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc_id,
+                        "content": json.dumps(result, default=str),
+                    })
+        return None
+
+    async def run_tool_calling_agent(
+        self,
+        *,
+        system_prompt: str,
+        user_message: str,
+        history: List[Dict[str, Any]],
+        tool_declarations: List[Dict[str, Any]],
+        tool_executor: Callable[[str, Dict[str, Any]], Awaitable[Dict[str, Any]]],
+        max_steps: int = 4,
+        temperature: float = 0.15,
+        max_output_tokens: int = 650,
+    ) -> Dict[str, Any] | None:
+        """Run an autonomous multi-step tool-calling AI agent across Gemini, OpenAI, or FreeModel."""
+        if os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("ALLOW_LIVE_LLM_IN_TESTS") != "1":
+            return None
+
+        gemini_key = (
+            os.environ.get("GEMINI_API_KEY", "").strip()
+            or os.environ.get("GOOGLE_AI_API_KEY", "").strip()
+        )
+        if gemini_key and time.monotonic() >= getattr(self, "_gemini_cooldown_until", 0.0):
+            res = await self._run_gemini_react(
+                gemini_key=gemini_key,
+                system_prompt=system_prompt,
+                user_message=user_message,
+                history=history,
+                tool_declarations=tool_declarations,
+                tool_executor=tool_executor,
+                max_steps=max_steps,
+                temperature=temperature,
+                max_output_tokens=max_output_tokens,
+            )
+            if res is not None:
+                return res
+
+        openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+        if openai_key:
+            res = await self._run_openai_compat_react(
+                api_key=openai_key,
+                base_url=os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1/chat/completions").strip(),
+                model=os.environ.get("OPENAI_MODEL", "gpt-4o-mini").strip(),
+                provider_name="openai_react_tool_agent",
+                system_prompt=system_prompt,
+                user_message=user_message,
+                history=history,
+                tool_declarations=tool_declarations,
+                tool_executor=tool_executor,
+                max_steps=max_steps,
+                temperature=temperature,
+                max_output_tokens=max_output_tokens,
+            )
+            if res is not None:
+                return res
+
+        fm_key = os.environ.get("FREEMODEL_API_KEY", "").strip()
+        if fm_key and time.monotonic() >= getattr(self, "_freemodel_cooldown_until", 0.0):
+            return await self._run_openai_compat_react(
+                api_key=fm_key,
+                base_url=os.environ.get("FREEMODEL_BASE_URL", "https://api.freemodel.dev/v1/chat/completions").strip(),
+                model=os.environ.get("FREEMODEL_MODEL", "gpt-6.1-terra").strip() or "gpt-6.1-terra",
+                provider_name="freemodel_react_tool_agent",
+                system_prompt=system_prompt,
+                user_message=user_message,
+                history=history,
+                tool_declarations=tool_declarations,
+                tool_executor=tool_executor,
+                max_steps=max_steps,
+                temperature=temperature,
+                max_output_tokens=max_output_tokens,
+                cooldown_on_auth_fail=True,
+            )
         return None
 
     def _optional_live_llm(self, prompt: str) -> Dict[str, Any] | None:
@@ -517,26 +801,110 @@ class AIDebateEngine:
         """Backward-compatible wrapper around the deterministic catalyst analyzer."""
         return self.analyze_catalyst_deterministic(event, symbol_context or {}, ml_probability)
 
-    def fetch_live_news(self, symbol: str) -> str:
-        """Fetch live Yahoo Finance headline for an NSE symbol."""
-        if symbol in self.live_news_cache:
-            return self.live_news_cache[symbol]
+    def fetch_live_headlines(self, symbol: str, limit: int = 3) -> List[Dict[str, str]]:
+        """Fetch recent live headlines via Yahoo Finance Search/RSS and Google News India RSS."""
+        import email.utils
+        import xml.etree.ElementTree as ET
+        from urllib.parse import quote_plus
 
+        clean_sym = symbol.strip().upper()
+        max_n = max(1, min(limit, 8))
+        seen: set[str] = set()
+        out: List[Dict[str, str]] = []
+
+        # Map NSE tickers cleanly so ambiguous tickers (e.g. TCS) don't match unrelated US companies
+        alias_map = {}
         try:
-            query_sym = symbol if symbol.endswith(".NS") else f"{symbol}.NS"
-            url = f"https://query2.finance.yahoo.com/v1/finance/search?q={query_sym}&newsCount=1"
+            from intelligence.rss_ingester import AMBIGUOUS_TICKERS, COMPANY_ALIASES, NOISE_TERMS
+            alias_map = COMPANY_ALIASES
+            ambig = AMBIGUOUS_TICKERS
+            noise = NOISE_TERMS
+        except Exception:
+            ambig, noise = set(), ()
+
+        aliases = alias_map.get(clean_sym, ())
+        is_ambig = clean_sym in ambig
+
+        def _relevant(title: str) -> bool:
+            low = title.lower()
+            if any(term in low for term in noise):
+                return False
+            if is_ambig and aliases:
+                return any(a in low for a in aliases)
+            return True
+
+        # 1. Try Yahoo Finance Search API first
+        try:
+            query_sym = "^NSEI" if clean_sym in ("NIFTY50", "NIFTY") else (clean_sym if clean_sym.endswith(".NS") else f"{clean_sym}.NS")
+            url = f"https://query2.finance.yahoo.com/v1/finance/search?q={query_sym}&newsCount={max_n}"
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=3) as response:
+            with urllib.request.urlopen(req, timeout=3.5) as response:
                 data = json.loads(response.read().decode())
-                if data.get("news"):
-                    headline = data["news"][0]["title"]
-                    self.live_news_cache[symbol] = headline
-                    return headline
+                for item in (data.get("news") or []):
+                    title = str(item.get("title") or "").strip()
+                    if not title or title in seen or not _relevant(title):
+                        continue
+                    seen.add(title)
+                    pub_ts = item.get("providerPublishTime")
+                    pub_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(pub_ts))) if pub_ts else ""
+                    out.append({
+                        "headline": title,
+                        "source": str(item.get("publisher") or "YahooFinanceLive"),
+                        "published_at": pub_iso,
+                    })
+                    if len(out) >= max_n:
+                        return out
         except Exception:
             pass
 
-        self.live_news_cache[symbol] = "NO_CATALYST"
-        return "NO_CATALYST"
+        # 2. Fallback to Yahoo RSS + Google News India RSS using NSE company name
+        search_name = aliases[0] if aliases else ("NIFTY 50 India" if clean_sym in ("NIFTY50", "NIFTY") else f"{clean_sym} NSE stock")
+        rss_urls = [
+            ("YahooFinanceRSS", f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={'%5ENSEI' if clean_sym in ('NIFTY50', 'NIFTY') else clean_sym + '.NS'}"),
+            ("GoogleNewsIndia", f"https://news.google.com/rss/search?q={quote_plus(search_name + ' NSE')}&hl=en-IN&gl=IN&ceid=IN:en"),
+        ]
+        for src_label, rss_url in rss_urls:
+            try:
+                req = urllib.request.Request(rss_url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=4.0) as resp:
+                    root = ET.fromstring(resp.read())
+                for item in root.findall(".//item"):
+                    title = str(item.findtext("title", default="") or "").strip()
+                    if not title or title in seen or not _relevant(title):
+                        continue
+                    seen.add(title)
+                    pub_raw = str(item.findtext("pubDate", default="") or "").strip()
+                    pub_iso = ""
+                    if pub_raw:
+                        try:
+                            pub_iso = email.utils.parsedate_to_datetime(pub_raw).isoformat()
+                        except Exception:
+                            pub_iso = pub_raw
+                    source_el = item.findtext("source", default="") or src_label
+                    out.append({
+                        "headline": title,
+                        "source": str(source_el),
+                        "published_at": pub_iso,
+                    })
+                    if len(out) >= max_n:
+                        return out
+            except Exception:
+                continue
+        return out
+
+    def fetch_live_news(self, symbol: str) -> str:
+        """Fetch live Yahoo Finance headline for an NSE symbol (15-min TTL cache)."""
+        now = time.monotonic()
+        cached_ts = getattr(self, "_live_news_ts", {}).get(symbol, 0.0)
+        if symbol in self.live_news_cache and (cached_ts == 0.0 or (now - cached_ts) < 900.0):
+            return self.live_news_cache[symbol]
+
+        items = self.fetch_live_headlines(symbol, limit=1)
+        headline = items[0]["headline"] if items else "NO_CATALYST"
+        self.live_news_cache[symbol] = headline
+        if hasattr(self, "_live_news_ts"):
+            self._live_news_ts[symbol] = now
+        return headline
 
     def analyze_event(
         self,

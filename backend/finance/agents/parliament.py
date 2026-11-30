@@ -29,64 +29,81 @@ class AdversarialDebateParliament:
         singularity: SingularityPrediction,
         physics: MoneyPhysicsState
     ) -> DebateTranscript:
+        projected_runway = round(physics.estimated_runway_days + wormhole.runway_days_restored, 1)
+        apr = float(wormhole.effective_apr_annualized or 0.0)
+        default_prob = float(singularity.probability_of_default or 0.0)
+        cost_ratio = (wormhole.total_net_cost / max(1.0, wormhole.gross_liquidity_created)) * 100.0
+
+        opt_stance = "SUPPORT" if projected_runway >= 21.0 else "CONDITIONAL"
+        pess_stance = "OPPOSE" if apr > 36.0 or cost_ratio > 6.0 else ("CAUTION" if wormhole.total_net_cost > 0 else "SUPPORT")
+        risk_stance = "SUPPORT" if default_prob >= 0.35 or singularity.singularity_depth > 0 else "CONDITIONAL"
+        causal_stance = "SUPPORT" if wormhole.runway_days_restored > 0 else "CAUTION"
+        behav_stance = "SUPPORT" if apr <= 24.0 else "CAUTION"
+
         args = [
             DebateArgument(
                 agent_name="Optimist (Growth & Relationships)",
-                stance="SUPPORT",
+                stance=opt_stance,
                 argument=(
-                    f"Wormhole rapidly injects ₹{wormhole.gross_liquidity_created:,.2f} into operations, "
-                    f"restoring {wormhole.runway_days_restored} days of breathing room. It protects customer trust "
-                    f"by offering win-win prompt discounts rather than aggressive litigation."
+                    f"Wormhole injects ₹{wormhole.gross_liquidity_created:,.2f} into operations, "
+                    f"restoring +{wormhole.runway_days_restored:.1f} days of runway (projected {projected_runway:.1f}d) "
+                    f"while avoiding hostile collection friction."
                 ),
-                evidence_metric=f"Runway jumps from {physics.estimated_runway_days:.1f} to {physics.estimated_runway_days + wormhole.runway_days_restored:.1f} days"
+                evidence_metric=f"Runway shifts {physics.estimated_runway_days:.1f}d -> {projected_runway:.1f}d",
             ),
             DebateArgument(
                 agent_name="Pessimist (Stress Tester)",
-                stance="CAUTION",
+                stance=pess_stance,
                 argument=(
-                    f"Total haircut is ₹{wormhole.total_net_cost:,.2f} (effective annualized cost {wormhole.effective_apr_annualized}%). "
-                    f"If the buyer delays despite the 2% discount incentive, our cash cushion could still be vulnerable."
+                    f"Total financing/rebate cost is ₹{wormhole.total_net_cost:,.2f} "
+                    f"({cost_ratio:.2f}% of gross inflow; {apr:.1f}% annualized APR)."
                 ),
-                evidence_metric=f"Total cost: ₹{wormhole.total_net_cost:,.2f}"
+                evidence_metric=f"Cost ₹{wormhole.total_net_cost:,.2f} ({apr:.1f}% APR)",
             ),
             DebateArgument(
                 agent_name="RiskOfficer (Insolvency Guardian)",
-                stance="SUPPORT",
+                stance=risk_stance,
                 argument=(
-                    f"Crucial necessity: Singularity probability is {singularity.probability_of_default * 100:.0f}%. "
-                    f"A statutory default on GST leads to Section 50 daily compounding penalty and e-way bill freeze. "
-                    f"The ₹{wormhole.total_net_cost:,.2f} cost is minor insurance against business shutdown."
+                    f"Singularity default risk is {default_prob * 100:.0f}% with ₹{singularity.singularity_depth:,.2f} deficit. "
+                    f"Securing tax compliance before {singularity.event_horizon_date.strftime('%d %b')} protects operations."
                 ),
-                evidence_metric=f"GST Singularity Depth: ₹{singularity.singularity_depth:,.2f}"
+                evidence_metric=f"GST Singularity Depth: ₹{singularity.singularity_depth:,.2f}",
             ),
             DebateArgument(
                 agent_name="CausalPurist (do-calculus Auditor)",
-                stance="SUPPORT",
+                stance=causal_stance,
                 argument=(
-                    f"Causal graph topology confirms do(DISCOUNT_ACCELERATION) collapses the payment lag edge "
-                    f"from ~40 days down to 1.5 days. Viscosity drops from {physics.viscosity_index} to 1.15."
+                    f"Causal intervention reduces working-capital viscosity ({physics.viscosity_index:.2f}) "
+                    f"by accelerating settlement across {len(wormhole.steps)} liquidity step(s)."
                 ),
-                evidence_metric="Direct causal intervention on delayed customer node"
+                evidence_metric=f"{len(wormhole.steps)} causal intervention step(s)",
             ),
             DebateArgument(
                 agent_name="BehavioralEconomist (Incentive Architect)",
-                stance="SUPPORT",
+                stance=behav_stance,
                 argument=(
-                    "Target enterprise AP departments have treasury KPIs to capture early-settlement discounts. "
-                    "Timing the discount offer 7 days before their billing cut-off maximizes payment probability to 88%."
+                    f"Structured rebate/factoring framing with {cost_ratio:.2f}% cost keeps buyer/lender "
+                    f"incentives aligned for near-term clearing."
                 ),
-                evidence_metric="88% behavioral compliance probability"
-            )
+                evidence_metric=f"Effective rebate/cost share: {cost_ratio:.2f}%",
+            ),
         ]
 
+        supports = sum(1 for a in args if a.stance == "SUPPORT")
+        cautions = sum(1 for a in args if a.stance in ("CAUTION", "CONDITIONAL"))
+        opposes = sum(1 for a in args if a.stance == "OPPOSE")
+        approved = supports >= 3 and opposes == 0 and projected_runway >= 21.0
+        status_label = "APPROVED" if approved else ("CONDITIONAL" if opposes == 0 else "REJECTED")
+        confidence = round(max(0.50, min(0.96, 0.55 + (supports - opposes) * 0.08)), 2)
+
         verdict = (
-            f"Parliament Consensus: APPROVED (4 Support, 1 Caution). "
-            f"Execute Wormhole to avert ₹{singularity.singularity_depth:,.2f} GST cash freeze on {singularity.event_horizon_date.strftime('%d %b')}."
+            f"Parliament Consensus: {status_label} ({supports} Support, {cautions} Caution/Conditional, {opposes} Oppose). "
+            f"Target GST deficit ₹{singularity.singularity_depth:,.2f} ahead of {singularity.event_horizon_date.strftime('%d %b')}."
         )
 
         return DebateTranscript(
             round_number=1,
             arguments=args,
             consensus_verdict=verdict,
-            confidence_score=0.94
+            confidence_score=confidence,
         )

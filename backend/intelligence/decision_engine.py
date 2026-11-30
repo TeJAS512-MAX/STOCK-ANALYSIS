@@ -1,6 +1,7 @@
 """Shared 4-pillar ensemble AI decision pipeline for live signals, swings, and backtests."""
 from __future__ import annotations
 
+import os
 from typing import Any, Dict
 
 from intelligence import opportunity_ranker
@@ -404,8 +405,20 @@ async def answer_stock_question(
         except Exception:
             recent_events.append(item)
     macro_events = event_radar.fetch_recent_events("NIFTY50", include_simulated=False)
-    ev = recent_events[0] if recent_events else {"headline": "NO_CATALYST", "symbol": resolved_sym, "event_type": "NONE", "source": "NONE"}
-    debate = ai_debate_engine.analyze_event(
+    if recent_events:
+        ev = recent_events[0]
+    else:
+        live_hl = "NO_CATALYST"
+        if "PYTEST_CURRENT_TEST" not in os.environ:
+            live_hl = await asyncio.to_thread(ai_debate_engine.fetch_live_news, resolved_sym)
+        ev = {
+            "headline": live_hl,
+            "symbol": resolved_sym,
+            "event_type": "LIVE_NEWS" if live_hl != "NO_CATALYST" else "NONE",
+            "source": "YahooFinanceLive" if live_hl != "NO_CATALYST" else "NONE",
+        }
+    debate = await asyncio.to_thread(
+        ai_debate_engine.analyze_event,
         ev,
         {**scored_tech, "macro_headline": macro_events[0].get("headline", "") if macro_events else ""},
         ml_probability=float(raw_ml_prob or 0.5),
