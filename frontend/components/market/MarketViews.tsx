@@ -667,11 +667,13 @@ export function RiskMonitorView() {
 }
 
 export function TokenSettingsView() {
-  const { data: statusData, mutate: mutateStatus } = useSWR(`${API_BASE}/api/v1/token/status`, fetcher, { refreshInterval: 3000 })
-  const { data: oauthData } = useSWR(`${API_BASE}/api/v1/token/oauth-url`, fetcher, { refreshInterval: 10000 })
+  const { data: statusData, error: statusError, isLoading: statusLoading, mutate: mutateStatus } = useSWR(`${API_BASE}/api/v1/token/status`, fetcher, { refreshInterval: 3000 })
+  const { data: oauthData, mutate: mutateOauth } = useSWR(`${API_BASE}/api/v1/token/oauth-url`, fetcher, { refreshInterval: 10000 })
   const { data: readinessData, mutate: mutateReadiness } = useSWR(`${API_BASE}/api/v1/bot/readiness`, fetcher, { refreshInterval: 10000 })
   const [token, setToken] = useState('')
   const [analyticsToken, setAnalyticsToken] = useState('')
+  const [apiKey, setApiKey] = useState('')
+  const [apiSecret, setApiSecret] = useState('')
   const [oauthCode, setOauthCode] = useState('')
   const [result, setResult] = useState<{success: boolean; message?: string; error?: string} | null>(null)
   const [saving, setSaving] = useState(false)
@@ -700,13 +702,15 @@ export function TokenSettingsView() {
   }
 
   const handleSave = async () => {
-    if (!token.trim() && !analyticsToken.trim()) return
+    if (!token.trim() && !analyticsToken.trim() && !apiKey.trim() && !apiSecret.trim()) return
     setSaving(true)
     setResult(null)
     try {
       const payload: Record<string, string> = {}
       if (token.trim()) payload.access_token = token.trim()
       if (analyticsToken.trim()) payload.analytics_token = analyticsToken.trim()
+      if (apiKey.trim()) payload.api_key = apiKey.trim()
+      if (apiSecret.trim()) payload.api_secret = apiSecret.trim()
       const res = await fetch(`${API_BASE}/api/v1/token/update`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -717,7 +721,10 @@ export function TokenSettingsView() {
       if (data.success) {
         if (token.trim()) setToken('')
         if (analyticsToken.trim()) setAnalyticsToken('')
+        if (apiKey.trim()) setApiKey('')
+        if (apiSecret.trim()) setApiSecret('')
         mutateStatus()
+        mutateOauth()
         mutateReadiness()
       }
     } catch (e) {
@@ -726,6 +733,7 @@ export function TokenSettingsView() {
     setSaving(false)
   }
 
+  const statusUnavailable = !statusData
   const tokenIsActive = statusData?.token_valid === true
   const tokenExpired = statusData?.token_expired === true
   const analyticsActive = statusData?.analytics_token_valid === true
@@ -736,38 +744,69 @@ export function TokenSettingsView() {
     <div className="animate-fade-in flex flex-col gap-6 max-w-2xl mx-auto">
       {/* Status Banner */}
       <div className={clsx(
-        "rounded-xl border p-4 flex items-center gap-4",
-        tokenIsActive ? "bg-fin-pos/10 border-fin-pos/30" : tokenExpired ? "bg-fin-warn/10 border-fin-warn/30" : "bg-fin-neg/10 border-fin-neg/30"
+        "rounded-xl border p-4 flex items-center justify-between gap-4",
+        tokenIsActive
+          ? "bg-fin-pos/10 border-fin-pos/30"
+          : statusUnavailable || tokenExpired
+            ? "bg-fin-warn/10 border-fin-warn/30"
+            : "bg-fin-neg/10 border-fin-neg/30"
       )}>
-        {tokenIsActive 
-          ? <CheckCircle size={28} className="text-fin-pos shrink-0" />
-          : <XCircle size={28} className={clsx("shrink-0 animate-pulse", tokenExpired ? "text-fin-warn" : "text-fin-neg")} />
-        }
-        <div>
-          <div className={clsx("font-semibold text-sm", tokenIsActive ? "text-fin-pos" : tokenExpired ? "text-fin-warn" : "text-fin-neg")}>
-            {tokenIsActive
-              ? "✅ Upstox Trading Token Valid & Active"
-              : tokenExpired
-                ? "⚠️ Upstox Trading Token EXPIRED — Refresh Required"
-                : "⚠️ No Trading Access Token — Live Trading Unavailable"}
-          </div>
-          <div className="text-xs text-text-muted mt-0.5 font-mono">
-            {statusData?.token_set
-              ? `Access token ${statusData?.masked_token} · ${formatTokenExpiry(statusData?.expires_at)}`
-              : "Paste a valid signed JWT above — credentials persist permanently in .env until JWT exp"
-            }
-            {statusData?.api_key_set && statusData?.api_secret_set ? " · API Key & Secret stored in .env" : ""}
+        <div className="flex items-center gap-4">
+          {tokenIsActive
+            ? <CheckCircle size={28} className="text-fin-pos shrink-0" />
+            : statusUnavailable && !statusError
+              ? <RefreshCw size={26} className="text-fin-warn shrink-0 animate-spin" />
+              : <XCircle size={28} className={clsx("shrink-0 animate-pulse", (statusError || tokenExpired) ? "text-fin-warn" : "text-fin-neg")} />
+          }
+          <div>
+            <div className={clsx("font-semibold text-sm", tokenIsActive ? "text-fin-pos" : (statusUnavailable || tokenExpired) ? "text-fin-warn" : "text-fin-neg")}>
+              {statusError && !statusData
+                ? "⚠️ Cannot Reach Backend API — Checking Connection"
+                : statusLoading && !statusData
+                  ? "Checking Live Upstox Token Status..."
+                  : tokenIsActive
+                    ? "✅ Upstox Trading Token Valid & Active"
+                    : tokenExpired
+                      ? "⚠️ Upstox Trading Token EXPIRED — Refresh Required"
+                      : "⚠️ No Trading Access Token — Live Trading Unavailable"}
+            </div>
+            <div className="text-xs text-text-muted mt-0.5 font-mono">
+              {statusError && !statusData
+                ? `Unable to fetch ${API_BASE}/api/v1/token/status (${statusError.message || 'backend restarting or offline'}). Retry in a moment.`
+                : statusLoading && !statusData
+                  ? `Fetching live token state from ${API_BASE}/api/v1/token/status...`
+                  : statusData?.token_set
+                    ? `Access token ${statusData?.masked_token} · ${formatTokenExpiry(statusData?.expires_at)}`
+                    : "Paste a valid signed JWT above — credentials persist permanently in .env until JWT exp"
+              }
+              {statusData?.api_key_set && statusData?.api_secret_set ? " · API Key & Secret stored in .env" : ""}
+            </div>
           </div>
         </div>
+        {statusUnavailable && (
+          <button
+            type="button"
+            onClick={() => { mutateStatus(); mutateOauth(); mutateReadiness() }}
+            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-terminal-surface border border-terminal-border text-text-primary hover:bg-terminal-bg shrink-0"
+          >
+            Retry
+          </button>
+        )}
       </div>
 
       <div className="rounded-xl border border-terminal-border bg-terminal-surface p-4 text-xs text-text-muted space-y-2">
         <div className="flex items-center justify-between">
           <span className="font-semibold text-text-primary">
-            Read-Only Analytics Token (1-Year): {analyticsActive ? `Active (${statusData?.analytics_masked_token} · ${formatTokenExpiry(statusData?.analytics_expires_at)})` : analyticsExpired ? "Expired" : "Not Configured"}
+            Read-Only Analytics Token (1-Year): {statusUnavailable
+              ? (statusError ? "Backend Offline" : "Checking...")
+              : analyticsActive
+                ? `Active (${statusData?.analytics_masked_token} · ${formatTokenExpiry(statusData?.analytics_expires_at)})`
+                : analyticsExpired
+                  ? "Expired"
+                  : "Not Configured"}
           </span>
           <span className={clsx("font-mono text-[10px] px-2 py-0.5 rounded", analyticsActive ? "bg-fin-pos/15 text-fin-pos" : "bg-fin-warn/15 text-fin-warn")}>
-            {analyticsActive ? "VALID" : analyticsExpired ? "EXPIRED" : "MISSING"}
+            {statusUnavailable ? (statusError ? "OFFLINE" : "LOADING") : analyticsActive ? "VALID" : analyticsExpired ? "EXPIRED" : "MISSING"}
           </span>
         </div>
         <div>
@@ -845,12 +884,39 @@ export function TokenSettingsView() {
             </p>
           </div>
 
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label className="text-[11px] font-mono text-text-muted uppercase tracking-widest mb-1.5 block">
+                Upstox API Key (Optional)
+              </label>
+              <input
+                type="text"
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder={statusData?.api_key_set ? "Saved permanently in .env (enter to rotate)" : "Paste UPSTOX_API_KEY"}
+                className="w-full bg-terminal-bg border border-terminal-border rounded-lg px-3 py-2 font-mono text-xs text-text-primary placeholder:text-text-muted/40 focus:outline-none focus:border-accent-primary/50"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] font-mono text-text-muted uppercase tracking-widest mb-1.5 block">
+                Upstox API Secret (Optional)
+              </label>
+              <input
+                type="password"
+                value={apiSecret}
+                onChange={(e) => setApiSecret(e.target.value)}
+                placeholder={statusData?.api_secret_set ? "Saved permanently in .env (enter to rotate)" : "Paste UPSTOX_API_SECRET"}
+                className="w-full bg-terminal-bg border border-terminal-border rounded-lg px-3 py-2 font-mono text-xs text-text-primary placeholder:text-text-muted/40 focus:outline-none focus:border-accent-primary/50"
+              />
+            </div>
+          </div>
+
           <button
             onClick={handleSave}
-            disabled={saving || (!token.trim() && !analyticsToken.trim())}
+            disabled={saving || (!token.trim() && !analyticsToken.trim() && !apiKey.trim() && !apiSecret.trim())}
             className={clsx(
               "w-full py-3 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2",
-              (token.trim() || analyticsToken.trim()) && !saving
+              (token.trim() || analyticsToken.trim() || apiKey.trim() || apiSecret.trim()) && !saving
                 ? "bg-accent-primary text-white hover:bg-accent-primary/90 shadow-lg shadow-accent-primary/20"
                 : "bg-terminal-surface text-text-muted cursor-not-allowed"
             )}
