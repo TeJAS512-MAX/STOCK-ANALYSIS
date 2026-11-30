@@ -419,6 +419,44 @@ _AGENT_TOOL_DECLARATIONS: List[Dict[str, Any]] = [
         "description": "Inspect live bot readiness, token health, recommended strategy, OOS validation gates, blocking reasons, and PyTorch DeepQuant status.",
         "parameters": {"type": "OBJECT", "properties": {}},
     },
+    {
+        "name": "train_models_with_live_upstox_data",
+        "description": (
+            "Refresh split-adjusted live Upstox daily candles (automatically repairing corporate split seams), "
+            "retrain the 15-day CNC Swing Ensemble and PyTorch TemporalAlphaPatchNet + Split Conformal calibration, "
+            "clear caches, re-evaluate OOS gates, and return out-of-sample + blind-holdout profit metrics."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "days_back": {"type": "INTEGER", "description": "Recent Upstox calendar days to merge into cache (default 45)."},
+                "full_refresh": {"type": "BOOLEAN", "description": "If true, re-fetch full 3650d split-adjusted history for all symbols."},
+                "include_swing": {"type": "BOOLEAN", "description": "Retrain 15-day CNC Swing ensemble (default true)."},
+                "include_pytorch": {"type": "BOOLEAN", "description": "Retrain PyTorch TemporalAlphaPatchNet + Conformal (default true)."},
+                "epochs": {"type": "INTEGER", "description": "Training epochs for PyTorch TemporalAlphaPatchNet (default 12)."},
+            },
+        },
+    },
+    {
+        "name": "execute_live_paper_trading_cycle",
+        "description": (
+            "Mark open PaperBroker positions to live Upstox LTPs, execute one autonomous AI trading cycle "
+            "(swing_cnc/hybrid/intraday), and report real PaperBroker equity, realized/unrealized PnL, and distance to profit target."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "auto_strategy": {
+                    "type": "STRING",
+                    "description": "Strategy mode: 'swing_cnc' (default), 'hybrid', or 'intraday'.",
+                },
+                "target_profit_inr": {
+                    "type": "NUMBER",
+                    "description": "User profit goal in INR to measure honestly against live PaperBroker PnL (default 1000.0).",
+                },
+            },
+        },
+    },
 ]
 
 
@@ -696,6 +734,46 @@ class TradingChatAgent:
                     "swing_summary": (rd.get("swing_15d_model") or {}).get("summary"),
                 }
 
+            if tool_name == "train_models_with_live_upstox_data":
+                if "live_training_pipeline" not in tools_run:
+                    tools_run.append("live_training_pipeline")
+                from intelligence.training_pipeline import run_live_training_pipeline
+
+                train_res = await run_live_training_pipeline(
+                    days_back=max(5, int(args.get("days_back") or 60)),
+                    full_refresh=bool(args.get("full_refresh", False)),
+                    include_swing=bool(args.get("include_swing", True)),
+                    include_pytorch=bool(args.get("include_pytorch", True)),
+                    epochs=max(1, min(50, int(args.get("epochs") or 12))),
+                )
+                results["training_report"] = train_res
+                cards["training_report"] = {
+                    "status": train_res.get("status"),
+                    "duration_seconds": train_res.get("duration_seconds"),
+                    "repaired_split_symbols": (train_res.get("cache_refresh") or {}).get("repaired_split_symbols") or [],
+                    "swing_model": train_res.get("swing_model"),
+                    "pytorch_model": train_res.get("pytorch_model"),
+                    "readiness": train_res.get("readiness"),
+                    "top_swing_candidates": train_res.get("top_swing_candidates") or [],
+                }
+                return train_res
+
+            if tool_name == "execute_live_paper_trading_cycle":
+                if "live_paper_trading_cycle" not in tools_run:
+                    tools_run.append("live_paper_trading_cycle")
+                from intelligence.training_pipeline import run_live_paper_trading_step
+
+                strat_raw = str(args.get("auto_strategy") or "swing_cnc").strip().lower()
+                strat = strat_raw if strat_raw in ("swing_cnc", "hybrid", "intraday") else "swing_cnc"
+                target_inr = float(args.get("target_profit_inr") or 1000.0)
+                cycle_res = await run_live_paper_trading_step(
+                    auto_strategy=strat,  # type: ignore[arg-type]
+                    target_profit_inr=target_inr,
+                )
+                results["paper_cycle"] = cycle_res
+                cards["paper_cycle"] = cycle_res
+                return cycle_res
+
             return {"error": f"Unknown tool: {tool_name}"}
 
         # 1. Try authentic autonomous multi-step ReAct tool-calling AI Agent first
@@ -703,11 +781,14 @@ class TradingChatAgent:
             "You are an autonomous NSE/BSE Quantitative Trading AI Agent backed by real executable backend tools: "
             "live Upstox quotes, PyTorch TemporalAlphaPatchNet + 90% Conformal Uncertainty Intervals, "
             "an 8/8 OOS-validated 15d CNC Swing Ensemble, a 6-model Intraday ML Tribunal, live Yahoo/EventRadar news, "
-            "PaperBroker portfolio state, and OOS readiness gates.\n"
+            "PaperBroker portfolio state, OOS readiness gates, live Upstox model retraining (train_models_with_live_upstox_data), "
+            "and autonomous live paper trading execution (execute_live_paper_trading_cycle).\n"
             f"Session defaults: exchange={ex_u}, capital_inr={capital:.0f}, recent_symbols={sess.get('last_symbols') or []}.\n"
             "INSTRUCTIONS:\n"
             "- Decide on your own which tool(s) to call (and call multiple tools if needed) to gather real evidence before answering.\n"
             "- Use ONLY numbers and headlines actually returned by your tools—never invent prices, metrics, or override NO_TRADE/safety gates.\n"
+            "- When asked to train models or pursue a live profit target (e.g., 1000 INR), call train_models_with_live_upstox_data and/or "
+            "execute_live_paper_trading_cycle, distinguish blind OOS holdout profit from live PaperBroker equity/realized/unrealized PnL, and NEVER promise future profit.\n"
             "- If the user asks a general question or what-if scenario, inspect relevant readiness/portfolio/news/market tools as needed and reason clearly and naturally."
         )
         react_res = await ai_debate_engine.run_tool_calling_agent(

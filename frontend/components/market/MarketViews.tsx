@@ -2156,6 +2156,25 @@ export function AIQuantChatView({ onQuickTrade }: { onQuickTrade?: (symbol: stri
                     <strong>Counterfactual Flip Conditions:</strong> {(m.cards.counterfactual.flip_conditions || []).join(' · ')}
                   </div>
                 )}
+
+                {m.cards?.training_report && (
+                  <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 px-3.5 py-2 text-[11px] font-mono text-emerald-900 space-y-0.5">
+                    <div>
+                      <strong>Live Retrain ({m.cards.training_report.status}):</strong>{' '}
+                      Swing OOS={String(m.cards.training_report.swing_model?.swing_oos_ready)} · Holdout Net=₹{m.cards.training_report.swing_model?.blind_holdout_net_profit_inr ?? '—'} · PyTorch Holdout=₹{m.cards.training_report.pytorch_model?.blind_holdout_net_profit_inr ?? '—'} ({m.cards.training_report.duration_seconds}s)
+                    </div>
+                    {(m.cards.training_report.repaired_split_symbols || []).length > 0 && (
+                      <div>Repaired Split Seams: {m.cards.training_report.repaired_split_symbols.join(', ')}</div>
+                    )}
+                  </div>
+                )}
+
+                {m.cards?.paper_cycle && (
+                  <div className="rounded-xl bg-sky-50/70 border border-sky-200 px-3.5 py-2 text-[11px] font-mono text-sky-900">
+                    <strong>Paper Cycle #{m.cards.paper_cycle.cycle ?? '—'} ({m.cards.paper_cycle.auto_strategy}):</strong>{' '}
+                    Equity=₹{m.cards.paper_cycle.total_equity_inr ?? '—'} · Total PnL={Number(m.cards.paper_cycle.total_pnl_inr || 0) >= 0 ? '+' : ''}₹{m.cards.paper_cycle.total_pnl_inr ?? '—'} · Target Gap=₹{m.cards.paper_cycle.remaining_to_target_inr ?? '—'} (Target ₹{m.cards.paper_cycle.target_profit_inr ?? 1000})
+                  </div>
+                )}
               </div>
             ))
           )}

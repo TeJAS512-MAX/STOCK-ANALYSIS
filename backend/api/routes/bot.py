@@ -1,7 +1,7 @@
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from api.deps import require_api_access
 from trading.bot_engine import engine
 
@@ -277,3 +277,44 @@ async def resolve_swing_ledger_tranche(tranche_id: str, exit_prices: dict):
     except ValueError as exc:
         from fastapi import HTTPException
         raise HTTPException(status_code=404, detail=str(exc))
+
+
+class TrainRequest(BaseModel):
+    days_back: int = Field(default=60, ge=5, le=3650)
+    full_refresh: bool = False
+    include_swing: bool = True
+    include_pytorch: bool = True
+    epochs: int = Field(default=12, ge=1, le=50)
+    refresh_intraday_readiness: bool = False
+    run_paper_cycle: bool = False
+    auto_strategy: Literal["swing_cnc", "hybrid", "intraday"] = "swing_cnc"
+    target_profit_inr: float = Field(default=1000.0, gt=0.0)
+
+
+@router.post("/train", dependencies=[Depends(require_api_access("paper_trade"))])
+async def train_models_live(payload: TrainRequest | None = None):
+    """Refresh live Upstox daily candles, retrain Swing + PyTorch models, and optionally run a paper cycle."""
+    from intelligence.training_pipeline import (
+        run_live_paper_trading_step,
+        run_live_training_pipeline,
+    )
+
+    req = payload or TrainRequest()
+    training = await run_live_training_pipeline(
+        days_back=req.days_back,
+        full_refresh=req.full_refresh,
+        include_swing=req.include_swing,
+        include_pytorch=req.include_pytorch,
+        epochs=req.epochs,
+        refresh_intraday_readiness=req.refresh_intraday_readiness,
+    )
+    paper_cycle = None
+    if req.run_paper_cycle:
+        paper_cycle = await run_live_paper_trading_step(
+            auto_strategy=req.auto_strategy,
+            target_profit_inr=req.target_profit_inr,
+        )
+    return {
+        **training,
+        "paper_cycle": paper_cycle,
+    }

@@ -1256,6 +1256,51 @@ def get_swing_paper_ledger_stats() -> dict:
     }
 
 
+def _has_corporate_action_seam(
+    existing: list[dict[str, Any]],
+    incoming: list[dict[str, Any]],
+    threshold_ratio: float = 0.15,
+) -> bool:
+    """Return True if overlapping dates show retroactive split/bonus price adjustment in incoming bars."""
+    ext_closes: dict[str, float] = {}
+    for candle in existing:
+        day_key = str(candle.get("timestamp", ""))[:10]
+        try:
+            c_px = float(candle.get("close", 0.0))
+        except (TypeError, ValueError):
+            c_px = 0.0
+        if day_key and c_px > 0:
+            ext_closes[day_key] = c_px
+    for candle in incoming:
+        day_key = str(candle.get("timestamp", ""))[:10]
+        if day_key not in ext_closes:
+            continue
+        try:
+            inc_px = float(candle.get("close", 0.0))
+        except (TypeError, ValueError):
+            inc_px = 0.0
+        if inc_px > 0 and abs(inc_px / ext_closes[day_key] - 1.0) > threshold_ratio:
+            return True
+    return False
+
+
+def _has_recent_split_jump(candles: list[dict[str, Any]], lookback: int = 90) -> bool:
+    """Detect an unadjusted corporate split/bonus discontinuity in trailing cached sessions."""
+    prev_px = 0.0
+    for candle in candles[-max(2, lookback):]:
+        try:
+            px = float(candle.get("close", 0.0))
+        except (TypeError, ValueError):
+            px = 0.0
+        if prev_px > 0 and px > 0:
+            ratio = px / prev_px
+            if ratio <= 0.65 or ratio >= 1.55:
+                return True
+        if px > 0:
+            prev_px = px
+    return False
+
+
 def _merge_candle_series(existing: list[dict[str, Any]], incoming: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Merge OHLCV bars chronologically by trading date, preferring newer bars on overlap."""
     by_day: dict[str, dict[str, Any]] = {}
@@ -1270,8 +1315,8 @@ def _merge_candle_series(existing: list[dict[str, Any]], incoming: list[dict[str
     return [by_day[k] for k in sorted(by_day.keys())]
 
 
-async def refresh_daily_cache_from_upstox(days_back: int = 30) -> dict[str, Any]:
-    """Incrementally refresh daily Upstox V3 candles into DAILY_CACHE_PATH."""
+async def refresh_daily_cache_from_upstox(days_back: int = 60, full_refresh: bool = False) -> dict[str, Any]:
+    """Incrementally refresh daily Upstox V3 candles into DAILY_CACHE_PATH, backfilling full history on split seams."""
     import asyncio
     from services.providers.upstox_market_data import (
         INSTRUMENT_KEYS,
@@ -1280,32 +1325,53 @@ async def refresh_daily_cache_from_upstox(days_back: int = 30) -> dict[str, Any]
     )
 
     if not get_market_data_token():
-        return {"status": "skipped", "reason": "no_token", "updated_symbols": 0}
+        return {"status": "skipped", "reason": "no_token", "updated_symbols": 0, "repaired_split_symbols": []}
     if not DAILY_CACHE_PATH.is_file():
-        return {"status": "skipped", "reason": "no_base_cache", "updated_symbols": 0}
+        return {"status": "skipped", "reason": "no_base_cache", "updated_symbols": 0, "repaired_split_symbols": []}
 
     try:
         cache: dict[str, list[dict[str, Any]]] = json.loads(DAILY_CACHE_PATH.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as exc:
-        return {"status": "error", "reason": str(exc), "updated_symbols": 0}
+        return {"status": "error", "reason": str(exc), "updated_symbols": 0, "repaired_split_symbols": []}
 
     targets = ["NIFTY50"] + [sym for sym in INSTRUMENT_KEYS if sym != "ZOMATO"]
-    sem = asyncio.Semaphore(6)
+    fetch_days = 3650 if full_refresh else days_back
+    sem = asyncio.Semaphore(4 if full_refresh else 6)
     updated_symbols = 0
+    repaired_splits: list[str] = []
 
-    async def _fetch_sym(sym: str) -> tuple[str, list[dict[str, Any]] | None]:
+    async def _fetch_sym(sym: str, n_days: int) -> tuple[str, list[dict[str, Any]] | None]:
         async with sem:
             try:
-                bars = await get_daily_history_v3(sym, days_back=days_back)
+                bars = await get_daily_history_v3(sym, days_back=n_days)
                 return sym, bars
             except Exception:
                 return sym, None
 
-    results = await asyncio.gather(*[_fetch_sym(s) for s in targets])
+    results = await asyncio.gather(*[_fetch_sym(s, fetch_days) for s in targets])
+    seam_targets: list[str] = []
     for sym, bars in results:
-        if bars:
-            cache[sym] = _merge_candle_series(cache.get(sym, []), bars)
+        if not bars:
+            continue
+        existing_bars = cache.get(sym, [])
+        if full_refresh:
+            cache[sym] = _merge_candle_series([], bars)
             updated_symbols += 1
+        elif _has_corporate_action_seam(existing_bars, bars) or _has_recent_split_jump(existing_bars):
+            seam_targets.append(sym)
+        else:
+            cache[sym] = _merge_candle_series(existing_bars, bars)
+            updated_symbols += 1
+
+    if seam_targets:
+        repaired_results = await asyncio.gather(*[_fetch_sym(s, 3650) for s in seam_targets])
+        for sym, full_bars in repaired_results:
+            if full_bars:
+                prev_bars = cache.get(sym, [])
+                if _has_corporate_action_seam(prev_bars, full_bars):
+                    repaired_splits.append(sym)
+                cache[sym] = _merge_candle_series([], full_bars)
+                updated_symbols += 1
 
     if updated_symbols > 0:
         tmp = DAILY_CACHE_PATH.with_suffix(".json.tmp")
@@ -1315,5 +1381,6 @@ async def refresh_daily_cache_from_upstox(days_back: int = 30) -> dict[str, Any]
     return {
         "status": "ok" if updated_symbols > 0 else "no_updates",
         "updated_symbols": updated_symbols,
+        "repaired_split_symbols": repaired_splits,
         "total_targets": len(targets),
     }
