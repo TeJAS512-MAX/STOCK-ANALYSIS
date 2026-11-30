@@ -1,9 +1,9 @@
-"""api/routes/token.py — Daily Upstox access & analytics token management via dashboard UI."""
+"""api/routes/token.py — Upstox access, analytics, and API credential management via dashboard UI."""
 from __future__ import annotations
 
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
@@ -14,6 +14,20 @@ from pydantic import BaseModel
 
 from api.deps import require_api_access
 from intelligence.readiness import _jwt_expiry_status
+
+
+def _remaining_duration(expires_at: str | None, divisor_seconds: float) -> float | None:
+    """Return rounded remaining hours or days until an ISO expiration timestamp."""
+    if not expires_at:
+        return None
+    try:
+        dt = datetime.fromisoformat(expires_at)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        secs = max(0.0, (dt - datetime.now(timezone.utc)).total_seconds())
+        return round(secs / divisor_seconds, 2)
+    except Exception:
+        return None
 
 router = APIRouter()
 
@@ -81,10 +95,17 @@ async def token_status():
         "analytics_masked_token": analytics_masked,
         "market_data_token_set": analytics_token_set or is_set,
         "market_data_token_valid": analytics_valid or token_valid,
+        "valid_remaining_hours": _remaining_duration(access_status["expires_at"], 3600.0),
+        "valid_remaining_days": _remaining_duration(access_status["expires_at"], 86400.0),
+        "analytics_valid_remaining_hours": _remaining_duration(analytics_status["expires_at"], 3600.0),
+        "analytics_valid_remaining_days": _remaining_duration(analytics_status["expires_at"], 86400.0),
+        "api_key_set": bool(os.environ.get("UPSTOX_API_KEY", "").strip()),
+        "api_secret_set": bool(os.environ.get("UPSTOX_API_SECRET", "").strip()),
         "updated_at": None,
         "instructions": (
-            "Use UPSTOX_ANALYTICS_TOKEN for one-year read-only market data and training. "
-            "UPSTOX_ACCESS_TOKEN is a daily token required for live trading."
+            "Use UPSTOX_ANALYTICS_TOKEN (up to 1 year) for read-only market data, quotes, and training. "
+            "UPSTOX_ACCESS_TOKEN enables live broker execution and stays valid dynamically until its signed JWT exp timestamp "
+            "(saved credentials persist permanently in .env)."
         ),
     }
 
@@ -106,7 +127,7 @@ async def get_oauth_url(api_key: Optional[str] = None, redirect_uri: Optional[st
     }
 
 
-@router.post("/exchange", summary="Exchange Upstox OAuth authorization code for daily access token", dependencies=[Depends(require_api_access("admin"))])
+@router.post("/exchange", summary="Exchange Upstox OAuth authorization code for persistent access token", dependencies=[Depends(require_api_access("admin"))])
 async def exchange_oauth_code(payload: OAuthExchangePayload):
     raw_code = payload.code.strip()
     if "code=" in raw_code:
@@ -158,7 +179,7 @@ async def exchange_oauth_code(payload: OAuthExchangePayload):
 
     return {
         "success": True,
-        "message": f"✅ Daily UPSTOX_ACCESS_TOKEN generated & saved (...{access_token[-8:]})",
+        "message": f"✅ UPSTOX_ACCESS_TOKEN generated & permanently saved to .env (...{access_token[-8:]})",
         "redirect_uri": redirect_uri,
     }
 
@@ -193,7 +214,7 @@ async def update_token(payload: TokenPayload):
         notes.append(f"{label} saved")
 
     for env_key, tok_val, label in (
-        ("UPSTOX_ACCESS_TOKEN", access_val, "Daily access token"),
+        ("UPSTOX_ACCESS_TOKEN", access_val, "Access token"),
         ("UPSTOX_ANALYTICS_TOKEN", analytics_val, "Analytics token"),
     ):
         if not tok_val:

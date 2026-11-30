@@ -21,6 +21,22 @@ export const fetcher = async (url: string) => {
   return res.json()
 }
 
+/** Format an ISO token expiration timestamp dynamically by remaining days or hours. */
+export function formatTokenExpiry(iso?: string | null): string {
+  if (!iso) return 'Expiry not encoded in JWT'
+  const ts = Date.parse(iso)
+  if (!Number.isFinite(ts)) return `Expires: ${iso}`
+  const diffMs = ts - Date.now()
+  if (diffMs <= 0) return `Expired (${iso.slice(0, 16).replace('T', ' ')} UTC)`
+  const diffHours = diffMs / 3600000
+  const dateLabel = iso.slice(0, 10)
+  if (diffHours >= 48) {
+    const days = Math.round(diffHours / 24)
+    return `${days}d remaining (until ${dateLabel})`
+  }
+  return `${diffHours.toFixed(1)}h remaining (until ${iso.slice(0, 16).replace('T', ' ')} UTC)`
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
 // ─────────────────────────────────────────────────────────────────────────────
@@ -733,13 +749,14 @@ export function TokenSettingsView() {
               ? "✅ Upstox Trading Token Valid & Active"
               : tokenExpired
                 ? "⚠️ Upstox Trading Token EXPIRED — Refresh Required"
-                : "⚠️ No Daily Token — Live Trading Unavailable"}
+                : "⚠️ No Trading Access Token — Live Trading Unavailable"}
           </div>
           <div className="text-xs text-text-muted mt-0.5 font-mono">
             {statusData?.token_set
-              ? `Daily token ${statusData?.masked_token} · expires: ${statusData?.expires_at || 'unknown'}`
-              : "Paste your fresh token every morning before 9:15 AM IST"
+              ? `Access token ${statusData?.masked_token} · ${formatTokenExpiry(statusData?.expires_at)}`
+              : "Paste a valid signed JWT above — credentials persist permanently in .env until JWT exp"
             }
+            {statusData?.api_key_set && statusData?.api_secret_set ? " · API Key & Secret stored in .env" : ""}
           </div>
         </div>
       </div>
@@ -747,7 +764,7 @@ export function TokenSettingsView() {
       <div className="rounded-xl border border-terminal-border bg-terminal-surface p-4 text-xs text-text-muted space-y-2">
         <div className="flex items-center justify-between">
           <span className="font-semibold text-text-primary">
-            Read-Only Analytics Token (1-Year): {analyticsActive ? `Active (${statusData?.analytics_masked_token})` : analyticsExpired ? "Expired" : "Not Configured"}
+            Read-Only Analytics Token (1-Year): {analyticsActive ? `Active (${statusData?.analytics_masked_token} · ${formatTokenExpiry(statusData?.analytics_expires_at)})` : analyticsExpired ? "Expired" : "Not Configured"}
           </span>
           <span className={clsx("font-mono text-[10px] px-2 py-0.5 rounded", analyticsActive ? "bg-fin-pos/15 text-fin-pos" : "bg-fin-warn/15 text-fin-warn")}>
             {analyticsActive ? "VALID" : analyticsExpired ? "EXPIRED" : "MISSING"}
@@ -794,19 +811,19 @@ export function TokenSettingsView() {
           </div>
           <div>
             <h3 className="text-sm font-semibold text-text-primary">Upstox Token Configuration</h3>
-            <p className="text-xs text-text-muted">Update your daily trading JWT and/or 1-year analytics JWT</p>
+            <p className="text-xs text-text-muted">Update your trading JWT and/or 1-year analytics JWT — stored permanently in .env and validated dynamically against signed JWT exp</p>
           </div>
         </div>
 
         <div className="space-y-4">
           <div>
             <label className="text-[11px] font-mono text-text-muted uppercase tracking-widest mb-2 block">
-              Daily Trading Token (UPSTOX_ACCESS_TOKEN)
+              Trading Access Token (UPSTOX_ACCESS_TOKEN)
             </label>
             <textarea
               value={token}
               onChange={(e) => setToken(e.target.value)}
-              placeholder="Paste daily Upstox JWT here... (eyJhbGciOiJSUzI1NiJ9...)"
+              placeholder="Paste Upstox access JWT here... (eyJ...)"
               rows={3}
               className="w-full bg-terminal-bg border border-terminal-border rounded-lg px-4 py-3 font-mono text-xs text-text-primary placeholder:text-text-muted/40 focus:outline-none focus:border-accent-primary/50 focus:ring-1 focus:ring-accent-primary/20 resize-none transition-colors"
             />
@@ -862,7 +879,7 @@ export function TokenSettingsView() {
       <div className="card p-5 space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
-            Upstox Daily OAuth Exchange (Redirect URL: <span className="font-mono text-text-primary">{oauthData?.redirect_uri || 'https://127.0.0.1'}</span>)
+            Upstox OAuth Exchange (Redirect URL: <span className="font-mono text-text-primary">{oauthData?.redirect_uri || 'https://127.0.0.1'}</span>)
           </h3>
           {oauthData?.oauth_url && (
             <a
@@ -897,14 +914,14 @@ export function TokenSettingsView() {
       {/* How to get token instructions */}
       <div className="card p-5">
         <h3 className="text-xs font-semibold uppercase tracking-wider text-text-secondary mb-4 flex items-center gap-2">
-          <Info size={14} /> How to Refresh Your Upstox Tokens
+          <Info size={14} /> How to Manage Your Upstox Tokens
         </h3>
         <ol className="space-y-3 text-xs text-text-muted font-mono">
           {[
             ['Open', 'Go to Upstox Developer Portal → https://developer.upstox.com'],
-            ['Analytics', 'Generate/copy the 1-year Analytics Token for read-only market & candle fetches'],
-            ['Daily Auth', 'Complete Upstox OAuth login before 09:15 IST to get the daily access_token'],
-            ['Paste & Save', 'Paste either or both JWTs above — expired tokens are blocked cleanly'],
+            ['Analytics', 'Generate/copy the 1-year Analytics Token for long-lived read-only market & candle fetches'],
+            ['Trading Auth', 'Complete Upstox OAuth login only when UPSTOX_ACCESS_TOKEN reaches its signed JWT exp timestamp'],
+            ['Paste & Save', 'Credentials persist permanently in .env and remain active until their JWT exp timestamp (no artificial 24h cutoff; expired JWTs are blocked cleanly)'],
           ].map(([step, desc], i) => (
             <li key={i} className="flex items-start gap-3">
               <span className="w-5 h-5 rounded bg-accent-primary/10 border border-accent-primary/20 text-accent-primary text-[10px] flex items-center justify-center shrink-0 font-bold">{i+1}</span>

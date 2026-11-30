@@ -491,7 +491,7 @@ export function HeroSlidesCarousel({
                 </div>
                 <h2 className="text-2xl font-bold text-slate-900">Upstox Authenticated &amp; Guarded</h2>
                 <p className="text-[13px] text-slate-600 leading-relaxed">
-                  Paired 1-year Analytics JWT and daily trading session, 67 verified NSE_EQ keys, API access controls, and hard portfolio drawdown limits.
+                  Paired 1-year Analytics JWT and persistent trading credentials, 67 verified NSE_EQ keys, API access controls, and hard portfolio drawdown limits.
                 </p>
                 <div className="flex gap-2.5">
                   <button
@@ -514,7 +514,7 @@ export function HeroSlidesCarousel({
               <div className="lg:col-span-5 space-y-2.5 text-xs">
                 {[
                   ['1-Year Analytics Token', tokenStatus?.analytics_token_valid ? 'Active' : 'Missing', tokenStatus?.analytics_token_valid],
-                  ['Daily Trading Token', tokenStatus?.token_valid ? 'Active' : 'Expired', tokenStatus?.token_valid],
+                  ['Trading Access Token', tokenStatus?.token_valid ? 'Active' : (tokenStatus?.token_set ? 'Expired' : 'Missing'), tokenStatus?.token_valid],
                   ['OOS Validation Gates', readiness?.swing_oos_ready ? '8 / 8 Passed' : 'Blocked', readiness?.swing_oos_ready],
                   ['Real-Money Orders', readiness?.live_trading_enabled ? 'Enabled' : 'Locked (Paper Safe)', true],
                 ].map(([label, val, ok]) => (

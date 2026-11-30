@@ -13,7 +13,7 @@ import {
 import clsx from 'clsx'
 import useSWR from 'swr'
 import { API_BASE } from '@/lib/config'
-import { fetcher, pnlBg, pnlColor, StatCard, StatusDot } from './MarketViews'
+import { fetcher, formatTokenExpiry, pnlBg, pnlColor, StatCard, StatusDot } from './MarketViews'
 import { Sparkline } from './HeroSlidesCarousel'
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -901,15 +901,15 @@ export function DataQualityView() {
     <div className="space-y-4 animate-fade-in">
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <StatCard
-          label="Daily Trading JWT"
+          label="Trading Access JWT"
           value={tok?.token_valid ? 'ACTIVE' : 'EXPIRED/MISSING'}
-          sub={tok?.expires_at ? `Exp: ${tok.expires_at.slice(0, 16)}` : 'Refresh in API Token tab'}
+          sub={tok?.expires_at ? formatTokenExpiry(tok.expires_at) : 'Set in API Token tab'}
           trend={tok?.token_valid ? 1 : -1}
         />
         <StatCard
           label="1-Year Analytics JWT"
           value={tok?.analytics_token_valid ? 'ACTIVE' : 'MISSING'}
-          sub={tok?.analytics_expires_at ? `Exp: ${tok.analytics_expires_at.slice(0, 10)}` : 'Set UPSTOX_ANALYTICS_TOKEN'}
+          sub={tok?.analytics_expires_at ? formatTokenExpiry(tok.analytics_expires_at) : 'Set UPSTOX_ANALYTICS_TOKEN'}
           trend={tok?.analytics_token_valid ? 1 : -1}
         />
         <StatCard label="Candle Cache Date" value={swing?.as_of?.slice(0, 10) || '--'} sub={`Stale days: ${swing?.stale_days ?? '--'} · Source: ${swing?.data_source || '--'}`} />
@@ -1000,13 +1000,13 @@ export function AlertsView() {
     },
     {
       level: tok?.token_valid ? 'ok' : 'warn',
-      title: tok?.token_valid ? 'Upstox Daily Access Token Active' : 'Upstox Daily Access Token Missing/Expired',
-      detail: tok?.expires_at ? `Valid until ${tok.expires_at}` : 'Refresh token via API Token page before enabling live orders.',
+      title: tok?.token_valid ? 'Upstox Trading Access Token Active' : 'Upstox Trading Access Token Missing/Expired',
+      detail: tok?.expires_at ? formatTokenExpiry(tok.expires_at) : 'Set token via API Token page before enabling live orders.',
     },
     {
       level: tok?.analytics_token_valid ? 'ok' : 'warn',
       title: tok?.analytics_token_valid ? 'Upstox 1-Year Analytics Token Valid' : 'Analytics Token Missing',
-      detail: tok?.analytics_expires_at ? `Valid until ${tok.analytics_expires_at}` : 'Configure UPSTOX_ANALYTICS_TOKEN in .env.',
+      detail: tok?.analytics_expires_at ? formatTokenExpiry(tok.analytics_expires_at) : 'Configure UPSTOX_ANALYTICS_TOKEN in .env.',
     },
     ...blockers.map((b) => ({
       level: 'warn',

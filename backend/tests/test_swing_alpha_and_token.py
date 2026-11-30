@@ -138,6 +138,16 @@ async def test_token_status_and_update_detect_jwt_expiry(monkeypatch, client) ->
     assert b2["token_valid"] is True
     assert b2["token_expired"] is False
     assert b2["analytics_token_valid"] is True
+    assert b2["valid_remaining_hours"] is not None and b2["valid_remaining_hours"] > 1.5
+
+    one_year_jwt = _make_jwt(time.time() + 86400 * 365)
+    long_upd = await client.post("/api/v1/token/update", json={"access_token": one_year_jwt})
+    assert long_upd.status_code == 200
+    assert long_upd.json()["success"] is True
+    b3 = (await client.get("/api/v1/token/status")).json()
+    assert b3["token_valid"] is True
+    assert b3["token_expired"] is False
+    assert b3["valid_remaining_days"] >= 364.9
 
 
 @pytest.mark.asyncio
