@@ -73,12 +73,15 @@ class Settings(BaseSettings):
     newsapi_key: Optional[SecretStr] = None
 
     # ── LLM ──────────────────────────────────────────────────
-    llm_provider: Literal["openai", "anthropic", "google", "local_ollama"] = "openai"
+    llm_provider: Literal["openai", "anthropic", "google", "freemodel", "local_ollama"] = "openai"
     openai_api_key: Optional[SecretStr] = None
     openai_model: str = "gpt-4o-mini"
     anthropic_api_key: Optional[SecretStr] = None
     anthropic_model: str = "claude-3-haiku-20240307"
     google_ai_api_key: Optional[SecretStr] = None
+    freemodel_api_key: Optional[SecretStr] = None
+    freemodel_base_url: str = "https://api.freemodel.dev/v1/chat/completions"
+    freemodel_model: str = "gpt-6.1-terra"
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "llama3.1:8b"
     embedding_model: str = "text-embedding-3-small"

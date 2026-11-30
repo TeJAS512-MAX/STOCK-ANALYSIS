@@ -323,13 +323,6 @@ def _optional_gemini_chat_synthesis(
 ) -> str | None:
     from intelligence.ai_debate import ai_debate_engine
 
-    gemini_key = (
-        os.environ.get("GEMINI_API_KEY", "").strip()
-        or os.environ.get("GOOGLE_AI_API_KEY", "").strip()
-    )
-    if not gemini_key or time.monotonic() < getattr(ai_debate_engine, "_gemini_cooldown_until", 0.0):
-        return None
-    model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
     recent_hist = [{"role": h["role"], "text": h["text"][:220]} for h in history[-4:]]
     prompt = (
         "You are an institutional NSE/BSE Quantitative Trading AI Assistant backed by PyTorch TemporalAlphaPatchNet, "
@@ -340,19 +333,7 @@ def _optional_gemini_chat_synthesis(
         f"Current user query: {query}\n"
         f"verified_tools_output: {json.dumps(tool_payload)}"
     )
-    body = json.dumps({
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.15, "maxOutputTokens": 360},
-    }).encode("utf-8")
-    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={gemini_key}"
-    try:
-        req = urllib.request.Request(endpoint, data=body, headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=8.0) as resp:
-            parsed = json.loads(resp.read().decode("utf-8"))
-            text = str(parsed["candidates"][0]["content"]["parts"][0]["text"]).strip()
-            return text or None
-    except Exception:
-        return None
+    return ai_debate_engine.generate_text(prompt, temperature=0.15, max_output_tokens=360)
 
 
 class TradingChatAgent:

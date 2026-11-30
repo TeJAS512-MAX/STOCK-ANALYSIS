@@ -114,6 +114,7 @@ class AIDebateEngine:
         self.live_news_cache: Dict[str, str] = {}
         self._llm_cache: Dict[str, Dict[str, Any]] = {}
         self._gemini_cooldown_until: float = 0.0
+        self._freemodel_cooldown_until: float = 0.0
 
     @staticmethod
     def _hard_veto_reason(headline: str) -> str | None:
@@ -182,40 +183,130 @@ class AIDebateEngine:
             "bull_case, bear_case, invalidation_risk, meta_confidence, quant_alignment, sentiment_label, impact_score, final_decision."
         )
 
+    def _call_openai_compat(
+        self,
+        prompt: str,
+        *,
+        api_key: str,
+        base_url: str,
+        model: str,
+        system_prompt: str = "Respond concisely using only verified context.",
+        json_mode: bool = False,
+        temperature: float = 0.1,
+        max_tokens: int = 360,
+        timeout: float = 8.0,
+    ) -> tuple[str | None, int | None]:
+        """Call any OpenAI-compatible /v1/chat/completions endpoint and return (text, http_status)."""
+        payload_obj: Dict[str, Any] = {
+            "model": model,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": prompt},
+            ],
+        }
+        if json_mode:
+            payload_obj["response_format"] = {"type": "json_object"}
+        body = json.dumps(payload_obj).encode("utf-8")
+        req = urllib.request.Request(
+            base_url,
+            data=body,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "User-Agent": "MarketIntelligenceAI/1.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                parsed = json.loads(resp.read().decode("utf-8"))
+                content = str(parsed["choices"][0]["message"]["content"]).strip()
+                return (content or None), int(getattr(resp, "status", 200))
+        except urllib.error.HTTPError as exc:
+            logging.getLogger(__name__).warning("OpenAI-compat LLM (%s) HTTP %s", model, exc.code)
+            return None, int(exc.code)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logging.getLogger(__name__).warning("OpenAI-compat LLM (%s) failed: %s", model, exc)
+            return None, None
+
+    def generate_text(
+        self,
+        prompt: str,
+        *,
+        temperature: float = 0.15,
+        max_output_tokens: int = 360,
+    ) -> str | None:
+        """Synthesize grounded natural-language text via Gemini primary, then FreeModel/OpenAI-compat fallback."""
+        if os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("ALLOW_LIVE_LLM_IN_TESTS") != "1":
+            return None
+
+        gemini_key = (
+            os.environ.get("GEMINI_API_KEY", "").strip()
+            or os.environ.get("GOOGLE_AI_API_KEY", "").strip()
+        )
+        if gemini_key and time.monotonic() >= getattr(self, "_gemini_cooldown_until", 0.0):
+            model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+            endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={gemini_key}"
+            body = json.dumps({
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": temperature, "maxOutputTokens": max_output_tokens},
+            }).encode("utf-8")
+            try:
+                req = urllib.request.Request(endpoint, data=body, headers={"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(req, timeout=8.0) as resp:
+                    parsed = json.loads(resp.read().decode("utf-8"))
+                    text = str(parsed["candidates"][0]["content"]["parts"][0]["text"]).strip()
+                    if text:
+                        return text
+            except urllib.error.HTTPError as exc:
+                if exc.code == 429:
+                    self._gemini_cooldown_until = time.monotonic() + 45.0
+            except Exception:
+                pass
+
+        fm_key = os.environ.get("FREEMODEL_API_KEY", "").strip()
+        if fm_key and time.monotonic() >= getattr(self, "_freemodel_cooldown_until", 0.0):
+            fm_url = os.environ.get("FREEMODEL_BASE_URL", "https://api.freemodel.dev/v1/chat/completions").strip()
+            fm_model = os.environ.get("FREEMODEL_MODEL", "gpt-6.1-terra").strip() or "gpt-6.1-terra"
+            text, status = self._call_openai_compat(
+                prompt,
+                api_key=fm_key,
+                base_url=fm_url,
+                model=fm_model,
+                temperature=temperature,
+                max_tokens=max_output_tokens,
+            )
+            if text:
+                return text
+            if status in (401, 402, 403, 429):
+                self._freemodel_cooldown_until = time.monotonic() + 300.0
+        return None
+
     def _optional_live_llm(self, prompt: str) -> Dict[str, Any] | None:
-        """Query OpenAI-compatible or Gemini REST LLM when an API key is configured, failing closed on error."""
+        """Query OpenAI-compatible, Gemini REST, or FreeModel LLM when configured, failing closed on error."""
         api_key = os.environ.get("OPENAI_API_KEY", "").strip()
         if api_key:
-            try:
-                base_url = os.environ.get(
-                    "OPENAI_BASE_URL", "https://api.openai.com/v1/chat/completions"
-                ).strip()
-                model = os.environ.get("OPENAI_MODEL", "gpt-4o-mini").strip()
-                body = json.dumps({
-                    "model": model,
-                    "temperature": 0.1,
-                    "response_format": {"type": "json_object"},
-                    "messages": [
-                        {"role": "system", "content": "Respond only with valid JSON matching the requested schema."},
-                        {"role": "user", "content": prompt},
-                    ],
-                }).encode("utf-8")
-                req = urllib.request.Request(
-                    base_url,
-                    data=body,
-                    headers={
-                        "Authorization": f"Bearer {api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    method="POST",
-                )
-                with urllib.request.urlopen(req, timeout=6.0) as resp:
-                    parsed = json.loads(resp.read().decode("utf-8"))
-                    content = parsed["choices"][0]["message"]["content"]
+            base_url = os.environ.get(
+                "OPENAI_BASE_URL", "https://api.openai.com/v1/chat/completions"
+            ).strip()
+            model = os.environ.get("OPENAI_MODEL", "gpt-4o-mini").strip()
+            content, _ = self._call_openai_compat(
+                prompt,
+                api_key=api_key,
+                base_url=base_url,
+                model=model,
+                system_prompt="Respond only with valid JSON matching the requested schema.",
+                json_mode=True,
+                timeout=6.0,
+            )
+            if content:
+                try:
                     return self._validate_llm_response(json.loads(content))
-            except (OSError, ValueError, KeyError, TypeError) as exc:
-                logging.getLogger(__name__).warning("Live catalyst OpenAI LLM failed closed: %s", exc)
-                return None
+                except ValueError:
+                    return None
+            return None
 
         gemini_key = (
             os.environ.get("GEMINI_API_KEY", "").strip()
@@ -223,7 +314,8 @@ class AIDebateEngine:
         )
         if gemini_key:
             if time.monotonic() < getattr(self, "_gemini_cooldown_until", 0.0):
-                return None
+                gemini_key = ""
+        if gemini_key:
             primary_model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
             candidates = list(dict.fromkeys([
                 primary_model,
@@ -275,6 +367,27 @@ class AIDebateEngine:
                     continue
             if rate_limited >= len(candidates):
                 self._gemini_cooldown_until = time.monotonic() + 45.0
+
+        fm_key = os.environ.get("FREEMODEL_API_KEY", "").strip()
+        if fm_key and time.monotonic() >= getattr(self, "_freemodel_cooldown_until", 0.0):
+            fm_url = os.environ.get("FREEMODEL_BASE_URL", "https://api.freemodel.dev/v1/chat/completions").strip()
+            fm_model = os.environ.get("FREEMODEL_MODEL", "gpt-6.1-terra").strip() or "gpt-6.1-terra"
+            content, status = self._call_openai_compat(
+                prompt,
+                api_key=fm_key,
+                base_url=fm_url,
+                model=fm_model,
+                system_prompt="Respond only with valid JSON matching the requested schema.",
+                json_mode=True,
+                timeout=8.0,
+            )
+            if status in (401, 402, 403, 429):
+                self._freemodel_cooldown_until = time.monotonic() + 300.0
+            if content:
+                try:
+                    return self._validate_llm_response(json.loads(content))
+                except ValueError:
+                    return None
         return None
 
     def analyze_catalyst_deterministic(
@@ -453,15 +566,10 @@ class AIDebateEngine:
             os.environ.get("GEMINI_API_KEY", "").strip()
             or os.environ.get("GOOGLE_AI_API_KEY", "").strip()
         )
-        allow_gemini = bool(
-            gemini_key
-            and (
-                not os.environ.get("PYTEST_CURRENT_TEST")
-                or os.environ.get("ALLOW_LIVE_LLM_IN_TESTS") == "1"
-            )
-        )
+        allow_remote_llm = not os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("ALLOW_LIVE_LLM_IN_TESTS") == "1"
+        allow_gemini_or_freemodel = bool((gemini_key or os.environ.get("FREEMODEL_API_KEY", "").strip()) and allow_remote_llm)
         prompt = self.build_prompt(event, symbol_context, ml_probability)
-        if has_real_headline and (openai_key or allow_gemini):
+        if has_real_headline and (openai_key or allow_gemini_or_freemodel):
             cache_key = (
                 f"{event.get('symbol', '')}|{headline}|"
                 f"{symbol_context.get('candidate_direction', 'LONG')}|{round(float(ml_probability), 2)}"

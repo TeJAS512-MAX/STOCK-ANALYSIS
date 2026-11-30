@@ -158,3 +158,37 @@ def test_multi_turn_chat_api_and_deep_quant_endpoint(monkeypatch):
         hist = client.get("/api/v1/chat/history/test_conv_1")
         assert hist.status_code == 200
         assert len(hist.json()["history"]) == 6
+
+
+def test_freemodel_openai_compat_fallback_and_cooldown(monkeypatch):
+    from intelligence.ai_debate import AIDebateEngine
+
+    eng = AIDebateEngine()
+    monkeypatch.setenv("ALLOW_LIVE_LLM_IN_TESTS", "1")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_AI_API_KEY", raising=False)
+    monkeypatch.setenv("FREEMODEL_API_KEY", "fe_oa_test_token")
+    monkeypatch.setenv("FREEMODEL_BASE_URL", "https://api.freemodel.dev/v1/chat/completions")
+    monkeypatch.setenv("FREEMODEL_MODEL", "gpt-6.1-terra")
+
+    calls = []
+
+    def fake_ok(prompt, **kwargs):
+        calls.append(kwargs["model"])
+        return "Grounded FreeModel reply", 200
+
+    monkeypatch.setattr(eng, "_call_openai_compat", fake_ok)
+    assert eng.generate_text("Analyze TCS") == "Grounded FreeModel reply"
+    assert calls == ["gpt-6.1-terra"]
+
+    # On HTTP 401 (e.g., Insufficient balance), enter cooldown cleanly without retrying
+    calls.clear()
+
+    def fake_401(prompt, **kwargs):
+        calls.append(kwargs["model"])
+        return None, 401
+
+    monkeypatch.setattr(eng, "_call_openai_compat", fake_401)
+    assert eng.generate_text("Analyze TCS") is None
+    assert eng.generate_text("Analyze INFY") is None
+    assert len(calls) == 1

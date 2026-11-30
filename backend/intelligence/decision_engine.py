@@ -292,41 +292,18 @@ def _daily_cache_features_fallback(symbol: str) -> Dict[str, Any]:
 
 
 def _optional_gemini_qa_answer(query: str, summary_payload: Dict[str, Any]) -> str | None:
-    """Optionally synthesize a grounded natural-language reply using Gemini REST within strict bounds."""
+    """Optionally synthesize a grounded natural-language reply via Gemini primary or FreeModel fallback."""
     import json
-    import os
-    import time
-    import urllib.request
 
-    gemini_key = (
-        os.environ.get("GEMINI_API_KEY", "").strip()
-        or os.environ.get("GOOGLE_AI_API_KEY", "").strip()
-    )
-    if not gemini_key or time.monotonic() < getattr(ai_debate_engine, "_gemini_cooldown_until", 0.0):
-        return None
     if not query.strip():
         return None
-
-    model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
     prompt = (
         "You are an institutional NSE/BSE trading analyst. Answer the user's question concisely in 3-5 bullet/short lines "
         "using ONLY the exact verified JSON numbers below. Never invent prices or override NO_TRADE/risk limits.\n"
         f"User question: {query}\n"
         f"Verified telemetry: {json.dumps(summary_payload)}"
     )
-    body = json.dumps({
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.15, "maxOutputTokens": 240},
-    }).encode("utf-8")
-    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={gemini_key}"
-    try:
-        req = urllib.request.Request(endpoint, data=body, headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=8.0) as resp:
-            parsed = json.loads(resp.read().decode("utf-8"))
-            text = str(parsed["candidates"][0]["content"]["parts"][0]["text"]).strip()
-            return text or None
-    except Exception:
-        return None
+    return ai_debate_engine.generate_text(prompt, temperature=0.15, max_output_tokens=240)
 
 
 async def answer_stock_question(
