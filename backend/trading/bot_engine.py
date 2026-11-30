@@ -506,13 +506,13 @@ class AITradingEngine:
                         summary["exited"].append({"symbol": sym, "qty": qty_to_sell, "price": ltp, "reason": reason, "pnl": realized})
                         self.add_log("INFO", f"[SWING EXIT] {sym} x{qty_to_sell} @ Rs.{ltp:.2f} | {reason} | PnL: Rs.{realized:.2f}")
 
-        if ledger_changed:
-            _save_ledger(ledger)
+            if ledger_changed:
+                _save_ledger(ledger)
+                ledger_changed = False
 
-            if exit_prices and len(exit_prices) == sum(
-                1 for p in tranche.get("positions", []) if p.get("result") is None and pos_by_sym.get(str(p.get("symbol", "")).upper())
-            ):
-                resolve_swing_paper_tranche(tranche["tranche_id"], exit_prices)
+            if exit_prices:
+                updated_tranche = resolve_swing_paper_tranche(tranche["tranche_id"], exit_prices)
+                tranche.update(updated_tranche)
 
         # Recompute open tranches after exits
         ledger = _load_ledger()

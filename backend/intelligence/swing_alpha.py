@@ -1170,9 +1170,10 @@ def resolve_swing_paper_tranche(tranche_id: str, exit_prices: dict[str, float]) 
     wins, gross_win, gross_loss = 0, 0.0, 0.0
     for pos in tranche["positions"]:
         sym = pos["symbol"]
-        if sym not in exit_prices:
+        ep_val = exit_prices[sym] if sym in exit_prices else pos.get("exit_close")
+        if ep_val is None:
             continue
-        ep = float(exit_prices[sym])
+        ep = float(ep_val)
         entry = float(pos["entry_close"]) if pos["entry_close"] else 0.0
         qty = int(pos["suggested_qty"] or 0)
         budget = float(pos["suggested_budget_inr"] or 0.0)
@@ -1196,11 +1197,12 @@ def resolve_swing_paper_tranche(tranche_id: str, exit_prices: dict[str, float]) 
             pos["result"] = "breakeven"
 
     total_resolved = sum(1 for p in tranche["positions"] if p.get("result") not in (None, "skip"))
+    all_closed = all(p.get("result") is not None for p in tranche["positions"])
     pf = gross_win / gross_loss if gross_loss > 0 else 0.0
     wr = wins / total_resolved * 100.0 if total_resolved > 0 else 0.0
     net_pnl = gross_win - gross_loss
 
-    tranche["status"] = "resolved"
+    tranche["status"] = "resolved" if all_closed else "open"
     tranche["summary"] = {
         "positions_resolved": total_resolved,
         "wins": wins,

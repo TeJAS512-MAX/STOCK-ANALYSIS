@@ -198,6 +198,29 @@ def test_resolve_swing_paper_tranche_calculates_pnl(temp_ledger):
     assert summary["profit_factor"] > 0
 
 
+def test_resolve_swing_paper_tranche_partial_keeps_open_until_all_exit(temp_ledger):
+    from intelligence.swing_alpha import record_swing_paper_tranche, resolve_swing_paper_tranche
+
+    recs = [
+        {"symbol": "RELIANCE", "sector": "Energy", "last_close": 2800.0,
+         "predicted_15d_net_pct": 3.5, "suggested_qty": 10, "suggested_budget_inr": 28000.0},
+        {"symbol": "TCS", "sector": "IT", "last_close": 3500.0,
+         "predicted_15d_net_pct": 2.1, "suggested_qty": 5, "suggested_budget_inr": 17500.0},
+    ]
+    tranche = record_swing_paper_tranche(recs, "2026-11-28", 100000.0)
+    tid = tranche["tranche_id"]
+
+    partial = resolve_swing_paper_tranche(tid, {"RELIANCE": 2900.0})
+    assert partial["status"] == "open"
+    assert partial["summary"]["positions_resolved"] == 1
+    assert partial["summary"]["wins"] == 1
+
+    final = resolve_swing_paper_tranche(tid, {"TCS": 3600.0})
+    assert final["status"] == "resolved"
+    assert final["summary"]["positions_resolved"] == 2
+    assert final["summary"]["wins"] == 2
+
+
 def test_get_swing_paper_ledger_stats_aggregate(temp_ledger):
     from intelligence.swing_alpha import (
         get_swing_paper_ledger_stats,
