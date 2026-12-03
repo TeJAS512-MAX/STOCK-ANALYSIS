@@ -82,6 +82,10 @@ async def token_status():
     masked = f"...{token[-8:]}" if is_set else None
     analytics_masked = f"...{analytics_token[-8:]}" if analytics_token_set else None
 
+    raw_api_key = os.environ.get("UPSTOX_API_KEY", "").strip()
+    masked_api_key = f"{raw_api_key[:4]}...{raw_api_key[-4:]}" if len(raw_api_key) >= 8 else None
+    current_redirect = os.environ.get("UPSTOX_REDIRECT_URI", "https://127.0.0.1").strip()
+
     return {
         "token_set": is_set,
         "token_valid": token_valid,
@@ -99,8 +103,10 @@ async def token_status():
         "valid_remaining_days": _remaining_duration(access_status["expires_at"], 86400.0),
         "analytics_valid_remaining_hours": _remaining_duration(analytics_status["expires_at"], 3600.0),
         "analytics_valid_remaining_days": _remaining_duration(analytics_status["expires_at"], 86400.0),
-        "api_key_set": bool(os.environ.get("UPSTOX_API_KEY", "").strip()),
+        "api_key_set": bool(raw_api_key),
+        "masked_api_key": masked_api_key,
         "api_secret_set": bool(os.environ.get("UPSTOX_API_SECRET", "").strip()),
+        "redirect_uri": current_redirect,
         "updated_at": None,
         "instructions": (
             "Use UPSTOX_ANALYTICS_TOKEN (up to 1 year) for read-only market data, quotes, and training. "
@@ -114,6 +120,7 @@ async def token_status():
 async def get_oauth_url(api_key: Optional[str] = None, redirect_uri: Optional[str] = None):
     key = (api_key or os.environ.get("UPSTOX_API_KEY", "")).strip()
     redir = (redirect_uri or os.environ.get("UPSTOX_REDIRECT_URI", "https://127.0.0.1")).strip()
+    masked_key = f"{key[:4]}...{key[-4:]}" if len(key) >= 8 else None
     login_url = (
         f"https://api.upstox.com/v2/login/authorization/dialog"
         f"?response_type=code&client_id={quote(key, safe='')}&redirect_uri={quote(redir, safe='')}"
@@ -122,6 +129,7 @@ async def get_oauth_url(api_key: Optional[str] = None, redirect_uri: Optional[st
     )
     return {
         "api_key_set": bool(key),
+        "masked_client_id": masked_key,
         "redirect_uri": redir,
         "oauth_url": login_url,
     }

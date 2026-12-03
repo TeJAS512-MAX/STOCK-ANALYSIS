@@ -129,6 +129,15 @@ class Settings(BaseSettings):
     backtest_default_slippage_pct: float = 0.05
     backtest_default_initial_capital: float = 1_000_000.0
 
+    # ── Realistic NSE CNC Equity Delivery Cost Model ──────────
+    cnc_delivery_brokerage_pct: float = 2.5
+    cnc_delivery_brokerage_cap_inr: float = 20.0
+    cnc_delivery_dp_charge_inr: float = 23.60
+    cnc_delivery_stt_pct: float = 0.10
+    cnc_delivery_stamp_duty_buy_pct: float = 0.015
+    cnc_delivery_exchange_sebi_pct: float = 0.00327
+    cnc_delivery_gst_pct: float = 18.0
+
     # ── Security ─────────────────────────────────────────────
     jwt_secret_key: SecretStr = Field(..., min_length=32)
     jwt_algorithm: str = "HS256"

@@ -49,13 +49,56 @@ logger = get_logger("main")
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Startup and shutdown logic."""
+    import asyncio
+
     logger.info("🚀 Market Intelligence AI starting")
-    
+
     # Init MongoDB
     MongoDBManager.get_client()
 
+    warmup_task = None
+    if "PYTEST_CURRENT_TEST" not in os.environ:
+        async def _warm_quant_caches() -> None:
+            try:
+                from trading.paper_broker import PaperBroker, default_paper_state_path
+                from trading.bot_engine import engine, load_bot_runtime_state
+                from intelligence.swing_alpha import score_latest_swing_universe
+                from intelligence.deep_quant_net import predict_deep_swing_for_universe
+
+                if engine.broker is None:
+                    engine.broker = PaperBroker(
+                        initial_capital=settings.paper_trading_initial_capital,
+                        state_path=default_paper_state_path(),
+                    )
+                acct = await engine.broker.get_account()
+                equity = float(acct.get("total_equity") or settings.paper_trading_initial_capital)
+                await asyncio.gather(
+                    asyncio.to_thread(score_latest_swing_universe, capital=equity),
+                    asyncio.to_thread(predict_deep_swing_for_universe),
+                    return_exceptions=True,
+                )
+                logger.info("Quant warmup complete (Swing + PyTorch Conformal caches primed for Rs.%.0f)", equity)
+
+                if not settings.live_trading_enabled:
+                    rt_state = load_bot_runtime_state()
+                    if rt_state.get("should_run") and not engine.is_running:
+                        strat = rt_state.get("auto_strategy") or "swing_cnc"
+                        if strat not in {"swing_cnc", "hybrid", "intraday"}:
+                            strat = "swing_cnc"
+                        engine.start(
+                            market_mode=rt_state.get("market_mode") or "stocks",
+                            auto_strategy=strat,
+                        )
+                        logger.info("Resumed paper trading engine automatically (mode=%s)", strat)
+            except Exception as exc:
+                logger.warning("Background quant warmup skipped: %s", exc)
+
+        warmup_task = asyncio.create_task(_warm_quant_caches())
+
     yield  # Application is running
 
+    if warmup_task is not None and not warmup_task.done():
+        warmup_task.cancel()
     logger.info("Market Intelligence AI shutting down")
     if MongoDBManager.client:
         MongoDBManager.client.close()
@@ -105,5 +148,7 @@ app.include_router(token_router, prefix="/api/v1/token", tags=["Token"])
 # SME Finance module — conditionally included based on feature flag
 from core.config import get_settings as _get_settings
 if _get_settings().feature_sme_finance:
-    app.include_router(finance.router, prefix="/api/v1/finance", tags=["SME Finance"])
+    from api.routes import agents as agents_route
+app.include_router(agents_route.router, prefix="/api/v1/agents", tags=["AI Agents"])
+app.include_router(finance.router, prefix="/api/v1/finance", tags=["SME Finance"])
 # trigger reload

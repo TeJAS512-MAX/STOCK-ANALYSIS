@@ -196,6 +196,86 @@ class DeepIntradayResNet(nn.Module):
         return self.head(h).squeeze(-1)
 
 
+class SklearnDeepIntradayClassifier:
+    """Scikit-learn compatible PyTorch Gated ResNet classifier for intraday setup quality."""
+
+    def __init__(self, epochs: int = 12, batch_size: int = 1024, lr: float = 2e-3, hidden: int = 128, pos_weight: float = 1.0, seed: int = 42) -> None:
+        self.epochs = epochs
+        self.batch_size = batch_size
+        self.lr = lr
+        self.hidden = hidden
+        self.pos_weight = pos_weight
+        self.seed = seed
+        self.n_jobs = 1
+        self.n_features_ = 0
+        self.state_dict_: dict[str, Any] | None = None
+
+    def fit(self, X: Any, y: Any) -> "SklearnDeepIntradayClassifier":
+        torch.manual_seed(self.seed)
+        arr_x = np.asarray(X, dtype=np.float32)
+        arr_y = np.asarray(y, dtype=np.float32)
+        self.n_features_ = arr_x.shape[1]
+        _configure_torch_threads(train=True)
+        model = DeepIntradayResNet(n_features=self.n_features_, hidden=self.hidden)
+        pw = torch.tensor([float(max(0.5, min(3.0, self.pos_weight)))], dtype=torch.float32)
+        loss_fn = nn.BCEWithLogitsLoss(pos_weight=pw)
+        opt = torch.optim.AdamW(model.parameters(), lr=self.lr, weight_decay=1e-2)
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, self.epochs))
+        xt = torch.from_numpy(arr_x)
+        yt = torch.from_numpy(arr_y)
+        n = len(arr_x)
+        rng = np.random.default_rng(self.seed)
+        model.train()
+        for _ in range(self.epochs):
+            perm = rng.permutation(n)
+            for start in range(0, n, self.batch_size):
+                idx = perm[start : start + self.batch_size]
+                if len(idx) < 4:
+                    continue
+                opt.zero_grad(set_to_none=True)
+                logits = model(xt[idx])
+                loss = loss_fn(logits, yt[idx])
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                opt.step()
+            sched.step()
+        model.eval()
+        self.state_dict_ = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        self._cached_net = model
+        return self
+
+    def _get_net(self) -> DeepIntradayResNet:
+        net = getattr(self, "_cached_net", None)
+        if net is None:
+            net = DeepIntradayResNet(n_features=self.n_features_, hidden=self.hidden)
+            if self.state_dict_ is not None:
+                net.load_state_dict(self.state_dict_)
+            net.eval()
+            self._cached_net = net
+        return net
+
+    def predict_proba(self, X: Any) -> np.ndarray:
+        _configure_torch_threads(train=False)
+        net = self._get_net()
+        arr_x = np.asarray(X, dtype=np.float32)
+        probs = []
+        with torch.no_grad():
+            for start in range(0, len(arr_x), 4096):
+                logits = net(torch.from_numpy(arr_x[start : start + 4096]))
+                probs.append(torch.sigmoid(logits).cpu().numpy())
+        p1 = np.concatenate(probs) if probs else np.empty((0,), dtype=np.float32)
+        return np.column_stack([1.0 - p1, p1])
+
+    def __getstate__(self) -> dict[str, Any]:
+        st = self.__dict__.copy()
+        st.pop("_cached_net", None)
+        return st
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self._cached_net = None
+
+
 def _configure_torch_threads(train: bool = True) -> None:
     try:
         if train:
@@ -262,20 +342,21 @@ def _fit_deep_model_on_slice(
     std = np.where(std < 1e-5, 1.0, std)
     X_scaled = np.clip((X_tr - mean) / std, -8.0, 8.0).astype(np.float32)
 
-    # Group sample indices by date so every step computes genuine cross-sectional IC
-    dt_series = pd.Series(dt_tr)
-    unique_dates = dt_series.drop_duplicates().to_numpy()
-    date_groups = [np.flatnonzero(dt_tr == d) for d in unique_dates]
-    # Pack multiple dates into ~1024-sample mini-batches preserving cross-sectional groups
+    # Group sample indices by date in O(N) so every step computes genuine cross-sectional IC
+    pos_groups = []
+    pos_map = pd.Series(np.arange(len(dt_tr), dtype=np.int64)).groupby(dt_tr, sort=False)
+    for _, grp_s in pos_map:
+        arr_i = grp_s.to_numpy(dtype=np.int64)
+        if len(arr_i) >= 8:
+            pos_groups.append(arr_i)
+    # Pack multiple dates into ~2048-sample mini-batches preserving cross-sectional groups
     packed_batches: list[np.ndarray] = []
     cur: list[np.ndarray] = []
     cur_len = 0
-    for grp in date_groups:
-        if len(grp) < 8:
-            continue
+    for grp in pos_groups:
         cur.append(grp)
         cur_len += len(grp)
-        if cur_len >= 1024:
+        if cur_len >= 2048:
             packed_batches.append(np.concatenate(cur))
             cur, cur_len = [], 0
     if cur:
@@ -283,7 +364,7 @@ def _fit_deep_model_on_slice(
 
     model = TemporalAlphaPatchNet(n_features=X_tr.shape[-1])
     criterion = CrossSectionalICQuantileLoss()
-    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=2e-2)
+    opt = torch.optim.AdamW(model.parameters(), lr=max(lr, 2.5e-3), weight_decay=2e-2)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, epochs))
 
     X_tensor = torch.from_numpy(X_scaled)

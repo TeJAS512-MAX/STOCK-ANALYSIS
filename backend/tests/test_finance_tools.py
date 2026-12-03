@@ -78,6 +78,10 @@ def test_assistant_chat_intents():
         for w in ("emi", "32,739", "32,738")
     )
 
+    unsupported = cns.process_user_message("What was my revenue last quarter?")
+    assert unsupported["intent"] == "UNSUPPORTED_QUERY"
+    assert "won't guess" in unsupported["plain_language_summary"].lower()
+
 
 def test_user_profile_and_chat_actions():
     cns = CentralNervousSystem()

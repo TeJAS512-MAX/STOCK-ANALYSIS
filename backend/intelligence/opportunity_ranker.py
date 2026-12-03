@@ -34,41 +34,71 @@ def score(features: Dict[str, Any]) -> Dict[str, Any]:
     vwap      = features.get("vwap", close_price)
     atr14     = features.get("atr14", 0.0)
 
-    # ── 1. RSI Edge & Reversal Confirmation (0–40 pts) ─────────────────────────
-    # Strong LONG edge when RSI < 35 AND turning up (prev_rsi < rsi) AND current candle is green
+    # ── 1. Multi-Factor Continuous Direction & Edge (0–40 pts) ─────────────────
     rsi_score       = 0.0
     candidate_dir   = "NO_TRADE"
     prev_rsi        = features.get("prev_rsi", rsi)
     candle_open     = features.get("open", close_price)
     candle_close    = features.get("close", close_price)
+    macd_hist       = float(features.get("macd_hist", 0.0) or 0.0)
+    bb_pct_b        = float(features.get("bb_pct_b", 0.5) or 0.5)
+    body_move_pct   = ((candle_close - candle_open) / candle_open * 100.0) if candle_open > 0 else 0.0
+    is_flat_bar     = (
+        abs(body_move_pct) < 0.05
+        and abs(momentum) < 0.05
+        and abs(ema9 - ema21) / max(1e-9, close_price) < 0.0005
+    )
 
-    if rsi < 45 and rsi > prev_rsi and candle_close > candle_open:
-        rsi_score     = min(40.0, (45.0 - rsi) * 2.5)   # max 40 at RSI=29
+    if is_flat_bar:
+        rsi_score = 0.0
+        candidate_dir = "NO_TRADE"
+    elif rsi < 45 and rsi > prev_rsi and candle_close > candle_open:
+        rsi_score     = min(40.0, (45.0 - rsi) * 2.5)
         candidate_dir = "LONG"
     elif rsi > 55 and rsi < prev_rsi and candle_close < candle_open:
-        rsi_score     = min(40.0, (rsi - 55.0) * 2.5)   # max 40 at RSI=71
+        rsi_score     = min(40.0, (rsi - 55.0) * 2.5)
         candidate_dir = "SHORT"
     elif (
         45 <= rsi <= 68
         and close_price > ema9 > ema21
         and candle_close > candle_open
         and momentum > 0.2
-        and vol_ratio >= 1.2
+        and (vol_ratio >= 1.05 or macd_hist > 0)
     ):
-        rsi_score     = min(25.0, (rsi - 42.0) * 1.2)
+        rsi_score     = min(28.0, (rsi - 40.0) * 1.15)
         candidate_dir = "LONG"
     elif (
         32 <= rsi <= 55
         and close_price < ema9 < ema21
         and candle_close < candle_open
         and momentum < -0.2
-        and vol_ratio >= 1.2
+        and (vol_ratio >= 1.05 or macd_hist < 0)
     ):
-        rsi_score     = min(25.0, (58.0 - rsi) * 1.2)
+        rsi_score     = min(28.0, (60.0 - rsi) * 1.15)
         candidate_dir = "SHORT"
     else:
-        rsi_score     = 0.0
-        candidate_dir = "NO_TRADE"
+        # Continuous composite directional tilt from MACD, BB %B, EMA spread, and candle impulse
+        bull_pts = (
+            (12.0 if close_price > ema9 > ema21 else (5.0 if close_price > ema21 else 0.0))
+            + (10.0 if macd_hist > 0 else 0.0)
+            + (10.0 if bb_pct_b <= 0.30 and rsi > prev_rsi else (6.0 if 0.50 <= bb_pct_b <= 0.90 and momentum > 0 else 0.0))
+            + min(8.0, max(0.0, body_move_pct * 8.0))
+        )
+        bear_pts = (
+            (12.0 if close_price < ema9 < ema21 else (5.0 if close_price < ema21 else 0.0))
+            + (10.0 if macd_hist < 0 else 0.0)
+            + (10.0 if bb_pct_b >= 0.70 and rsi < prev_rsi else (6.0 if 0.10 <= bb_pct_b <= 0.50 and momentum < 0 else 0.0))
+            + min(8.0, max(0.0, -body_move_pct * 8.0))
+        )
+        if bull_pts >= 20.0 and bull_pts > bear_pts + 6.0:
+            candidate_dir = "LONG"
+            rsi_score = min(32.0, bull_pts)
+        elif bear_pts >= 20.0 and bear_pts > bull_pts + 6.0:
+            candidate_dir = "SHORT"
+            rsi_score = min(32.0, bear_pts)
+        else:
+            rsi_score = 0.0
+            candidate_dir = "NO_TRADE"
 
     # ── 2. EMA Alignment (0–20 pts) ───────────────────────────────────────────
     # LONG: price > EMA9 > EMA21 (uptrend)

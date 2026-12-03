@@ -1,0 +1,164 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-02T17:10:19.554270+00:00",
+  "total_recorded_outcomes": 10,
+  "clean_outcomes_count": 10,
+  "split_artifacts_quarantined": 0,
+  "adaptive_weights": {
+    "swing_ensemble": 0.72,
+    "deep_pytorch": 0.28
+  },
+  "model_ewma_sq_err": {
+    "swing_ensemble": 4.0,
+    "deep_pytorch": 4.0
+  },
+  "regime_stats": {
+    "trending": {
+      "trades": 10,
+      "wins": 8,
+      "ewma_ret_pct": 3.7354,
+      "ewma_win_rate": 0.8881,
+      "total_pnl": 322.26
+    }
+  },
+  "sector_stats": {
+    "BANKING_FINANCE": {
+      "trades": 1,
+      "wins": 1,
+      "ewma_ret_pct": 0.5931,
+      "ewma_win_rate": 0.64,
+      "total_pnl": 20.54
+    },
+    "CONSUMER": {
+      "trades": 2,
+      "wins": 2,
+      "ewma_ret_pct": 1.5766,
+      "ewma_win_rate": 0.7408,
+      "total_pnl": 96.65
+    },
+    "INDUSTRIALS": {
+      "trades": 3,
+      "wins": 2,
+      "ewma_ret_pct": 0.5463,
+      "ewma_win_rate": 0.6118,
+      "total_pnl": 14.61
+    },
+    "METALS_IND": {
+      "trades": 1,
+      "wins": 0,
+      "ewma_ret_pct": -0.0804,
+      "ewma_win_rate": 0.36,
+      "total_pnl": -5.48
+    },
+    "ENERGY_POWER": {
+      "trades": 1,
+      "wins": 1,
+      "ewma_ret_pct": 0.2589,
+      "ewma_win_rate": 0.64,
+      "total_pnl": 3.59
+    },
+    "IT": {
+      "trades": 1,
+      "wins": 1,
+      "ewma_ret_pct": 0.9704,
+      "ewma_win_rate": 0.64,
+      "total_pnl": 30.34
+    },
+    "PHARMA": {
+      "trades": 1,
+      "wins": 1,
+      "ewma_ret_pct": 2.2993,
+      "ewma_win_rate": 0.64,
+      "total_pnl": 162.01
+    }
+  },
+  "symbol_memory": {},
+  "linear_residual_weights": [
+    -0.13457,
+    -0.40356,
+    -0.1974,
+    -0.00643,
+    -0.12985,
+    0.0,
+    0.0,
+    -0.0033
+  ],
+  "linear_residual_bias": 0.01656,
+  "recent_mistakes": [
+    {
+      "timestamp": "2026-12-02T17:10:15.409929+00:00",
+      "symbol": "ADANIPORTS",
+      "strategy": "swing_cnc_arena",
+      "sector": "METALS_IND",
+      "regime": "trending",
+      "direction": "LONG",
+      "entry_price": 1907.9535,
+      "exit_price": 1904.0,
+      "realized_pnl": -5.48,
+      "realized_pct": -0.2872,
+      "predicted_swing_pct": 1.8151,
+      "predicted_deep_pct": null,
+      "ml_probability": null,
+      "reason": "ARENA_END_MARK",
+      "mistake_type": "adverse_market_reversal",
+      "quarantined_anomaly": false
+    },
+    {
+      "timestamp": "2026-12-02T17:10:15.409929+00:00",
+      "symbol": "HAVELLS",
+      "strategy": "swing_cnc_arena",
+      "sector": "INDUSTRIALS",
+      "regime": "trending",
+      "direction": "LONG",
+      "entry_price": 1174.687,
+      "exit_price": 1117.0,
+      "realized_pnl": -58.58,
+      "realized_pct": -4.9869,
+      "predicted_swing_pct": 1.7564,
+      "predicted_deep_pct": null,
+      "ml_probability": null,
+      "reason": "ARENA_END_MARK",
+      "mistake_type": "overconfident_forecast_miss",
+      "quarantined_anomaly": false
+    }
+  ],
+  "llm_lessons": [
+    {
+      "timestamp": "2026-12-02T15:53:13.648307+00:00",
+      "symbol": "PNB",
+      "realized_pct": -0.297,
+      "mistake_category": "Chasing Extended Momentum",
+      "root_cause": "Entered long in a strongly trending regime with an extremely high RSI (83.62) and large distance from SMA20 (11.24%), leading to exhaustion and adverse reversal.",
+      "actionable_rule": "Do not enter long positions when RSI exceeds 75 and price is more than 10% extended from the 20-period SMA.",
+      "block_reentry": true
+    },
+    {
+      "timestamp": "2026-12-02T15:58:27.286438+00:00",
+      "symbol": "PNB",
+      "realized_pct": -0.297,
+      "mistake_category": "Chasing Extended Momentum",
+      "root_cause": "Entered a trending market with an overbought RSI (83.6) and extreme distance from the 20 SMA (11.2%) on low relative volume (0.83), leading to an adverse reversal.",
+      "actionable_rule": "Do not enter trades when RSI exceeds 80 and price is more than 10% above the 20 SMA.",
+      "block_reentry": true
+    },
+    {
+      "timestamp": "2026-12-02T17:10:16.666117+00:00",
+      "symbol": "HAVELLS",
+      "realized_pct": -4.9869,
+      "mistake_category": "mean_reversion_chase",
+      "root_cause": "Entered a trending regime trade deep into extension (SMA20 distance > 9%) with high RSI (68.9) and below-average volume, leading to a sharp retracement.",
+      "actionable_rule": "Do not enter trending trades when price is over 8% extended from the SMA20 and RSI exceeds 65.",
+      "block_reentry": true
+    },
+    {
+      "timestamp": "2026-12-02T17:10:18.024075+00:00",
+      "symbol": "ADANIPORTS",
+      "realized_pct": -0.2872,
+      "mistake_category": "Adverse Market Reversal",
+      "root_cause": "Entered a trending regime trade at an extended level (SMA20 distance 4.63%, RSI 68.21) right before a market reversal caused an arena end mark exit.",
+      "actionable_rule": "Do not enter trending trades when RSI exceeds 65 and distance from SMA20 exceeds 4.0% to avoid late-cycle entries.",
+      "block_reentry": true
+    }
+  ],
+  "outcomes": []
+}

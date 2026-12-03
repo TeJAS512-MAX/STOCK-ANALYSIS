@@ -164,24 +164,21 @@ export function Sidebar({ active, onNavigate }: { active: string; onNavigate: (i
 
   const primaryGroups = [
     {
-      title: 'Workspace',
+      title: 'AI Agents (2 Active)',
+      items: [
+        { id: 'bot',     label: 'Stock & Trading AI', icon: Zap },
+        { id: 'ai_chat', label: 'AI Chatbot Agent',   icon: BrainCircuit },
+      ],
+    },
+    {
+      title: 'Markets & Portfolio',
       items: [
         { id: 'dashboard',  label: 'Overview',        icon: LayoutDashboard },
-        { id: 'ai_chat',    label: 'AI Quant Chat',   icon: BrainCircuit },
         { id: 'overview',   label: 'Market Screener', icon: Activity },
         { id: 'positions',  label: 'Holdings',        icon: Briefcase },
         { id: 'orders',     label: 'Orders',          icon: ListOrdered },
         { id: 'paper',      label: 'Swing Ledger',    icon: TrendingUp },
-      ],
-    },
-    {
-      title: 'Research & Intel',
-      items: [
-        { id: 'company',    label: 'Company Intel',   icon: FileText },
-        { id: 'backtest',   label: 'Backtest Audit',  icon: Activity },
-        { id: 'news_intel', label: 'Market News',     icon: Newspaper },
         { id: 'risk',       label: 'Risk & Guard',    icon: Shield },
-        { id: 'bot',        label: 'Trading Bot',     icon: Zap },
         { id: 'settings',   label: 'Upstox Keys',     icon: Key },
       ],
     },
@@ -194,6 +191,9 @@ export function Sidebar({ active, onNavigate }: { active: string; onNavigate: (i
   ]
 
   const extraItems = [
+    { id: 'company',       label: 'Company Intel',     icon: FileText },
+    { id: 'backtest',      label: 'Backtest Audit',    icon: Activity },
+    { id: 'news_intel',    label: 'Market News',       icon: Newspaper },
     { id: 'signals',       label: 'Watchlist Signals', icon: BrainCircuit },
     { id: 'ai_terminal',   label: 'AI Debate',         icon: BookOpen },
     { id: 'opportunities', label: 'Scan Log',          icon: Zap },
@@ -557,9 +557,10 @@ export function PortfolioView() {
               ['Total Equity', `₹${equity.toLocaleString('en-IN', {maximumFractionDigits: 2})}`],
               ['Cash Balance', `₹${cash.toLocaleString('en-IN', {maximumFractionDigits: 2})}`],
               ['Market Value', `₹${marketValue.toLocaleString('en-IN', {maximumFractionDigits: 2})}`],
-              ['Total P&L', `${totalPnl >= 0 ? '+' : '-'}₹${Math.abs(totalPnl).toLocaleString('en-IN', {maximumFractionDigits: 2})}`],
-              ['Commission Paid', `₹${(data.total_commission ?? 0).toLocaleString('en-IN', {maximumFractionDigits: 2})}`],
-              ['Mode', data.is_paper ? 'PAPER TRADING' : 'LIVE TRADING'],
+              ['Total P&L (Net)', `${totalPnl >= 0 ? '+' : '-'}₹${Math.abs(totalPnl).toLocaleString('en-IN', {maximumFractionDigits: 2})}`],
+              ['Total Fees (Brk+DP+Tax)', `₹${(data.total_commission ?? 0).toLocaleString('en-IN', {maximumFractionDigits: 2})}`],
+              ['Brokerage / DP / Taxes', `₹${(data.total_brokerage ?? 0).toFixed(2)} / ₹${(data.total_dp_charges ?? 0).toFixed(2)} / ₹${(data.total_taxes_and_levies ?? 0).toFixed(2)}`],
+              ['Mode', data.is_paper ? 'PAPER TRADING (SWING SAFE)' : 'LIVE TRADING'],
             ].map(([label, value]) => (
               <div key={label} className="flex justify-between border-b border-terminal-border/30 pb-2">
                 <span className="text-text-muted text-xs">{label}</span>
@@ -667,26 +668,40 @@ export function RiskMonitorView() {
 }
 
 export function TokenSettingsView() {
-  const { data: statusData, error: statusError, isLoading: statusLoading, mutate: mutateStatus } = useSWR(`${API_BASE}/api/v1/token/status`, fetcher, { refreshInterval: 3000 })
-  const { data: oauthData, mutate: mutateOauth } = useSWR(`${API_BASE}/api/v1/token/oauth-url`, fetcher, { refreshInterval: 10000 })
-  const { data: readinessData, mutate: mutateReadiness } = useSWR(`${API_BASE}/api/v1/bot/readiness`, fetcher, { refreshInterval: 10000 })
-  const [token, setToken] = useState('')
-  const [analyticsToken, setAnalyticsToken] = useState('')
   const [apiKey, setApiKey] = useState('')
   const [apiSecret, setApiSecret] = useState('')
+  const [redirectUri, setRedirectUri] = useState('')
   const [oauthCode, setOauthCode] = useState('')
   const [result, setResult] = useState<{success: boolean; message?: string; error?: string} | null>(null)
   const [saving, setSaving] = useState(false)
+
+  const { data: statusData, error: statusError, isLoading: statusLoading, mutate: mutateStatus } = useSWR(`${API_BASE}/api/v1/token/status`, fetcher, { refreshInterval: 3000 })
+  const oauthQueryParams = new URLSearchParams()
+  if (apiKey.trim()) oauthQueryParams.set('api_key', apiKey.trim())
+  if (redirectUri.trim()) oauthQueryParams.set('redirect_uri', redirectUri.trim())
+  const oauthQs = oauthQueryParams.toString()
+  const oauthUrlKey = `${API_BASE}/api/v1/token/oauth-url${oauthQs ? `?${oauthQs}` : ''}`
+  const { data: oauthData, mutate: mutateOauth } = useSWR(oauthUrlKey, fetcher, { refreshInterval: 10000 })
+  const { data: readinessData, mutate: mutateReadiness } = useSWR(`${API_BASE}/api/v1/bot/readiness`, fetcher, { refreshInterval: 10000 })
+  const [token, setToken] = useState('')
+  const [analyticsToken, setAnalyticsToken] = useState('')
+  const activeRedirectUri = redirectUri.trim() || oauthData?.redirect_uri || 'https://127.0.0.1'
 
   const handleExchangeCode = async () => {
     if (!oauthCode.trim()) return
     setSaving(true)
     setResult(null)
     try {
+      const exchangePayload: Record<string, string> = {
+        code: oauthCode.trim(),
+        redirect_uri: activeRedirectUri,
+      }
+      if (apiKey.trim()) exchangePayload.api_key = apiKey.trim()
+      if (apiSecret.trim()) exchangePayload.api_secret = apiSecret.trim()
       const res = await fetch(`${API_BASE}/api/v1/token/exchange`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: oauthCode.trim() }),
+        body: JSON.stringify(exchangePayload),
       })
       const data = await res.json()
       setResult(data)
@@ -702,7 +717,7 @@ export function TokenSettingsView() {
   }
 
   const handleSave = async () => {
-    if (!token.trim() && !analyticsToken.trim() && !apiKey.trim() && !apiSecret.trim()) return
+    if (!token.trim() && !analyticsToken.trim() && !apiKey.trim() && !apiSecret.trim() && !redirectUri.trim()) return
     setSaving(true)
     setResult(null)
     try {
@@ -711,6 +726,7 @@ export function TokenSettingsView() {
       if (analyticsToken.trim()) payload.analytics_token = analyticsToken.trim()
       if (apiKey.trim()) payload.api_key = apiKey.trim()
       if (apiSecret.trim()) payload.api_secret = apiSecret.trim()
+      if (redirectUri.trim()) payload.redirect_uri = redirectUri.trim()
       const res = await fetch(`${API_BASE}/api/v1/token/update`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -723,6 +739,7 @@ export function TokenSettingsView() {
         if (analyticsToken.trim()) setAnalyticsToken('')
         if (apiKey.trim()) setApiKey('')
         if (apiSecret.trim()) setApiSecret('')
+        if (redirectUri.trim()) setRedirectUri('')
         mutateStatus()
         mutateOauth()
         mutateReadiness()
@@ -911,12 +928,28 @@ export function TokenSettingsView() {
             </div>
           </div>
 
+          <div>
+            <label className="text-[11px] font-mono text-text-muted uppercase tracking-widest mb-1.5 block">
+              Redirect URL (Must Match Upstox Developer App Exactly)
+            </label>
+            <input
+              type="text"
+              value={redirectUri}
+              onChange={(e) => setRedirectUri(e.target.value)}
+              placeholder={`Current: ${oauthData?.redirect_uri || 'https://127.0.0.1'} (e.g. http://127.0.0.1 or http://localhost:3002)`}
+              className="w-full bg-terminal-bg border border-terminal-border rounded-lg px-3 py-2 font-mono text-xs text-text-primary placeholder:text-text-muted/40 focus:outline-none focus:border-accent-primary/50"
+            />
+            <p className="text-[10px] text-text-muted mt-1 font-mono">
+              If Upstox shows &quot;Invalid Redirect URL&quot;, copy the exact Redirect URI from My Apps → Edit App in Upstox Developer Portal and save it here.
+            </p>
+          </div>
+
           <button
             onClick={handleSave}
-            disabled={saving || (!token.trim() && !analyticsToken.trim() && !apiKey.trim() && !apiSecret.trim())}
+            disabled={saving || (!token.trim() && !analyticsToken.trim() && !apiKey.trim() && !apiSecret.trim() && !redirectUri.trim())}
             className={clsx(
               "w-full py-3 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2",
-              (token.trim() || analyticsToken.trim() || apiKey.trim() || apiSecret.trim()) && !saving
+              (token.trim() || analyticsToken.trim() || apiKey.trim() || apiSecret.trim() || redirectUri.trim()) && !saving
                 ? "bg-accent-primary text-white hover:bg-accent-primary/90 shadow-lg shadow-accent-primary/20"
                 : "bg-terminal-surface text-text-muted cursor-not-allowed"
             )}
@@ -943,10 +976,15 @@ export function TokenSettingsView() {
 
       {/* OAuth Redirect Helper */}
       <div className="card p-5 space-y-3">
-        <div className="flex items-center justify-between">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
-            Upstox OAuth Exchange (Redirect URL: <span className="font-mono text-text-primary">{oauthData?.redirect_uri || 'https://127.0.0.1'}</span>)
-          </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
+              Upstox OAuth Exchange (Redirect URL: <span className="font-mono text-text-primary">{activeRedirectUri}</span>)
+            </h3>
+            <p className="text-[11px] font-mono text-text-muted mt-0.5">
+              Client ID (API Key): {oauthData?.masked_client_id || statusData?.masked_api_key || 'Not set'} · Both Client ID &amp; Redirect URL must match Upstox My Apps
+            </p>
+          </div>
           {oauthData?.oauth_url && (
             <a
               href={oauthData.oauth_url}
@@ -1162,28 +1200,50 @@ export function TradingBotView() {
 
       <div className="px-5 py-3 border-b border-blue-100/70 bg-white/40 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] font-medium text-slate-500 mr-1">AI Auto Strategy:</span>
-          {[
-            { id: 'swing_cnc', label: '15d Swing CNC AI (Validated 8/8)' },
-            { id: 'hybrid',    label: 'Hybrid (Swing + Intraday)' },
-            { id: 'intraday',  label: 'Intraday Research (Paper Only)' },
-          ].map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => !isRunning && setAutoStrategy(opt.id as any)}
-              disabled={isRunning}
-              className={clsx(
-                'px-3 py-1.5 text-xs font-medium border rounded-lg transition-colors',
-                autoStrategy === opt.id
-                  ? 'border-blue-300 text-blue-700 bg-blue-50 font-semibold'
-                  : 'border-slate-200 text-slate-600 bg-white/70 hover:bg-white',
-                isRunning && 'opacity-60 cursor-not-allowed'
-              )}
-            >
-              {opt.label}
-            </button>
-          ))}
+          <span className="text-[11px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-2.5 py-1 rounded-md">
+            Agent 1 · Stock &amp; Trading AI
+          </span>
+          <button
+            type="button"
+            onClick={() => !isRunning && setAutoStrategy('swing_cnc')}
+            disabled={isRunning}
+            className={clsx(
+              'px-3 py-1.5 text-xs font-medium border rounded-lg transition-colors',
+              autoStrategy === 'swing_cnc'
+                ? 'border-blue-300 text-blue-700 bg-blue-50 font-semibold'
+                : 'border-slate-200 text-slate-600 bg-white/70 hover:bg-white',
+              isRunning && 'opacity-60 cursor-not-allowed'
+            )}
+          >
+            15d Swing CNC AI (Validated 8/8)
+          </button>
+          <details className="inline-block">
+            <summary className="list-none cursor-pointer text-[11px] text-slate-400 hover:text-slate-600 px-2.5 py-1.5 rounded-lg border border-dashed border-slate-200">
+              Research modes
+            </summary>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {[
+                { id: 'hybrid',    label: 'Hybrid (Swing + Intraday)' },
+                { id: 'intraday',  label: 'Intraday Research (Paper Only)' },
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => !isRunning && setAutoStrategy(opt.id as any)}
+                  disabled={isRunning}
+                  className={clsx(
+                    'px-3 py-1.5 text-xs font-medium border rounded-lg transition-colors',
+                    autoStrategy === opt.id
+                      ? 'border-amber-300 text-amber-700 bg-amber-50 font-semibold'
+                      : 'border-slate-200 text-slate-600 bg-white/70 hover:bg-white',
+                    isRunning && 'opacity-60 cursor-not-allowed'
+                  )}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </details>
         </div>
 
         <div className="flex items-center gap-2">
@@ -1836,10 +1896,10 @@ export function AskAiOraclePanel({ onQuickTrade }: { onQuickTrade?: (symbol: str
         <div>
           <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
             <BrainCircuit size={16} className="text-blue-600" />
-            Ask AI Stock Analyst
+            Quick Ask · Stock &amp; Trading AI Agent
           </h3>
           <p className="text-xs text-slate-500">
-            Ask about any of the 66 NSE/BSE equities or top picks for exact Entry, Stop-Loss, Target, Qty &amp; 4-Pillar Verdict
+            Instant lookup from Agent 1 across 66 NSE equities (Entry, Stop-Loss, Target, Qty &amp; 4-Pillar Verdict)
           </p>
         </div>
         <div className="flex flex-wrap gap-1.5">
@@ -2000,6 +2060,10 @@ export function AIQuantChatView({ onQuickTrade }: { onQuickTrade?: (symbol: stri
           tools_run: data.tools_run || [],
           tool_calls_trace: data.tool_calls_trace || [],
           agent_mode: data.agent_mode,
+          agent_id: data.agent_id,
+          agent_name: data.agent_name,
+          delegated_to_agent: data.delegated_to_agent,
+          delegated_to_agent_name: data.delegated_to_agent_name,
           cards: data.cards || {},
           answer_source: data.answer_source,
           timestamp: data.timestamp,
@@ -2022,10 +2086,10 @@ export function AIQuantChatView({ onQuickTrade }: { onQuickTrade?: (symbol: stri
           <div>
             <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
               <BrainCircuit size={18} className="text-blue-600" />
-              Agentic NLP Quant Chat · PyTorch Conformal Oracle
+              Agent 2 · Financial Chatbot AI Agent
             </h2>
             <p className="text-xs text-slate-600 mt-0.5">
-              Multi-turn financial NLP + tool-calling across PyTorch TemporalAlphaPatchNet (90% Conformal Intervals), 6-model GPU+CPU ML Tribunal, 66-stock 15d Swing CNC, Event Radar &amp; Counterfactuals
+              Conversational multi-turn AI chatbot for financial Q&amp;A, comparisons &amp; portfolio guidance · Delegates live quotes, 15d Swing CNC ranking, PyTorch Conformal 90% &amp; paper execution to Agent 1 (Stock &amp; Trading AI Agent)
             </p>
           </div>
           <div className="flex flex-wrap gap-2 text-[11px] font-mono">
@@ -2071,17 +2135,24 @@ export function AIQuantChatView({ onQuickTrade }: { onQuickTrade?: (symbol: stri
             messages.map((m, idx) => (
               <div key={idx} className={clsx('rounded-2xl p-4 border', m.role === 'user' ? 'bg-blue-600 text-white border-blue-600 ml-8' : 'bg-slate-50/90 text-slate-800 border-slate-200 mr-4 space-y-3')}>
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] opacity-85 mb-1">
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold uppercase tracking-wider">{m.role === 'user' ? 'You' : 'Quant AI Agent'}</span>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-semibold uppercase tracking-wider">{m.role === 'user' ? 'You' : 'Chatbot AI Agent'}</span>
                     {m.role === 'assistant' && (
-                      <span className={clsx(
-                        'font-mono text-[10px] px-1.5 py-0.5 rounded border',
-                        m.agent_mode === 'autonomous_tool_calling'
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                          : 'bg-slate-100 text-slate-600 border-slate-200'
-                      )}>
-                        {m.agent_mode === 'autonomous_tool_calling' ? 'LIVE REACT AGENT' : 'OFFLINE FALLBACK'}
-                      </span>
+                      <>
+                        <span className={clsx(
+                          'font-mono text-[10px] px-1.5 py-0.5 rounded border',
+                          m.agent_mode === 'autonomous_tool_calling'
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-slate-100 text-slate-600 border-slate-200'
+                        )}>
+                          {m.agent_mode === 'autonomous_tool_calling' ? 'LIVE REACT AGENT' : 'OFFLINE FALLBACK'}
+                        </span>
+                        {m.delegated_to_agent && (
+                          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded border bg-indigo-50 text-indigo-700 border-indigo-200">
+                            Delegated → Stock &amp; Trading AI
+                          </span>
+                        )}
+                      </>
                     )}
                   </div>
                   {(m.tool_calls_trace?.length > 0 || m.tools_run?.length > 0) && (

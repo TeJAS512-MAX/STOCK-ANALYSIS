@@ -146,3 +146,120 @@ async def test_short_position_pnl_pct_is_positive_when_price_drops(broker: Paper
     assert len(positions) == 1
     assert positions[0]["pnl"] == pytest.approx(50.0)
     assert positions[0]["pnl_pct"] == pytest.approx(5.0)
+
+
+@pytest.mark.asyncio
+async def test_cnc_delivery_order_charges_brokerage_stt_and_dp_once_per_day() -> None:
+    b = PaperBroker(initial_capital=50_000.0)
+    buy_res = await b.place_order("INFY", "BUY", 4, "MARKET", price=1500.0, tag="swing_15d_cnc_auto")
+    assert buy_res["status"] == "FILLED"
+    assert buy_res["delivery_cnc"] is True
+    assert buy_res["dp_charge"] == 0.0
+    assert buy_res["charges_breakdown"]["brokerage"] == pytest.approx(20.0, abs=0.01)
+    assert buy_res["charges_breakdown"]["stt"] > 5.0
+
+    # Sell 2 shares -> deducts CDSL DP fee (Rs.23.60) + sell brokerage + STT + pro-rated buy fee
+    sell1 = await b.place_order("INFY", "SELL", 2, "MARKET", price=1550.0, tag="swing_15d_cnc_exit")
+    assert sell1["status"] == "FILLED"
+    assert sell1["dp_charge"] == pytest.approx(23.60, abs=0.01)
+
+    # Sell remaining 2 shares on same IST day -> no duplicate DP charge
+    sell2 = await b.place_order("INFY", "SELL", 2, "MARKET", price=1550.0, tag="swing_15d_cnc_exit")
+    assert sell2["status"] == "FILLED"
+    assert sell2["dp_charge"] == 0.0
+
+    acct = await b.get_account()
+    assert acct["total_dp_charges"] == pytest.approx(23.60, abs=0.01)
+    # Closed cash delta must reconcile cleanly with sum of net realized P&Ls
+    net_realized = sell1["realized_pnl"] + sell2["realized_pnl"]
+    assert (acct["total_equity"] - 50_000.0) == pytest.approx(net_realized, abs=0.08)
+
+
+@pytest.mark.asyncio
+async def test_cnc_cost_hurdle_guard_skips_uneconomic_micro_ticket(monkeypatch, tmp_path) -> None:
+    from intelligence import readiness, swing_alpha
+    from trading import bot_engine
+
+    ledger_path = tmp_path / "swing_cost_ledger.json"
+    monkeypatch.setattr(swing_alpha, "SWING_PAPER_LEDGER_PATH", ledger_path)
+    monkeypatch.setattr(readiness, "get_readiness_snapshot", lambda: {"swing_oos_ready": True})
+
+    async def q_fn(sym: str):
+        return {"symbol": sym, "ltp": 1900.0, "close": 1900.0, "timestamp": "2026-12-02T10:00:00+05:30"}
+
+    monkeypatch.setattr(bot_engine, "get_live_quote", q_fn)
+    monkeypatch.setattr(
+        swing_alpha,
+        "score_latest_swing_universe",
+        lambda capital: {
+            "status": "ok",
+            "as_of": "2026-12-01",
+            "nifty_above_sma200": True,
+            "all_ranked": [
+                {
+                    "symbol": "TCS",
+                    "rank": 1,
+                    "sector": "IT",
+                    "direction": "LONG",
+                    "core_eligible": True,
+                    "last_close": 1900.0,
+                    "suggested_budget_inr": 1900.0,
+                    "predicted_15d_gross_pct": 1.8,
+                    "predicted_15d_net_pct": 1.48,
+                    "rsi14": 52.0,
+                }
+            ],
+        },
+    )
+
+    eng = bot_engine.AITradingEngine()
+    eng.enforce_cnc_cost_hurdle = True
+    eng.broker = PaperBroker(initial_capital=20_000.0)
+    res = await eng.run_single_cycle(auto_strategy="swing_cnc")
+    assert res["swing_summary"]["entered"] == []
+    assert len(res["swing_summary"].get("skipped_cost", [])) == 1
+
+
+def test_nse_swing_session_and_holiday_quote_guards() -> None:
+    from datetime import datetime
+    import zoneinfo
+    from trading.bot_engine import _is_nse_swing_session_open, _is_quote_from_today_ist
+
+    ist = zoneinfo.ZoneInfo("Asia/Kolkata")
+    mon_open = datetime(2026, 11, 30, 10, 15, tzinfo=ist)
+    mon_close = datetime(2026, 11, 30, 15, 35, tzinfo=ist)
+    sat_open = datetime(2026, 11, 28, 11, 0, tzinfo=ist)
+
+    assert _is_nse_swing_session_open(mon_open) is True
+    assert _is_nse_swing_session_open(mon_close) is False
+    assert _is_nse_swing_session_open(sat_open) is False
+    assert _is_quote_from_today_ist("2026-11-30T10:05:00+05:30", mon_open) is True
+    assert _is_quote_from_today_ist("2026-11-29T15:30:00+05:30", mon_open) is False
+
+
+def test_resolve_swing_paper_tranche_respects_realized_pnls_after_fees(monkeypatch, tmp_path) -> None:
+    from intelligence import swing_alpha
+
+    ledger_path = tmp_path / "ledger.json"
+    monkeypatch.setattr(swing_alpha, "SWING_PAPER_LEDGER_PATH", ledger_path)
+    swing_alpha.record_swing_paper_tranche(
+        recommendations=[
+            {
+                "symbol": "ETERNAL",
+                "sector": "CONSUMER",
+                "last_close": 400.0,
+                "predicted_15d_net_pct": 1.8,
+                "suggested_qty": 1,
+                "suggested_budget_inr": 0.0,
+            }
+        ],
+        as_of="2026-11-30",
+        capital=20_000.0,
+    )
+    ledger = swing_alpha._load_ledger()
+    tid = ledger["tranches"][0]["tranche_id"]
+    # Even though exit price > entry price (408 > 400), after DP/brokerage net PnL is negative
+    resolved = swing_alpha.resolve_swing_paper_tranche(tid, {"ETERNAL": 408.0}, realized_pnls={"ETERNAL": -18.5})
+    assert resolved["positions"][0]["result"] == "loss"
+    assert resolved["positions"][0]["realized_pnl_inr"] == -18.5
+    assert resolved["summary"]["net_pnl_inr"] == -18.5

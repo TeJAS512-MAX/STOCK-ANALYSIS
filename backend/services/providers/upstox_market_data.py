@@ -149,13 +149,53 @@ def _get_headers() -> Dict[str, str]:
     }
 
 
+async def get_intraday_candles(
+    symbol: str,
+    interval: str = "30m",
+) -> List[Dict[str, Any]]:
+    """Fetch today's live intraday OHLCV candles from Upstox Intraday V2 API."""
+    normalized_symbol = symbol.upper()
+    instrument_key = (
+        INSTRUMENT_KEYS.get(normalized_symbol)
+        or MARKET_CONTEXT_INSTRUMENT_KEYS.get(normalized_symbol)
+    )
+    if not instrument_key:
+        raise ValueError(f"Unknown symbol: {symbol}. Add it to INSTRUMENT_KEYS.")
+
+    upstox_interval = INTERVAL_MAP.get(interval, "30minute")
+    if upstox_interval == "day":
+        return []
+    encoded_key = quote(instrument_key, safe="")
+    url = f"{UPSTOX_BASE}/historical-candle/intraday/{encoded_key}/{upstox_interval}"
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.get(url, headers=_get_headers())
+        if response.status_code == 400:
+            return []
+        response.raise_for_status()
+        data = response.json()
+
+    candles = [
+        {
+            "timestamp": c[0],
+            "open": float(c[1]),
+            "high": float(c[2]),
+            "low": float(c[3]),
+            "close": float(c[4]),
+            "volume": int(c[5]),
+        }
+        for c in (data.get("data", {}).get("candles", []) or [])
+    ]
+    return sorted(candles, key=lambda candle: candle["timestamp"])
+
+
 async def get_candles(
     symbol: str,
     interval: str = "5m",
     days_back: int = 5,
 ) -> List[Dict[str, Any]]:
     """
-    Fetch OHLCV candles from Upstox for a given symbol.
+    Fetch OHLCV candles from Upstox for a given symbol, merging today's live intraday
+    bars whenever an intraday interval is requested so real-time features stay current.
     Returns a list of dicts with keys: timestamp, open, high, low, close, volume
     """
     normalized_symbol = symbol.upper()
@@ -187,33 +227,49 @@ async def get_candles(
 
     url = f"{UPSTOX_BASE}/historical-candle/{instrument_key}/{upstox_interval}/{to_date}/{from_date}"
 
+    candles_raw = []
+    intraday_raw = []
     async with httpx.AsyncClient(timeout=10.0) as client:
         response = await client.get(url, headers=_get_headers())
         try:
             response.raise_for_status()
+            data = response.json()
+            candles_raw = data.get("data", {}).get("candles", []) or []
         except httpx.HTTPStatusError as exc:
-            if exc.response.status_code == 400:
-                # Upstox uses 400 for unavailable/unsupported candle windows.
-                # Treat it as an empty result so one symbol cannot abort a scan.
-                return []
-            raise
-        data = response.json()
+            if exc.response.status_code != 400:
+                raise
 
-    candles_raw = data.get("data", {}).get("candles", [])
-    # Upstox format: [timestamp, open, high, low, close, volume, oi]
-    candles = []
+        if upstox_interval in {"1minute", "5minute", "15minute", "30minute", "60minute"} and "PYTEST_CURRENT_TEST" not in os.environ:
+            try:
+                encoded_key = quote(instrument_key, safe="")
+                intra_url = f"{UPSTOX_BASE}/historical-candle/intraday/{encoded_key}/{upstox_interval}"
+                intra_resp = await client.get(intra_url, headers=_get_headers())
+                if intra_resp.status_code == 200:
+                    intraday_raw = intra_resp.json().get("data", {}).get("candles", []) or []
+            except Exception:
+                intraday_raw = []
+
+    by_ts: Dict[str, Dict[str, Any]] = {}
     for c in candles_raw:
-        candles.append({
+        by_ts[c[0]] = {
             "timestamp": c[0],
             "open":      float(c[1]),
             "high":      float(c[2]),
             "low":       float(c[3]),
             "close":     float(c[4]),
             "volume":    int(c[5]),
-        })
+        }
+    for c in intraday_raw:
+        by_ts[c[0]] = {
+            "timestamp": c[0],
+            "open":      float(c[1]),
+            "high":      float(c[2]),
+            "low":       float(c[3]),
+            "close":     float(c[4]),
+            "volume":    int(c[5]),
+        }
 
-    # Return in chronological order (oldest first)
-    return list(reversed(candles))
+    return [by_ts[ts] for ts in sorted(by_ts.keys())]
 
 
 async def get_daily_history_v3(
@@ -350,16 +406,37 @@ def compute_frac_diff(close: Any, d: float = 0.5, window: int = 10) -> Any:
 async def compute_features(symbol: str, interval: str = "5m") -> Dict[str, Any]:
     """
     Fetch live candles from Upstox and compute a full feature set for the AI.
-    Features: RSI (14), SMA (20), EMA (9/21), ATR (14), Volume Ratio, Momentum, VWAP.
+    Syncs the latest candle's close/high/low with Upstox live tick LTP when available
+    so indicators reflect real-time NSE prices accurately.
     """
     import pandas as pd
     import numpy as np
 
-    candles = await get_candles(symbol, interval=interval, days_back=5)
+    warmup_days = 15 if interval in {"15m", "30m", "60m"} else 5
+    candles = await get_candles(symbol, interval=interval, days_back=warmup_days)
+    if (not candles or len(candles) < 20) and warmup_days < 12 and "PYTEST_CURRENT_TEST" not in os.environ:
+        candles = await get_candles(symbol, interval=interval, days_back=12)
     if not candles:
         raise ValueError(f"No candle data returned for {symbol}. Market may be closed or token expired.")
     if len(candles) < 20:
         raise ValueError(f"Not enough candle data for {symbol} ({len(candles)} candles)")
+
+    live_ltp: float | None = None
+    quote_timestamp: str | None = None
+    if "PYTEST_CURRENT_TEST" not in os.environ and symbol.upper() not in MARKET_CONTEXT_INSTRUMENT_KEYS:
+        try:
+            q = await get_live_quote(symbol)
+            q_ltp = float(q.get("ltp") or 0.0)
+            if q_ltp > 0:
+                live_ltp = q_ltp
+                quote_timestamp = q.get("timestamp")
+                latest = dict(candles[-1])
+                latest["close"] = q_ltp
+                latest["high"] = max(float(latest.get("high", q_ltp)), q_ltp)
+                latest["low"] = min(float(latest.get("low", q_ltp)), q_ltp)
+                candles = [*candles[:-1], latest]
+        except Exception:
+            pass
 
     df = pd.DataFrame(candles)
     idx = len(df) - 1
@@ -520,6 +597,8 @@ async def compute_features(symbol: str, interval: str = "5m") -> Dict[str, Any]:
         "cusum_event":  cusum_last,
         "hour_ist":     hour_ist_val,
         "timestamp":    str(df['timestamp'].iloc[idx]),  # PIT compliance key
+        "live_ltp":     live_ltp if live_ltp is not None else float(close.iloc[idx]),
+        "quote_timestamp": quote_timestamp,
         "candle_count": len(candles),
         "source":       "Upstox Official API (Real-time NSE)",
         "interval":     interval,

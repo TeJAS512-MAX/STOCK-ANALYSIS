@@ -172,14 +172,37 @@ class AIDebateEngine:
         return obj
 
     def build_prompt(self, event: Dict[str, Any], symbol_context: Dict[str, Any], ml_probability: float) -> str:
+        lessons_block = ""
+        try:
+            from intelligence.online_learner import online_learner
+
+            lb = online_learner.recent_lessons_prompt_block(limit=4)
+            if lb:
+                lessons_block = f"\n{lb}"
+        except Exception:
+            lessons_block = ""
+
+        deep_str = ""
+        if symbol_context.get("deep_pred_15d_pct") is not None:
+            deep_str = (
+                f" | PyTorch15d={symbol_context.get('deep_pred_15d_pct'):+.2f}%"
+                f" Conf90=[{symbol_context.get('conformal_low_90_pct')}, {symbol_context.get('conformal_high_90_pct')}]"
+            )
+        swing_str = (
+            f" | Swing15dNet={symbol_context.get('predicted_15d_net_pct'):+.2f}%"
+            if symbol_context.get("predicted_15d_net_pct") is not None
+            else ""
+        )
         return (
             f"You are the CIO Arbiter for NSE systematic trading.\n"
-            f"Signal probability: {ml_probability * 100:.1f}% | Direction: {symbol_context.get('candidate_direction', 'LONG')}.\n"
+            f"ML Prob: {ml_probability * 100:.1f}% | Direction: {symbol_context.get('candidate_direction', 'LONG')}{swing_str}{deep_str}.\n"
             f"Symbol: {event.get('symbol', 'UNKNOWN')} | Type: {event.get('event_type', 'NONE')}\n"
-            f"Headline: {event.get('headline', 'NO_CATALYST')} | Source: {event.get('source', 'NONE')}\n"
+            f"Headline: {event.get('headline', 'NO_CATALYST')} | Macro: {symbol_context.get('macro_headline', 'NONE')} | Source: {event.get('source', 'NONE')}\n"
             f"Technicals: RSI={symbol_context.get('rsi', symbol_context.get('rsi14', 50))}, "
+            f"MACD_Hist={symbol_context.get('macd_hist', 0)}, BB%B={symbol_context.get('bb_pct_b', 0.5)}, "
             f"Ret5={symbol_context.get('return_5', 0):.2f}%, Ret20={symbol_context.get('return_20', symbol_context.get('ret_20', 0)):.2f}%, "
-            f"VolRatio={symbol_context.get('vol_ratio', 1.0):.2f}x\n"
+            f"VolRatio={symbol_context.get('vol_ratio', 1.0):.2f}x"
+            f"{lessons_block}\n"
             "Return strict JSON (keep text fields concise under 25 words; meta_confidence and impact_score MUST be floats strictly in [0.0, 1.0]) with keys: "
             "what_changed, is_material, expectation_gap, priced_in, "
             "bull_case, bear_case, invalidation_risk, meta_confidence, quant_alignment, sentiment_label, impact_score, final_decision."
@@ -605,6 +628,7 @@ class AIDebateEngine:
                 primary_model,
                 "gemini-3.5-flash-lite",
                 "gemini-flash-lite-latest",
+                "gemini-3.1-flash-lite",
                 "gemini-3-flash-preview",
             ]))
             body = json.dumps({
@@ -689,9 +713,15 @@ class AIDebateEngine:
         cand_dir = str(symbol_context.get("candidate_direction", symbol_context.get("direction", "LONG"))).upper()
 
         if not headline or headline == "NO_CATALYST":
-            # Flow-only fallback: require healthy technical conviction when no news exists
+            # Flow-only fallback: respect caller's calibrated ML threshold while guarding against overextended chasing
             stretched = (cand_dir == "LONG" and (rsi > 72.0 or ret20 > 15.0)) or (cand_dir == "SHORT" and (rsi < 28.0 or ret20 < -15.0))
-            decision = "TRADE" if (ml_probability >= 0.56 and not stretched) else ("TRADE" if ml_probability >= 0.40 and event.get("_legacy_threshold") else "NO_TRADE")
+            flow_floor = 0.56
+            if symbol_context.get("ml_threshold") is not None:
+                try:
+                    flow_floor = max(0.38, min(0.65, float(symbol_context["ml_threshold"])))
+                except (TypeError, ValueError):
+                    flow_floor = 0.56
+            decision = "TRADE" if (ml_probability >= flow_floor and not stretched) else ("TRADE" if ml_probability >= 0.40 and event.get("_legacy_threshold") else "NO_TRADE")
             if ml_probability >= 0.58 and not stretched:
                 decision = "TRADE"
             return {
@@ -911,8 +941,10 @@ class AIDebateEngine:
         event: Dict[str, Any],
         symbol_context: Dict[str, Any],
         ml_probability: float = 0.5,
+        *,
+        allow_llm_without_headline: bool = False,
     ) -> Dict[str, Any]:
-        """Analyze catalyst + technical context, calling live OpenAI LLM when configured or deterministic NLP otherwise."""
+        """Analyze catalyst + technical context, calling live LLM when configured or deterministic NLP otherwise."""
         if event.get("headline", "NO_CATALYST") == "NO_CATALYST" and event.get("live_mode", False):
             event["headline"] = self.fetch_live_news(event.get("symbol", "UNKNOWN"))
 
@@ -936,8 +968,10 @@ class AIDebateEngine:
         )
         allow_remote_llm = not os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("ALLOW_LIVE_LLM_IN_TESTS") == "1"
         allow_gemini_or_freemodel = bool((gemini_key or os.environ.get("FREEMODEL_API_KEY", "").strip()) and allow_remote_llm)
+        llm_available = bool(openai_key or allow_gemini_or_freemodel)
         prompt = self.build_prompt(event, symbol_context, ml_probability)
-        if has_real_headline and (openai_key or allow_gemini_or_freemodel):
+
+        if has_real_headline and llm_available:
             cache_key = (
                 f"{event.get('symbol', '')}|{headline}|"
                 f"{symbol_context.get('candidate_direction', 'LONG')}|{round(float(ml_probability), 2)}"
@@ -953,6 +987,22 @@ class AIDebateEngine:
                     cache_store[cache_key] = dict(llm_res)
                 return llm_res
             return self._no_trade_result("Catalyst LLM unavailable or returned invalid output.")
+
+        if allow_llm_without_headline and llm_available:
+            sw_key = round(float(symbol_context.get("predicted_15d_net_pct") or 0.0), 1)
+            rsi_key = round(float(symbol_context.get("rsi", symbol_context.get("rsi14", 50.0)) or 50.0), 0)
+            cache_key = f"QUANT|{event.get('symbol', '')}|{symbol_context.get('candidate_direction', 'LONG')}|{round(float(ml_probability), 2)}|{sw_key}|{rsi_key}"
+            cache_store = getattr(self, "_llm_cache", None)
+            if cache_store is not None and cache_key in cache_store:
+                return dict(cache_store[cache_key])
+            llm_res = self._validate_llm_response(self._optional_live_llm(prompt))
+            if llm_res is not None:
+                if cache_store is not None:
+                    if len(cache_store) >= 200:
+                        cache_store.clear()
+                    cache_store[cache_key] = dict(llm_res)
+                return llm_res
+
         return self.analyze_catalyst_deterministic(event, symbol_context, ml_probability)
 
 

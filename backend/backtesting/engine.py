@@ -440,7 +440,9 @@ def run_backtest(
                         continue
                 mock_event = {"headline": "NO_CATALYST"}
                 debate_res = ai_debate_engine.analyze_event(
-                    mock_event, {**f, "candidate_direction": best_dir}, ml_probability=prob
+                    mock_event,
+                    {**f, "candidate_direction": best_dir, "ml_threshold": ml_threshold},
+                    ml_probability=prob,
                 )
                 if debate_res.get("final_decision") != "TRADE":
                     continue

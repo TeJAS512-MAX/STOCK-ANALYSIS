@@ -158,7 +158,7 @@ def analyze_setup(
 
     analysis = ai_debate_engine.analyze_event(
         {"headline": "NO_CATALYST", "symbol": scored.get("symbol")},
-        scored,
+        {**scored, "ml_threshold": threshold},
         ml_probability=probability,
     )
     consensus = evaluate_ensemble_consensus(
@@ -392,6 +392,31 @@ async def answer_stock_question(
         except Exception:
             raw_ml_prob = None
 
+    # PyTorch TemporalAlphaPatchNet + Conformal Bounds + Online Fast-Learner
+    deep_entry: Dict[str, Any] = {}
+    try:
+        from intelligence.deep_quant_net import predict_deep_swing_for_universe
+
+        deep_all = await asyncio.to_thread(predict_deep_swing_for_universe)
+        deep_entry = deep_all.get(resolved_sym, {})
+    except Exception:
+        deep_entry = {}
+
+    online_adj: Dict[str, Any] = {"adjustment_pct": 0.0, "size_multiplier": 1.0, "cooldown_veto": False, "veto_reason": None}
+    if "PYTEST_CURRENT_TEST" not in os.environ:
+        try:
+            from intelligence.online_learner import online_learner
+            from trading.bot_engine import SYMBOL_SECTORS
+
+            online_adj = online_learner.adjust_prediction(
+                symbol=resolved_sym,
+                sector=SYMBOL_SECTORS.get(resolved_sym, "OTHER"),
+                regime="high_volatility" if float(features.get("volatility", 1.5)) >= 2.2 else "trending",
+                features={**features, **deep_entry},
+            )
+        except Exception:
+            pass
+
     from datetime import datetime, timedelta, timezone
 
     events = event_radar.fetch_recent_events(resolved_sym, include_simulated=False)
@@ -417,12 +442,30 @@ async def answer_stock_question(
             "event_type": "LIVE_NEWS" if live_hl != "NO_CATALYST" else "NONE",
             "source": "YahooFinanceLive" if live_hl != "NO_CATALYST" else "NONE",
         }
-    debate = await asyncio.to_thread(
-        ai_debate_engine.analyze_event,
-        ev,
-        {**scored_tech, "macro_headline": macro_events[0].get("headline", "") if macro_events else ""},
-        ml_probability=float(raw_ml_prob or 0.5),
-    )
+    debate_ctx = {
+        **scored_tech,
+        "macro_headline": macro_events[0].get("headline", "") if macro_events else "",
+        "predicted_15d_net_pct": pred_15d_net,
+        "deep_pred_15d_pct": deep_entry.get("deep_pred_15d_pct"),
+        "conformal_low_90_pct": deep_entry.get("conformal_low_90_pct"),
+        "conformal_high_90_pct": deep_entry.get("conformal_high_90_pct"),
+        "ml_threshold": ml_threshold,
+    }
+    if use_llm and "PYTEST_CURRENT_TEST" not in os.environ:
+        debate = await asyncio.to_thread(
+            ai_debate_engine.analyze_event,
+            ev,
+            debate_ctx,
+            ml_probability=float(raw_ml_prob or 0.5),
+            allow_llm_without_headline=True,
+        )
+    else:
+        debate = await asyncio.to_thread(
+            ai_debate_engine.analyze_event,
+            ev,
+            debate_ctx,
+            ml_probability=float(raw_ml_prob or 0.5),
+        )
     hl_text = str(ev.get("headline") or "")
     has_material_news = bool(
         hl_text != "NO_CATALYST"
@@ -432,7 +475,7 @@ async def answer_stock_question(
             or debate.get("final_decision") == "TRADE"
         )
     )
-    active_debate = debate if has_material_news else None
+    active_debate = debate if (has_material_news or (debate.get("final_decision") == "NO_TRADE" and debate.get("is_material"))) else None
 
     readiness = get_readiness_snapshot()
     swing_status = get_swing_status()
@@ -443,6 +486,7 @@ async def answer_stock_question(
         readiness.get("swing_oos_ready")
         and swing_entry is not None
         and (pred_15d_net or 0.0) > 0.0
+        and not bool(online_adj.get("cooldown_veto", False))
         and (active_debate is None or active_debate.get("final_decision") != "NO_TRADE")
     )
     eval_dir = cand_dir if cand_dir in ("LONG", "SHORT") else ("LONG" if (pred_15d_net or 0.0) > 0 else "NO_TRADE")
@@ -464,14 +508,15 @@ async def answer_stock_question(
 
     if swing_qualified_long and consensus["approved"] and eval_dir == "LONG":
         action = "BUY"
-        strategy_label = "15-Day Swing CNC Delivery (OOS Validated 8/8)"
+        strategy_label = "15-Day Swing CNC + PyTorch Conformal Blend (OOS Validated 8/8)"
         stop_loss = round(ltp * 0.92, 2) if ltp > 0 else 0.0
         target_gain_pct = max(2.0, float(pred_15d_gross or 2.0))
         target_price = round(ltp * (1.0 + target_gain_pct / 100.0), 2) if ltp > 0 else 0.0
         budget = float(swing_rec["suggested_budget_inr"]) if swing_rec else round(capital * (50.0 / 5.0 / 3.0) / 100.0, 2)
+        budget *= float(online_adj.get("size_multiplier", 1.0))
         qty = max(1, int(budget / ltp)) if (ltp > 0 and ltp <= capital * 0.10) else (int(budget / ltp) if ltp > 0 else 0)
         holding_horizon = "15 NSE trading sessions (trailing lock +0.5% activated at +6.0%)"
-    elif consensus["approved"] and cand_dir in ("LONG", "SHORT") and readiness.get("intraday_oos_ready"):
+    elif consensus["approved"] and cand_dir in ("LONG", "SHORT") and readiness.get("intraday_oos_ready") and not bool(online_adj.get("cooldown_veto", False)):
         action = "BUY" if cand_dir == "LONG" else "SELL"
         strategy_label = "Intraday 30m Momentum"
         exits = exit_engine.compute_exits(
@@ -535,6 +580,8 @@ async def answer_stock_question(
         "macd_hist": round(float(features.get("macd_hist", 0.0)), 3),
         "bb_pct_b": round(float(features.get("bb_pct_b", 0.5)), 3),
         "nifty_above_sma200": swing_scored.get("nifty_above_sma200"),
+        "deep_quant_pytorch": deep_entry or None,
+        "online_learning": online_adj,
         "ensemble": consensus,
         "news_headline": ev.get("headline", "NO_CATALYST"),
         "top_3_swing": [
@@ -547,15 +594,6 @@ async def answer_stock_question(
         if use_llm
         else None
     )
-
-    deep_entry: Dict[str, Any] = {}
-    try:
-        from intelligence.deep_quant_net import predict_deep_swing_for_universe
-
-        deep_all = await asyncio.to_thread(predict_deep_swing_for_universe)
-        deep_entry = deep_all.get(resolved_sym, {})
-    except Exception:
-        deep_entry = {}
 
     return {
         "query": query,
@@ -610,6 +648,7 @@ async def answer_stock_question(
             },
             "daily_direction": daily_status,
             "deep_quant_pytorch": deep_entry or None,
+            "online_learning": online_adj,
             "news_debate": {
                 "headline": ev.get("headline", "NO_CATALYST"),
                 "decision": debate.get("final_decision"),

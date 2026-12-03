@@ -101,3 +101,4 @@ backend/data/historical_candles*.json
 backend/data/paper_broker_state.json
 backend/data/swing_paper_ledger.json
 backend/data/finance_state.json
+backend/data/bot_runtime_state.json

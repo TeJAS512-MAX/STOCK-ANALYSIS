@@ -140,8 +140,10 @@ class MLQualityFilter:
         self.prefix = model_prefix
         
         self.models = {}
+        self.model_weights: dict[str, float] = {}
         self.scaler = StandardScaler()
         self.approval_threshold = 0.56
+        self.training_mode = "standard"
         
         self.feature_cols = list(SCALE_INVARIANT_FEATURE_COLS)
         
@@ -154,7 +156,7 @@ class MLQualityFilter:
             if scaler_path.exists():
                 self.scaler = joblib.load(scaler_path)
                 
-                for name in ["hgb", "rf", "et", "dnn", "xgb", "lgbm"]:
+                for name in ["hgb", "rf", "et", "dnn", "xgb", "lgbm", "pytorch_resnet"]:
                     mp = self.model_dir / f"{self.prefix}_{name}.joblib"
                     if mp.exists():
                         loaded = joblib.load(mp)
@@ -168,6 +170,12 @@ class MLQualityFilter:
                 if meta_path.exists():
                     metadata = json.loads(meta_path.read_text())
                     self.approval_threshold = float(metadata.get("approval_threshold", 0.56))
+                    self.training_mode = str(metadata.get("training_mode", "standard")).lower()
+                    raw_weights = metadata.get("model_weights")
+                    if isinstance(raw_weights, dict):
+                        self.model_weights = {
+                            str(k): float(v) for k, v in raw_weights.items() if k in self.models and float(v) > 0
+                        }
                     if isinstance(metadata.get("feature_cols"), list) and metadata["feature_cols"]:
                         self.feature_cols = list(metadata["feature_cols"])
                     
@@ -199,8 +207,11 @@ class MLQualityFilter:
             x = pd.DataFrame([values], columns=self.feature_cols)
             x_scaled = self.scaler.transform(x)
 
-            probs = [model.predict_proba(x_scaled)[0][1] for model in self.models.values()]
-            mean_prob = float(np.mean(probs))
+            probs_by_name = {
+                name: float(model.predict_proba(x_scaled)[0][1])
+                for name, model in self.models.items()
+            }
+            mean_prob = self._weighted_mean_scalar(probs_by_name)
             if mean_prob < self.approval_threshold:
                 return 0.0
 
@@ -209,14 +220,32 @@ class MLQualityFilter:
             print(f"ML predict error: {e}")
             return 0.0
 
+    def _normalized_weights(self, names: list[str]) -> np.ndarray:
+        weights_map = getattr(self, "model_weights", {}) or {}
+        raw = np.asarray(
+            [max(0.05, float(weights_map.get(n, 1.0))) for n in names],
+            dtype=float,
+        )
+        total = float(raw.sum())
+        return (raw / total) if total > 0 else np.full(len(names), 1.0 / max(1, len(names)))
+
+    def _weighted_mean_scalar(self, probs_by_name: dict[str, float]) -> float:
+        names = list(probs_by_name.keys())
+        weights = self._normalized_weights(names)
+        vals = np.asarray([probs_by_name[n] for n in names], dtype=float)
+        return float(np.dot(vals, weights))
+
     def predict_batch(self, frame: pd.DataFrame) -> np.ndarray:
-        """Vectorized raw mean probability estimation over a batch of feature rows."""
+        """Vectorized skill-weighted ensemble probability estimation over a batch of feature rows."""
         if not self.is_loaded or len(self.models) < 4 or frame.empty:
             return np.zeros(len(frame), dtype=float)
         working = frame.reindex(columns=self.feature_cols, fill_value=0.0).copy()
         working = working.apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0.0)
         x_scaled = self.scaler.transform(working)
-        probs = np.mean([model.predict_proba(x_scaled)[:, 1] for model in self.models.values()], axis=0)
+        names = list(self.models.keys())
+        weights = self._normalized_weights(names)
+        mat = np.stack([self.models[n].predict_proba(x_scaled)[:, 1] for n in names], axis=0)
+        probs = np.tensordot(weights, mat, axes=(0, 0))
         return np.asarray(probs, dtype=float)
 
     def train_on_backtest_data(
@@ -243,7 +272,13 @@ class MLQualityFilter:
         df = df.replace([np.inf, -np.inf], np.nan).dropna(subset=required_cols)
         if 'timestamp' in df.columns:
             df = df.sort_values('timestamp').reset_index(drop=True)
-        
+
+        # Keep chronological recency focus on huge multi-month intraday corpora
+        # so real-time regime adaptation stays sharp & training finishes fast on CPU.
+        max_rows = 120_000
+        if len(df) > max_rows:
+            df = df.tail(max_rows).reset_index(drop=True)
+
         if len(df) < 40:
             return False
 
@@ -265,38 +300,41 @@ class MLQualityFilter:
         X_validation_scaled = np.asarray(self.scaler.transform(validation_df[self.feature_cols]), dtype=np.float32)
 
         n_tr = len(X_train_scaled)
-        leaf_lg = max(4, min(40, n_tr // 40))
+        leaf_lg = max(4, min(45, n_tr // 40))
         leaf_rf = max(2, min(25, n_tr // 50))
-        pos_cnt = int((y_train == 1).sum())
-        neg_cnt = int((y_train == 0).sum())
-        pos_weight = (neg_cnt / max(1, pos_cnt)) if mode == "standard" else 1.0
-        class_weight = "balanced" if mode == "standard" else None
+        # Keep true posterior P(win|x) consistent across tree GBDTs, MLP, and PyTorch ResNet
+        # rather than mixing class_weight="balanced" (~0.50) with unweighted DNN (~0.29).
+        pos_weight = 1.0
+        class_weight = None
         cpu_threads = os.cpu_count() or 4
 
         def _build_models(n_samples: int) -> tuple[dict[str, Any], bool]:
-            l_lg = max(4, min(40, n_samples // 40))
+            l_lg = max(4, min(45, n_samples // 40))
             l_rf = max(2, min(25, n_samples // 50))
+            tree_jobs = max(2, min(8, cpu_threads))
+            n_forest = 150 if n_samples >= 20_000 else 220
             models: dict[str, Any] = {
                 "hgb": HistGradientBoostingClassifier(
-                    class_weight=class_weight, max_iter=260, max_depth=6,
-                    min_samples_leaf=l_lg, l2_regularization=2.0, random_state=42,
+                    class_weight=class_weight, max_iter=240, max_depth=5,
+                    learning_rate=0.04, max_leaf_nodes=23,
+                    min_samples_leaf=l_lg, l2_regularization=4.0, random_state=42,
                 ),
                 "rf": RandomForestClassifier(
-                    class_weight=class_weight, n_estimators=240, max_depth=10,
-                    min_samples_leaf=l_rf, random_state=42, n_jobs=-1,
+                    class_weight=class_weight, n_estimators=n_forest, max_depth=9,
+                    min_samples_leaf=l_rf, random_state=42, n_jobs=tree_jobs,
                 ),
                 "et": ExtraTreesClassifier(
-                    class_weight=class_weight, n_estimators=240, max_depth=10,
-                    min_samples_leaf=l_rf, random_state=42, n_jobs=-1,
+                    class_weight=class_weight, n_estimators=n_forest, max_depth=9,
+                    min_samples_leaf=l_rf, random_state=42, n_jobs=tree_jobs,
                 ),
                 "dnn": MLPClassifier(
-                    hidden_layer_sizes=(128, 64, 32) if n_samples >= 5000 else (64, 32),
-                    max_iter=120,
+                    hidden_layer_sizes=(96, 48) if n_samples >= 5000 else (64, 32),
+                    max_iter=55 if n_samples >= 20_000 else 120,
                     n_iter_no_change=5,
                     tol=1e-3,
-                    batch_size=max(16, min(512, n_samples // 4)),
+                    batch_size=max(16, min(1024, n_samples // 8)),
                     early_stopping=n_samples >= 50,
-                    alpha=0.01,
+                    alpha=0.02,
                     random_state=42,
                 ),
             }
@@ -309,50 +347,91 @@ class MLQualityFilter:
                     )
                     probe.fit(X_train_scaled[:min(64, n_tr)], y_train.iloc[:min(64, n_tr)])
                     models["xgb"] = xgb.XGBClassifier(
-                        n_estimators=320, max_depth=5, learning_rate=0.04,
-                        subsample=0.85, colsample_bytree=0.85, reg_lambda=3.0,
-                        min_child_weight=max(1, min(15, n_samples // 120)),
+                        n_estimators=320, max_depth=4, learning_rate=0.035,
+                        subsample=0.85, colsample_bytree=0.80, reg_lambda=5.0,
+                        min_child_weight=max(1, min(25, n_samples // 100)),
                         scale_pos_weight=pos_weight, tree_method="gpu_hist",
                         predictor="gpu_predictor", gpu_id=0, random_state=42, eval_metric="logloss",
                     )
                     gpu_enabled = True
                 except Exception:
                     models["xgb"] = xgb.XGBClassifier(
-                        n_estimators=280, max_depth=5, learning_rate=0.04,
-                        subsample=0.85, colsample_bytree=0.85, reg_lambda=3.0,
-                        min_child_weight=max(1, min(15, n_samples // 120)),
+                        n_estimators=240, max_depth=4, learning_rate=0.04,
+                        subsample=0.85, colsample_bytree=0.80, reg_lambda=5.0,
+                        min_child_weight=max(1, min(25, n_samples // 100)),
                         scale_pos_weight=pos_weight, tree_method="hist",
-                        n_jobs=-1, random_state=42, eval_metric="logloss",
+                        n_jobs=tree_jobs, random_state=42, eval_metric="logloss",
                     )
             if lgb is not None and n_samples >= 60:
                 models["lgbm"] = lgb.LGBMClassifier(
-                    n_estimators=300, max_depth=5, num_leaves=23, learning_rate=0.04,
-                    subsample=0.85, subsample_freq=1, colsample_bytree=0.85,
-                    reg_lambda=3.0, min_child_samples=l_lg, class_weight=class_weight,
-                    n_jobs=-1, random_state=42, verbose=-1,
+                    n_estimators=260, max_depth=4, num_leaves=15, learning_rate=0.04,
+                    subsample=0.85, subsample_freq=1, colsample_bytree=0.80,
+                    reg_lambda=5.0, min_child_samples=l_lg, class_weight=class_weight,
+                    n_jobs=tree_jobs, random_state=42, verbose=-1,
                 )
+            if n_samples >= 500:
+                try:
+                    from intelligence.deep_quant_net import SklearnDeepIntradayClassifier
+
+                    models["pytorch_resnet"] = SklearnDeepIntradayClassifier(
+                        epochs=6 if n_samples >= 20_000 else 10,
+                        batch_size=2048 if n_samples >= 10_000 else 1024,
+                        lr=3e-3,
+                        hidden=128,
+                        pos_weight=1.0,
+                        seed=42,
+                    )
+                except Exception:
+                    pass
             return models, gpu_enabled
 
         self.models, gpu_used = _build_models(n_tr)
-        for name, model in self.models.items():
-            model.fit(X_train_scaled, y_train)
+        # Use threading backend so scikit-learn forests never deadlock loky subprocesses after PyTorch OpenMP init on Windows.
+        with joblib.parallel_backend("threading"):
+            for name, model in self.models.items():
+                model.fit(X_train_scaled, y_train)
 
-        validation_probabilities = np.mean(
-            [model.predict_proba(X_validation_scaled)[:, 1] for model in self.models.values()],
-            axis=0,
-        )
         validation_target = validation_df["target"].to_numpy()
+        val_probs_by_model: dict[str, np.ndarray] = {
+            name: np.clip(model.predict_proba(X_validation_scaled)[:, 1], 1e-5, 1.0 - 1e-5)
+            for name, model in self.models.items()
+        }
+        # Weight ensemble members by chronological validation log-loss sharpness
+        # so stronger architectures gain authority over weaker ones automatically.
+        val_losses: dict[str, float] = {}
+        for name, vp in val_probs_by_model.items():
+            ll = float(-np.mean(validation_target * np.log(vp) + (1.0 - validation_target) * np.log(1.0 - vp)))
+            val_losses[name] = ll
+        min_ll = min(val_losses.values()) if val_losses else 0.5
+        raw_weights = {
+            name: float(np.clip(np.exp(-6.0 * (ll - min_ll)), 0.35, 3.0))
+            for name, ll in val_losses.items()
+        }
+        w_sum = sum(raw_weights.values()) or 1.0
+        self.model_weights = {name: round(w / w_sum, 4) for name, w in raw_weights.items()}
+
+        names_order = list(val_probs_by_model.keys())
+        w_vec = self._normalized_weights(names_order)
+        validation_probabilities = np.tensordot(
+            w_vec,
+            np.stack([val_probs_by_model[n] for n in names_order], axis=0),
+            axes=(0, 0),
+        )
 
         # Calibrate approval threshold strictly on chronological validation set.
-        # Restrict standard balanced mode to high-conviction >= 0.58 so round-trip
-        # slippage, brokerage (~0.20%), and overnight gap slippage do not erode signals.
+        # For 2.5 ATR TP / 1.5 ATR SL after ~0.25R slippage+fees, break-even win rate is ~43.8%.
+        # Prefer precision-edge thresholds (>= 47% WR) so choppy regimes don't overwhelm EV.
         candidate_thresholds = (
-            (0.58, 0.59, 0.60, 0.62, 0.64, 0.66)
+            (0.47, 0.49, 0.51, 0.53, 0.55, 0.58, 0.60, 0.62)
             if mode == "standard"
-            else (0.37, 0.39, 0.41, 0.45)
+            else (
+                (0.42, 0.44, 0.46, 0.48, 0.50, 0.52, 0.54, 0.56)
+                if len(validation_df) >= 200
+                else (0.37, 0.39, 0.41, 0.45, 0.48)
+            )
         )
-        min_signals = 10 if len(validation_df) >= 1000 else 5
-        best_threshold = 0.60 if mode == "standard" else candidate_thresholds[0]
+        min_signals = max(15, int(len(validation_df) * 0.0015)) if len(validation_df) >= 2000 else 5
+        best_threshold = 0.52 if mode == "standard" else 0.46
         best_score = float("-inf")
         best_fallback_er = float("-inf")
         best_fallback_th = best_threshold
@@ -363,15 +442,16 @@ class MLQualityFilter:
                 continue
             win_rate_sel = float(validation_target[selected].mean())
             expected_r = win_rate_sel * 2.5 - (1.0 - win_rate_sel) * 1.5 - 0.25
-            total_utility = expected_r * np.log1p(count)
-            if th >= 0.60 and expected_r > best_fallback_er:
+            min_wr_gate = 0.47 if len(validation_df) >= 200 else 0.0
+            total_utility = (expected_r ** 1.25) * np.sqrt(count) if (expected_r > 0 and win_rate_sel >= min_wr_gate) else float("-inf")
+            if expected_r > best_fallback_er:
                 best_fallback_er = expected_r
                 best_fallback_th = float(th)
-            if expected_r > 0 and total_utility > best_score:
+            if expected_r > 0 and win_rate_sel >= min_wr_gate and total_utility > best_score:
                 best_score = total_utility
                 best_threshold = float(th)
 
-        if best_score == float("-inf") and mode == "standard":
+        if best_score == float("-inf"):
             best_threshold = best_fallback_th
 
         threshold = best_threshold
@@ -383,15 +463,17 @@ class MLQualityFilter:
         self.scaler.fit(X)
         X_scaled = np.asarray(self.scaler.transform(X), dtype=np.float32)
         self.models, gpu_used = _build_models(len(X_scaled))
-        for name, model in self.models.items():
-            model.fit(X_scaled, y)
-            if hasattr(model, "n_jobs"):
-                model.n_jobs = 1
-            if name == "xgb":
-                force_xgb_cpu_inference(model)
+        with joblib.parallel_backend("threading"):
+            for name, model in self.models.items():
+                model.fit(X_scaled, y)
+                if hasattr(model, "n_jobs"):
+                    model.n_jobs = 1
+                if name == "xgb":
+                    force_xgb_cpu_inference(model)
 
         self.is_loaded = True
         self.approval_threshold = threshold
+        self.training_mode = mode
 
         # Save
         joblib.dump(self.scaler, self.model_dir / f"{self.prefix}_scaler.joblib")
@@ -404,6 +486,8 @@ class MLQualityFilter:
             "training_mode": mode,
             "feature_cols": self.feature_cols,
             "models": list(self.models.keys()),
+            "model_weights": self.model_weights,
+            "validation_log_losses": {k: round(v, 4) for k, v in val_losses.items()},
             "hardware_acceleration": {
                 "cpu_threads": cpu_threads,
                 "gpu_cuda_used": gpu_used,

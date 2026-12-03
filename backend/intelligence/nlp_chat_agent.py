@@ -195,46 +195,9 @@ def parse_financial_nlp(
 
 def _compute_counterfactual(oracle: Dict[str, Any], deep_info: Dict[str, Any] | None) -> Dict[str, Any]:
     """Compute exact blockers and what numerical change flips NO_TRADE -> BUY."""
-    verdict = str(oracle.get("verdict", "NO_TRADE"))
-    reasons: list[str] = []
-    flip_conditions: list[str] = []
+    from intelligence.stock_trading_agent import stock_trading_agent
 
-    sw = oracle.get("models", {}).get("swing_15d", {})
-    ml = oracle.get("models", {}).get("intraday_ml", {})
-    news = oracle.get("models", {}).get("news_debate", {})
-    ens = oracle.get("ensemble", {})
-
-    net_15d = sw.get("predicted_15d_net_pct")
-    if net_15d is not None and float(net_15d) <= 0.0:
-        need = round(0.01 - float(net_15d), 2)
-        reasons.append(f"15d net forecast is {net_15d:+.2f}% (needs > 0.00% after 0.32% CNC cost)")
-        flip_conditions.append(f"15d Swing alpha improves by at least +{need:.2f}%")
-
-    if str(news.get("decision", "")).upper() == "NO_TRADE" and ens.get("pillar_votes", {}).get("news") == "VETO":
-        reasons.append(f"News Intelligence vetoed: {news.get('bear_case') or news.get('headline')}")
-        flip_conditions.append("Adverse news catalyst clears or material positive filing offsets risk")
-
-    raw_prob = ml.get("raw_probability")
-    ml_th = float(ml.get("approval_threshold") or 0.66)
-    if raw_prob is not None and float(raw_prob) < ml_th:
-        gap = round((ml_th - float(raw_prob)) * 100.0, 1)
-        reasons.append(f"Intraday 6-model ML prob {float(raw_prob)*100:.1f}% is below {ml_th*100:.0f}% threshold")
-        flip_conditions.append(f"Intraday ML conviction rises +{gap:.1f}pp (plus OOS 95% CI > 0 gate)")
-
-    if deep_info and deep_info.get("uncertainty_abstain"):
-        reasons.append(f"PyTorch Conformal 90% interval width {deep_info['conformal_width_90_pct']}% exceeds risk band")
-        flip_conditions.append("Conformal uncertainty width tightens below 22.0%")
-
-    if verdict == "BUY":
-        reasons = ["All required 4-pillar ensemble and OOS Swing gates currently pass."]
-        flip_conditions = [f"Setup breaks to NO_TRADE if stop-loss Rs.{oracle.get('levels', {}).get('stop_loss_inr')} hits or adverse catalyst breaks"]
-
-    return {
-        "symbol": oracle.get("symbol"),
-        "current_verdict": verdict,
-        "blockers": reasons or ["Insufficient multi-pillar quorum evidence."],
-        "flip_conditions": flip_conditions or ["Wait for positive Swing rank or confirmed intraday ML breakout."],
-    }
+    return stock_trading_agent.compute_counterfactual(oracle, deep_info)
 
 
 def _compose_deterministic_chat_reply(
@@ -434,6 +397,7 @@ _AGENT_TOOL_DECLARATIONS: List[Dict[str, Any]] = [
                 "include_swing": {"type": "BOOLEAN", "description": "Retrain 15-day CNC Swing ensemble (default true)."},
                 "include_pytorch": {"type": "BOOLEAN", "description": "Retrain PyTorch TemporalAlphaPatchNet + Conformal (default true)."},
                 "epochs": {"type": "INTEGER", "description": "Training epochs for PyTorch TemporalAlphaPatchNet (default 12)."},
+                "training_mode": {"type": "STRING", "description": "Set to 'aggressive' for high-responsiveness intraday/swing calibration, or 'standard' (default)."},
             },
         },
     },
@@ -457,11 +421,73 @@ _AGENT_TOOL_DECLARATIONS: List[Dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "get_learning_and_mistakes_report",
+        "description": (
+            "Inspect the persistent Fast Online Learner memory: adaptive Swing vs PyTorch ensemble weights, "
+            "per-symbol mistake penalties/cooldowns, regime expectancy, and distilled LLM post-mortem lessons."
+        ),
+        "parameters": {"type": "OBJECT", "properties": {}},
+    },
+    {
+        "name": "reset_paper_portfolio",
+        "description": (
+            "Reset the simulated PaperBroker capital (e.g., 20000 INR) cleanly, closing paper positions and resetting open swing ledger."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "initial_capital": {"type": "NUMBER", "description": "Starting paper capital in INR (e.g. 20000)."},
+                "clear_ledger": {"type": "BOOLEAN", "description": "Whether to clear open swing ledger tranches (default true)."},
+            },
+            "required": ["initial_capital"],
+        },
+    },
+    {
+        "name": "run_paper_money_arena_training",
+        "description": (
+            "Train & evaluate the AI strictly out-of-sample on unseen real Upstox NSE market days with PaperBroker "
+            "(20000 INR default), measuring Static vs Online-Learning AI profit, win rate, LLM mistake lessons, and intraday tribunal returns."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "initial_capital": {"type": "NUMBER", "description": "Paper capital per arena wallet (default 20000)."},
+                "arena_sessions": {"type": "INTEGER", "description": "Unseen trading sessions to replay (default 120)."},
+                "ml_mode": {"type": "STRING", "description": "'aggressive' (default) or 'standard'."},
+            },
+        },
+    },
 ]
 
 
 class TradingChatAgent:
-    """Multi-turn Agentic Financial NLP Chat orchestrating ReAct LLM tool-calling + PyTorch/ML/Risk tools."""
+    """Agent 2: Conversational Financial Chatbot AI Agent delegating stock/trading actions to StockTradingAgent."""
+
+    AGENT_ID = "chatbot_agent"
+    AGENT_NAME = "Financial Chatbot AI Agent"
+    ROLE = (
+        "Multi-turn Conversational Q&A, Financial Explanations & Tool Delegation "
+        "to Agent 1 (Financial Stock & Trading AI Agent)"
+    )
+
+    def get_status(self) -> Dict[str, Any]:
+        return {
+            "agent_id": self.AGENT_ID,
+            "agent_name": self.AGENT_NAME,
+            "role": self.ROLE,
+            "delegates_to": "stock_trading_agent",
+            "active_sessions": len(_CHAT_SESSIONS),
+            "tool_count": len(_AGENT_TOOL_DECLARATIONS),
+            "capabilities": [
+                "multi_turn_conversation_memory",
+                "react_tool_calling",
+                "conformal_uncertainty_explanation",
+                "counterfactual_reasoning",
+                "stock_comparison_summary",
+                "delegated_stock_and_trading_actions",
+            ],
+        }
 
     def get_history(self, session_id: str) -> List[Dict[str, Any]]:
         return list(_CHAT_SESSIONS.get(session_id, {}).get("history", []))
@@ -480,8 +506,9 @@ class TradingChatAgent:
         from intelligence.deep_quant_net import get_deep_quant_status, predict_deep_swing_for_universe
         from intelligence.event_radar import event_radar
         from intelligence.readiness import get_readiness_snapshot
+        from intelligence.stock_trading_agent import stock_trading_agent
         from intelligence.swing_alpha import score_latest_swing_universe
-        from services.providers.upstox_market_data import INSTRUMENT_KEYS, get_live_quote
+        from services.providers.upstox_market_data import INSTRUMENT_KEYS
         from trading.bot_engine import engine as trading_engine
 
         sess = _CHAT_SESSIONS.get(session_id)
@@ -493,6 +520,13 @@ class TradingChatAgent:
             _CHAT_SESSIONS[session_id] = sess
 
         default_cap = round(float(get_settings().paper_trading_initial_capital), 2)
+        if "PYTEST_CURRENT_TEST" not in os.environ:
+            try:
+                if trading_engine.broker is not None and getattr(trading_engine.broker, "is_paper", True):
+                    acct_live = await trading_engine.broker.get_account()
+                    default_cap = round(float(acct_live.get("total_equity") or acct_live.get("initial_capital") or default_cap), 2)
+            except Exception:
+                pass
         if not sess.get("last_capital"):
             sess["last_capital"] = default_cap
 
@@ -513,8 +547,7 @@ class TradingChatAgent:
         observed_symbols: list[str] = list(symbols)
 
         def _norm_sym(raw_sym: str) -> str:
-            s = str(raw_sym or "").strip().upper()
-            return "ETERNAL" if s == "ZOMATO" and "ETERNAL" in INSTRUMENT_KEYS else s
+            return stock_trading_agent.norm_symbol(raw_sym)
 
         async def _execute_agent_tool(tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
             if tool_name == "get_live_nse_quote":
@@ -523,10 +556,7 @@ class TradingChatAgent:
                     tools_run.append("live_quote_feed")
                 if sym_u not in observed_symbols and sym_u in INSTRUMENT_KEYS:
                     observed_symbols.append(sym_u)
-                try:
-                    return await get_live_quote(sym_u)
-                except Exception as exc:
-                    return {"symbol": sym_u, "error": str(exc)}
+                return await stock_trading_agent.get_live_quote(sym_u)
 
             if tool_name == "analyze_nse_stock_setup":
                 sym_u = _norm_sym(args.get("symbol") or (symbols[0] if symbols else "")) or None
@@ -536,10 +566,15 @@ class TradingChatAgent:
                     tools_run.append("unified_quant_oracle")
                 if "pytorch_temporal_conformal_net" not in tools_run:
                     tools_run.append("pytorch_temporal_conformal_net")
-                oracle = await answer_stock_question(message, symbol=sym_u, exchange=ex_arg, capital=cap_arg, use_llm=False)
-                deep_map = await asyncio.to_thread(predict_deep_swing_for_universe)
-                dq = deep_map.get(oracle["symbol"])
-                cf = _compute_counterfactual(oracle, dq)
+                analysis = await stock_trading_agent.analyze_stock_setup(
+                    message,
+                    symbol=sym_u,
+                    exchange=ex_arg,
+                    capital=cap_arg,
+                )
+                oracle = analysis["oracle"]
+                dq = analysis["deep_quant_pytorch"]
+                cf = analysis["counterfactual"]
                 results["primary_oracle"] = oracle
                 if dq:
                     results["primary_deep_quant"] = dq
@@ -576,36 +611,29 @@ class TradingChatAgent:
             if tool_name == "get_pytorch_conformal_prediction":
                 if "pytorch_temporal_conformal_net" not in tools_run:
                     tools_run.append("pytorch_temporal_conformal_net")
-                deep_map = await asyncio.to_thread(predict_deep_swing_for_universe)
-                dq_st = get_deep_quant_status()
+                dq_res = await stock_trading_agent.get_pytorch_conformal(args.get("symbol") or None)
+                dq_st = dq_res["status"]
                 results["deep_quant_status"] = dq_st
-                sym_u = _norm_sym(args.get("symbol") or "")
-                if sym_u and sym_u in deep_map:
-                    dq = deep_map[sym_u]
+                if dq_res.get("prediction") is not None:
+                    dq = dq_res["prediction"]
+                    sym_u = str(dq_res.get("symbol") or dq.get("symbol") or "")
                     cards["deep_quant_conformal"] = dq
                     results["primary_deep_quant"] = dq
-                    if sym_u not in observed_symbols:
+                    if sym_u and sym_u not in observed_symbols:
                         observed_symbols.append(sym_u)
                     return {"status": dq_st, "prediction": dq}
-                top_deep = sorted(deep_map.values(), key=lambda x: x.get("deep_pred_15d_pct", 0.0), reverse=True)[:5]
-                return {"status": dq_st, "top_5_predictions": top_deep}
+                return {"status": dq_st, "top_5_predictions": dq_res.get("top_5_predictions", [])}
 
             if tool_name == "get_top_swing_opportunities":
                 if "swing_15d_cnc_ranker" not in tools_run:
                     tools_run.append("swing_15d_cnc_ranker")
                 cap_arg = float(args.get("capital") or capital)
                 lim = max(1, min(int(args.get("limit") or 5), 10))
-                sw = await asyncio.to_thread(score_latest_swing_universe, capital=cap_arg)
-                picks = (sw.get("recommendations") or [])[:lim]
+                sw = await stock_trading_agent.get_top_swing_opportunities(capital=cap_arg, limit=lim)
+                picks = sw.get("recommendations") or []
                 results["top_picks"] = picks
                 cards["top_picks"] = picks
-                return {
-                    "as_of": sw.get("as_of"),
-                    "stale_days": sw.get("stale_days"),
-                    "nifty_above_sma200": sw.get("nifty_above_sma200"),
-                    "nifty_above_sma50": sw.get("nifty_above_sma50"),
-                    "recommendations": picks,
-                }
+                return sw
 
             if tool_name == "compare_nse_stocks":
                 if "multi_stock_quant_comparator" not in tools_run:
@@ -614,44 +642,15 @@ class TradingChatAgent:
                     tools_run.append("pytorch_temporal_conformal_net")
                 cap_arg = float(args.get("capital") or capital)
                 raw_syms = args.get("symbols") or symbols or ["RELIANCE", "TCS"]
-                target_syms = [_norm_sym(s) for s in raw_syms if _norm_sym(s) in INSTRUMENT_KEYS][:4]
-                if len(target_syms) < 2:
-                    sw = await asyncio.to_thread(score_latest_swing_universe, capital=cap_arg)
-                    for r in sw.get("all_ranked", []):
-                        cand_s = str(r["symbol"]).upper()
-                        if cand_s not in target_syms:
-                            target_syms.append(cand_s)
-                        if len(target_syms) >= 3:
-                            break
-                deep_map = await asyncio.to_thread(predict_deep_swing_for_universe)
-                oracles = await asyncio.gather(*(
-                    answer_stock_question(f"Analyze {s}", symbol=s, exchange=ex_u, capital=cap_arg, use_llm=False)
-                    for s in target_syms
-                ))
-                comp_rows = []
-                for o in oracles:
-                    s = o["symbol"]
+                comp_rows = await stock_trading_agent.compare_stocks(
+                    raw_syms,
+                    exchange=ex_u,
+                    capital=cap_arg,
+                )
+                for row in comp_rows:
+                    s = row["symbol"]
                     if s not in observed_symbols:
                         observed_symbols.append(s)
-                    dq = deep_map.get(s, {})
-                    sw_m = o["models"]["swing_15d"]
-                    ml_m = o["models"]["intraday_ml"]
-                    comp_rows.append({
-                        "symbol": s,
-                        "verdict": o["verdict"],
-                        "ltp": o["levels"]["entry_price_inr"],
-                        "stop_loss": o["levels"]["stop_loss_inr"],
-                        "target": o["levels"]["target_price_inr"],
-                        "suggested_qty": o["levels"]["suggested_qty"],
-                        "swing_rank": sw_m.get("rank"),
-                        "swing_15d_net_pct": sw_m.get("predicted_15d_net_pct"),
-                        "deep_pred_15d_pct": dq.get("deep_pred_15d_pct"),
-                        "conformal_low_90_pct": dq.get("conformal_low_90_pct"),
-                        "conformal_high_90_pct": dq.get("conformal_high_90_pct"),
-                        "conformal_width_90_pct": dq.get("conformal_width_90_pct"),
-                        "ml_prob_pct": round(float(ml_m["raw_probability"]) * 100.0, 1) if ml_m.get("raw_probability") is not None else None,
-                        "rsi": o["technicals"]["rsi"],
-                    })
                 results["comparison_table"] = comp_rows
                 cards["comparison_table"] = comp_rows
                 return {"comparison": comp_rows}
@@ -660,49 +659,21 @@ class TradingChatAgent:
                 sym_u = _norm_sym(args.get("symbol") or (symbols[0] if symbols else "NIFTY50"))
                 if "live_news_sentiment_agent" not in tools_run:
                     tools_run.append("live_news_sentiment_agent")
-                live_items = await asyncio.to_thread(ai_debate_engine.fetch_live_headlines, sym_u, 3)
-                radar_items = event_radar.fetch_recent_events(sym_u, include_simulated=False)[:2]
-                seen_hl: set[str] = set()
-                news_rows = []
-                for src_item in live_items + radar_items:
-                    hl = str(src_item.get("headline") or "").strip()
-                    if not hl or hl in seen_hl:
-                        continue
-                    seen_hl.add(hl)
-                    news_rows.append({
-                        "symbol": sym_u,
-                        "headline": hl,
-                        "source": src_item.get("source"),
-                        "published_at": src_item.get("published_at"),
-                        "nlp": score_financial_text_nlp(hl),
-                    })
+                news_res = await stock_trading_agent.get_news_and_sentiment(
+                    sym_u,
+                    scorer=score_financial_text_nlp,
+                )
+                news_rows = news_res.get("headlines") or []
                 results["news_nlp"] = news_rows
                 cards["news_nlp"] = news_rows
-                return {"symbol": sym_u, "headlines": news_rows}
+                return news_res
 
             if tool_name == "get_portfolio_and_performance":
                 if "portfolio_and_learning_audit" not in tools_run:
                     tools_run.append("portfolio_and_learning_audit")
-                pm = trading_engine.get_performance_metrics()
-                eq = capital
-                cash = capital
-                positions: list[dict[str, Any]] = []
-                try:
-                    broker = trading_engine.broker
-                    if broker is not None:
-                        acct = await broker.get_account()
-                        positions = await broker.get_positions()
-                        eq = float(acct.get("total_equity", capital))
-                        cash = float(acct.get("cash", capital))
-                except Exception:
-                    pass
-                port_snap = {
-                    "equity": round(eq, 2),
-                    "cash": round(cash, 2),
-                    "open_positions_count": len(positions),
-                    "positions": positions[:10],
-                    "performance_metrics": pm,
-                }
+                port_snap = await stock_trading_agent.get_portfolio_and_performance(
+                    default_capital=capital,
+                )
                 results["portfolio"] = port_snap
                 cards["portfolio"] = port_snap
                 return port_snap
@@ -710,8 +681,9 @@ class TradingChatAgent:
             if tool_name == "get_system_readiness_and_oos_gates":
                 if "oos_readiness_gates" not in tools_run:
                     tools_run.append("oos_readiness_gates")
-                rd = get_readiness_snapshot()
-                dq_st = get_deep_quant_status()
+                gate_res = await stock_trading_agent.get_readiness_and_gates()
+                rd = gate_res["readiness"]
+                dq_st = gate_res["deep_quant_status"]
                 results["readiness"] = rd
                 results["deep_quant_status"] = dq_st
                 cards["readiness"] = {
@@ -737,14 +709,16 @@ class TradingChatAgent:
             if tool_name == "train_models_with_live_upstox_data":
                 if "live_training_pipeline" not in tools_run:
                     tools_run.append("live_training_pipeline")
-                from intelligence.training_pipeline import run_live_training_pipeline
-
-                train_res = await run_live_training_pipeline(
+                mode_arg = str(args.get("training_mode") or "standard").strip().lower()
+                t_mode = "aggressive" if mode_arg == "aggressive" else "standard"
+                train_res = await stock_trading_agent.retrain_models(
                     days_back=max(5, int(args.get("days_back") or 60)),
                     full_refresh=bool(args.get("full_refresh", False)),
                     include_swing=bool(args.get("include_swing", True)),
                     include_pytorch=bool(args.get("include_pytorch", True)),
                     epochs=max(1, min(50, int(args.get("epochs") or 12))),
+                    refresh_intraday_readiness=(t_mode == "aggressive"),
+                    training_mode=t_mode,
                 )
                 results["training_report"] = train_res
                 cards["training_report"] = {
@@ -761,35 +735,83 @@ class TradingChatAgent:
             if tool_name == "execute_live_paper_trading_cycle":
                 if "live_paper_trading_cycle" not in tools_run:
                     tools_run.append("live_paper_trading_cycle")
-                from intelligence.training_pipeline import run_live_paper_trading_step
-
                 strat_raw = str(args.get("auto_strategy") or "swing_cnc").strip().lower()
                 strat = strat_raw if strat_raw in ("swing_cnc", "hybrid", "intraday") else "swing_cnc"
                 target_inr = float(args.get("target_profit_inr") or 1000.0)
-                cycle_res = await run_live_paper_trading_step(
-                    auto_strategy=strat,  # type: ignore[arg-type]
+                cycle_res = await stock_trading_agent.execute_paper_cycle(
+                    auto_strategy=strat,
                     target_profit_inr=target_inr,
                 )
                 results["paper_cycle"] = cycle_res
                 cards["paper_cycle"] = cycle_res
                 return cycle_res
 
+            if tool_name == "get_learning_and_mistakes_report":
+                if "online_mistake_learner" not in tools_run:
+                    tools_run.append("online_mistake_learner")
+                summary = await stock_trading_agent.get_learning_summary()
+                results["learning"] = summary
+                cards["learning"] = summary
+                return summary
+
+            if tool_name == "reset_paper_portfolio":
+                if "paper_portfolio_reset" not in tools_run:
+                    tools_run.append("paper_portfolio_reset")
+                req_cap = float(args.get("initial_capital") or 20_000.0)
+                clear_l = bool(args.get("clear_ledger", True))
+                res = await stock_trading_agent.reset_paper_portfolio(
+                    initial_capital=req_cap,
+                    clear_ledger=clear_l,
+                )
+                sess["last_capital"] = req_cap
+                return res
+
+            if tool_name == "run_paper_money_arena_training":
+                if "paper_money_arena" not in tools_run:
+                    tools_run.append("paper_money_arena")
+                req_cap = float(args.get("initial_capital") or sess.get("last_capital") or 20_000.0)
+                sessions_n = max(30, min(365, int(args.get("arena_sessions") or 120)))
+                mode_raw = str(args.get("ml_mode") or "aggressive").strip().lower()
+                ml_m = "standard" if mode_raw == "standard" else "aggressive"
+                arena_res = await stock_trading_agent.run_paper_arena(
+                    initial_capital=req_cap,
+                    arena_sessions=sessions_n,
+                    ml_mode=ml_m,
+                )
+                results["paper_arena"] = arena_res
+                cards["paper_arena"] = arena_res
+                return arena_res
+
             return {"error": f"Unknown tool: {tool_name}"}
 
         # 1. Try authentic autonomous multi-step ReAct tool-calling AI Agent first
+        lessons_txt = ""
+        if "PYTEST_CURRENT_TEST" not in os.environ:
+            try:
+                from intelligence.online_learner import online_learner
+
+                lessons_txt = online_learner.recent_lessons_prompt_block(limit=4)
+                if lessons_txt:
+                    lessons_txt = "\n" + lessons_txt
+            except Exception:
+                lessons_txt = ""
+
         system_prompt = (
-            "You are an autonomous NSE/BSE Quantitative Trading AI Agent backed by real executable backend tools: "
-            "live Upstox quotes, PyTorch TemporalAlphaPatchNet + 90% Conformal Uncertainty Intervals, "
-            "an 8/8 OOS-validated 15d CNC Swing Ensemble, a 6-model Intraday ML Tribunal, live Yahoo/EventRadar news, "
-            "PaperBroker portfolio state, OOS readiness gates, live Upstox model retraining (train_models_with_live_upstox_data), "
+            "You are the Financial Chatbot AI Agent (Agent 2). You handle natural-language conversation, explanations, "
+            "comparisons, and guidance, and you delegate all live stock analysis, quotes, model retraining, mistake "
+            "auditing, and paper-trading execution to the Financial Stock & Trading AI Agent (Agent 1) via your backend tools: "
+            "live Upstox quotes & real-time intraday bars, PyTorch TemporalAlphaPatchNet + 90% Conformal Uncertainty Intervals, "
+            "an 8/8 OOS-validated 15d CNC Swing Ensemble, a 7-model Intraday ML Tribunal, live Yahoo/EventRadar news, "
+            "PaperBroker portfolio state, Fast Online Mistake Learner (get_learning_and_mistakes_report), OOS readiness gates, "
+            "live Upstox model retraining (train_models_with_live_upstox_data), paper capital reset (reset_paper_portfolio), "
             "and autonomous live paper trading execution (execute_live_paper_trading_cycle).\n"
-            f"Session defaults: exchange={ex_u}, capital_inr={capital:.0f}, recent_symbols={sess.get('last_symbols') or []}.\n"
+            f"Session defaults: exchange={ex_u}, capital_inr={capital:.0f}, recent_symbols={sess.get('last_symbols') or []}.{lessons_txt}\n"
             "INSTRUCTIONS:\n"
-            "- Decide on your own which tool(s) to call (and call multiple tools if needed) to gather real evidence before answering.\n"
+            "- Decide on your own which tool(s) to call (and call multiple tools if needed) to gather real evidence via Agent 1 before answering.\n"
             "- Use ONLY numbers and headlines actually returned by your tools—never invent prices, metrics, or override NO_TRADE/safety gates.\n"
-            "- When asked to train models or pursue a live profit target (e.g., 1000 INR), call train_models_with_live_upstox_data and/or "
+            "- When asked to train models or pursue a profit target, delegate via train_models_with_live_upstox_data and/or "
             "execute_live_paper_trading_cycle, distinguish blind OOS holdout profit from live PaperBroker equity/realized/unrealized PnL, and NEVER promise future profit.\n"
-            "- If the user asks a general question or what-if scenario, inspect relevant readiness/portfolio/news/market tools as needed and reason clearly and naturally."
+            "- If the user asks about mistakes or why a trade failed, call get_learning_and_mistakes_report and explain transparently."
         )
         react_res = await ai_debate_engine.run_tool_calling_agent(
             system_prompt=system_prompt,
@@ -819,6 +841,10 @@ class TradingChatAgent:
             return {
                 "session_id": session_id,
                 "timestamp": now_iso,
+                "agent_id": self.AGENT_ID,
+                "agent_name": self.AGENT_NAME,
+                "delegated_to_agent": stock_trading_agent.AGENT_ID if tools_run else None,
+                "delegated_to_agent_name": stock_trading_agent.AGENT_NAME if tools_run else None,
                 "nlp": parsed,
                 "tools_run": tools_run,
                 "tool_calls_trace": react_res.get("tool_calls_trace", []),
@@ -990,6 +1016,10 @@ class TradingChatAgent:
         return {
             "session_id": session_id,
             "timestamp": now_iso,
+            "agent_id": self.AGENT_ID,
+            "agent_name": self.AGENT_NAME,
+            "delegated_to_agent": stock_trading_agent.AGENT_ID if tools_run else None,
+            "delegated_to_agent_name": stock_trading_agent.AGENT_NAME if tools_run else None,
             "nlp": parsed,
             "tools_run": tools_run,
             "agent_mode": "gemini_synthesis" if llm_reply else "deterministic_fallback",
@@ -1001,4 +1031,6 @@ class TradingChatAgent:
         }
 
 
+FinancialChatbotAgent = TradingChatAgent
 trading_chat_agent = TradingChatAgent()
+financial_chatbot_agent = trading_chat_agent

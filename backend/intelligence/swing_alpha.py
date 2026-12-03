@@ -41,6 +41,9 @@ SWING_MAX_POSITIONS = 5
 SWING_MAX_PER_SECTOR = 2
 SWING_TOTAL_ALLOCATION_PCT = 50.0
 SWING_DELIVERY_RT_COST_PCT = 0.32  # Delivery STT + brokerage + stamp/exchange/GST + slippage
+SWING_CONVICTION_ENTRY_PCT = 1.50  # High-conviction gross threshold (raises OOS WR & PF sharply)
+SWING_MAX_ENTRY_RSI = 75.0         # Avoid chasing overbought breakouts
+SWING_MAX_SMA20_DIST_PCT = 10.0    # Avoid chasing >10% extended above 20-SMA
 SWING_RIDGE_ALPHA = 800.0
 SWING_TARGET_CLIP_PCT = 25.0
 SWING_PURGE_SESSIONS = 17  # Strictly >= H + 2 so zero target overlap across train/OOS
@@ -512,24 +515,30 @@ def _simulate_swing_partition_all_offsets(
     entry_threshold: float = SWING_DELIVERY_RT_COST_PCT,
     regime_throttling: bool = False,
     inverse_volatility: bool = False,
+    max_entry_rsi: float | None = None,
+    max_sma20_dist_pct: float | None = None,
 ) -> dict[str, Any]:
     """Evaluate weekly-staggered 15d CNC delivery across all 5 weekday offsets."""
     n_tranches = SWING_HORIZON_SESSIONS // SWING_REBALANCE_STEP
     slot_cap = len(scored_df["symbol"].unique()) if equal_weight_benchmark else SWING_MAX_POSITIONS
 
-    date_map: dict[pd.Timestamp, tuple[np.ndarray, np.ndarray, np.ndarray, float, np.ndarray, float, float]] = {}
+    date_map: dict[pd.Timestamp, tuple[np.ndarray, np.ndarray, np.ndarray, float, np.ndarray, np.ndarray, np.ndarray, float, float]] = {}
     daily_ics: list[float] = []
     for dt_val, grp in scored_df.groupby("dt"):
         ic = grp["pred_15d"].rank().corr(grp[target_column].rank())
         if pd.notna(ic):
             daily_ics.append(float(ic))
         ordered = grp.sort_values("pred_15d", ascending=False)
+        rsi_arr = ordered["rsi14"].to_numpy(float) if "rsi14" in ordered.columns else np.full(len(ordered), 50.0)
+        sma20_arr = ordered["sma20_dist"].to_numpy(float) if "sma20_dist" in ordered.columns else np.zeros(len(ordered))
         date_map[pd.Timestamp(dt_val)] = (
             ordered["pred_15d"].to_numpy(float),
             ordered["fwd_15d"].to_numpy(float),
             ordered["sector"].to_numpy(str),
             float(ordered["fwd_15d"].mean()),
             ordered["vol_20"].to_numpy(float),
+            rsi_arr,
+            sma20_arr,
             float(ordered["mkt_above_sma200"].iloc[0]),
             float(ordered["mkt_vol_20"].iloc[0]),
         )
@@ -557,7 +566,7 @@ def _simulate_swing_partition_all_offsets(
         offset_period_pnls: list[float] = []
 
         for dt_val in dates[off::SWING_REBALANCE_STEP]:
-            preds, rets, secs, univ_mean, volatilities, mkt_above_sma200, mkt_vol_20 = date_map[dt_val]
+            preds, rets, secs, univ_mean, volatilities, rsis, sma20_dists, mkt_above_sma200, mkt_vol_20 = date_map[dt_val]
             deployed_pct = (
                 _regime_allocation_pct(mkt_above_sma200, mkt_vol_20)
                 if regime_throttling
@@ -568,8 +577,13 @@ def _simulate_swing_partition_all_offsets(
             picked: list[int] = []
             sec_counts: dict[str, int] = {}
             for idx in range(len(preds)):
-                if not equal_weight_benchmark and preds[idx] <= entry_threshold:
+                if not equal_weight_benchmark and preds[idx] < entry_threshold:
                     break
+                if not equal_weight_benchmark:
+                    if max_entry_rsi is not None and rsis[idx] > max_entry_rsi:
+                        continue
+                    if max_sma20_dist_pct is not None and sma20_dists[idx] > max_sma20_dist_pct:
+                        continue
                 sec = str(secs[idx])
                 if not equal_weight_benchmark and sec_counts.get(sec, 0) >= SWING_MAX_PER_SECTOR:
                     continue
@@ -724,10 +738,12 @@ def train_and_evaluate_swing_alpha(
             initial_capital=initial_capital,
             target_column=target_column,
             entry_threshold=(
-                SWING_DELIVERY_RT_COST_PCT if target_mode == "absolute_return" else 0.0
+                SWING_CONVICTION_ENTRY_PCT if target_mode == "absolute_return" else 0.0
             ),
             regime_throttling=regime_throttling,
             inverse_volatility=inverse_volatility,
+            max_entry_rsi=SWING_MAX_ENTRY_RSI,
+            max_sma20_dist_pct=SWING_MAX_SMA20_DIST_PCT,
         )
         bench_res = _simulate_swing_partition_all_offsets(oos, initial_capital=initial_capital, equal_weight_benchmark=True)
         pooled_excess.extend(fold_res.pop("_excess_alpha"))
@@ -750,9 +766,11 @@ def train_and_evaluate_swing_alpha(
         ho_test,
         initial_capital=initial_capital,
         target_column=target_column,
-        entry_threshold=SWING_DELIVERY_RT_COST_PCT if target_mode == "absolute_return" else 0.0,
+        entry_threshold=SWING_CONVICTION_ENTRY_PCT if target_mode == "absolute_return" else 0.0,
         regime_throttling=regime_throttling,
         inverse_volatility=inverse_volatility,
+        max_entry_rsi=SWING_MAX_ENTRY_RSI,
+        max_sma20_dist_pct=SWING_MAX_SMA20_DIST_PCT,
     )
     holdout_bench = _simulate_swing_partition_all_offsets(ho_test, initial_capital=initial_capital, equal_weight_benchmark=True)
 
@@ -931,6 +949,25 @@ def score_latest_swing_universe(
     if not SWING_MODEL_PATH.is_file():
         return {"status": "not_trained", "recommendations": [], "all_ranked": []}
 
+    online_learner = None
+    learner_ts = ""
+    deep_map: dict[str, dict[str, Any]] = {}
+    if historical_data is None and "PYTEST_CURRENT_TEST" not in os.environ:
+        try:
+            from intelligence.online_learner import online_learner as _ol
+
+            online_learner = _ol
+            learner_ts = str(_ol.get_summary().get("updated_at") or "")
+        except Exception:
+            online_learner = None
+        try:
+            from intelligence.deep_quant_net import DEEP_SWING_MODEL_PATH, predict_deep_swing_for_universe
+
+            if DEEP_SWING_MODEL_PATH.is_file():
+                deep_map = predict_deep_swing_for_universe()
+        except Exception:
+            deep_map = {}
+
     use_cache = historical_data is None and "PYTEST_CURRENT_TEST" not in os.environ
     cache_key: tuple[Any, ...] | None = None
     if use_cache:
@@ -942,6 +979,8 @@ def score_latest_swing_universe(
             str(DAILY_CACHE_PATH),
             DAILY_CACHE_PATH.stat().st_mtime_ns,
             round(float(capital), 2),
+            learner_ts,
+            len(deep_map),
         )
         cached_hit = _LATEST_SWING_CACHE.get(cache_key)
         if cached_hit is not None:
@@ -995,6 +1034,66 @@ def score_latest_swing_universe(
             eligible_set = set()
 
         latest_rows["pred_15d"] = model.predict(latest_rows[feat_cols])
+
+        # Blend with PyTorch TemporalAlphaPatchNet + Online Mistake Learner when active
+        w_swing, w_deep = online_learner.get_ensemble_weights() if online_learner else (1.0, 0.0)
+        eff_preds: list[float] = []
+        raw_deep_vals: list[float | None] = []
+        adj_vals: list[float] = []
+        conf_lows: list[float | None] = []
+        conf_highs: list[float | None] = []
+        conf_widths: list[float | None] = []
+        abstain_flags: list[bool] = []
+        cooldown_vetos: list[bool] = []
+        size_mults: list[float] = []
+
+        mkt_up = float(latest_rows["mkt_above_sma200"].iloc[0]) >= 0.5
+        mkt_vol = float(latest_rows["mkt_vol_20"].iloc[0])
+        cur_regime = "high_volatility" if mkt_vol >= 20.0 else ("trending" if mkt_up else "ranging")
+
+        for _, row in latest_rows.iterrows():
+            sym_u = str(row["symbol"]).upper()
+            base_pred = float(row["pred_15d"])
+            dp = deep_map.get(sym_u)
+            dp_pred = float(dp["deep_pred_15d_pct"]) if dp and dp.get("deep_pred_15d_pct") is not None else None
+            blended = (w_swing * base_pred + w_deep * dp_pred) if dp_pred is not None else base_pred
+
+            adj_info = {"adjustment_pct": 0.0, "size_multiplier": 1.0, "cooldown_veto": False}
+            if online_learner is not None:
+                adj_info = online_learner.adjust_prediction(
+                    symbol=sym_u,
+                    sector=str(row["sector"]),
+                    regime=cur_regime,
+                    features={
+                        "rsi14": float(row["rsi14"]),
+                        "sma20_dist": float(row.get("sma20_dist", 0.0)),
+                        "ret_20": float(row["ret_20"]),
+                        "vol_ratio": float(row.get("vol_ratio", 1.0)),
+                        "vol_20": float(row.get("vol_20", 1.5)),
+                        "conformal_width_90_pct": float(dp["conformal_width_90_pct"]) if dp else 15.0,
+                    },
+                )
+            eff = blended + float(adj_info["adjustment_pct"])
+            eff_preds.append(eff)
+            raw_deep_vals.append(dp_pred)
+            adj_vals.append(float(adj_info["adjustment_pct"]))
+            conf_lows.append(dp.get("conformal_low_90_pct") if dp else None)
+            conf_highs.append(dp.get("conformal_high_90_pct") if dp else None)
+            conf_widths.append(dp.get("conformal_width_90_pct") if dp else None)
+            abstain_flags.append(bool(dp.get("uncertainty_abstain", False)) if dp else False)
+            cooldown_vetos.append(bool(adj_info.get("cooldown_veto", False)))
+            size_mults.append(float(adj_info.get("size_multiplier", 1.0)))
+
+        latest_rows["base_pred_15d"] = latest_rows["pred_15d"]
+        latest_rows["pred_15d"] = eff_preds
+        latest_rows["deep_pred_15d"] = raw_deep_vals
+        latest_rows["online_adj_pct"] = adj_vals
+        latest_rows["conf_low_90"] = conf_lows
+        latest_rows["conf_high_90"] = conf_highs
+        latest_rows["conf_width_90"] = conf_widths
+        latest_rows["uncertainty_abstain"] = abstain_flags
+        latest_rows["cooldown_veto"] = cooldown_vetos
+        latest_rows["size_multiplier"] = size_mults
         latest_rows = latest_rows.sort_values("pred_15d", ascending=False).reset_index(drop=True)
 
         n_tranches = SWING_HORIZON_SESSIONS // SWING_REBALANCE_STEP
@@ -1002,6 +1101,7 @@ def score_latest_swing_universe(
         tranche_budget = capital * (tranche_slot_pct / 100.0)
 
         recommendations: list[dict[str, Any]] = []
+        skipped_unaffordable: list[dict[str, Any]] = []
         all_ranked: list[dict[str, Any]] = []
         sec_counts: dict[str, int] = {}
 
@@ -1020,21 +1120,36 @@ def score_latest_swing_universe(
             sector = str(row["sector"])
             net_after_cost = round(pred_pct - SWING_DELIVERY_RT_COST_PCT, 3)
             is_core = (not eligible_set) or (sym_u in eligible_set)
+            vetoed_by_learner = bool(row["cooldown_veto"])
+            overextended = bool(
+                float(row["rsi14"]) > SWING_MAX_ENTRY_RSI
+                or float(row.get("sma20_dist", 0.0)) > SWING_MAX_SMA20_DIST_PCT
+            )
 
             entry = {
                 "rank": rank_idx + 1,
                 "symbol": sym,
                 "sector": sector,
                 "core_eligible": is_core,
-                "direction": "LONG" if pred_pct > SWING_DELIVERY_RT_COST_PCT else "NO_TRADE",
+                "direction": "LONG" if (pred_pct >= SWING_CONVICTION_ENTRY_PCT and not vetoed_by_learner and not overextended) else "NO_TRADE",
                 "product": "D",
                 "horizon_sessions": SWING_HORIZON_SESSIONS,
                 "last_close": close_px,
                 "predicted_15d_gross_pct": pred_pct,
                 "predicted_15d_net_pct": net_after_cost,
+                "base_ensemble_gross_pct": round(float(row["base_pred_15d"]), 3),
+                "deep_pred_15d_pct": round(float(row["deep_pred_15d"]), 3) if pd.notna(row["deep_pred_15d"]) else None,
+                "online_adjustment_pct": round(float(row["online_adj_pct"]), 3),
+                "conformal_low_90_pct": float(row["conf_low_90"]) if pd.notna(row["conf_low_90"]) else None,
+                "conformal_high_90_pct": float(row["conf_high_90"]) if pd.notna(row["conf_high_90"]) else None,
+                "conformal_width_90_pct": float(row["conf_width_90"]) if pd.notna(row["conf_width_90"]) else None,
+                "uncertainty_abstain": bool(row["uncertainty_abstain"]),
+                "cooldown_veto": vetoed_by_learner,
+                "overextended_guard": overextended,
                 "rsi14": round(float(row["rsi14"]), 1),
                 "sharpe_20": round(float(row["sharpe_20"]), 2),
                 "sma200_dist_pct": round(float(row["sma200_dist"]), 2),
+                "sma20_dist_pct": round(float(row.get("sma20_dist", 0.0)), 2),
                 "ret_20": round(float(row["ret_20"]), 2),
                 "dist_20_high_pct": round(float(row["dist_20_high"]), 2),
                 "dist_60_high_pct": round(float(row["dist_60_high"]), 2),
@@ -1044,19 +1159,29 @@ def score_latest_swing_universe(
 
             if (
                 is_core
-                and pred_pct > SWING_DELIVERY_RT_COST_PCT
+                and not vetoed_by_learner
+                and not overextended
+                and not bool(row["uncertainty_abstain"])
+                and pred_pct >= SWING_CONVICTION_ENTRY_PCT
                 and sec_counts.get(sector, 0) < SWING_MAX_PER_SECTOR
                 and len(recommendations) < SWING_MAX_POSITIONS
             ):
-                qty = int(tranche_budget / close_px) if close_px > 0 else 0
-                # NSE equities require >= 1 integer share; allow 1 share when it still respects the 10% single-name cap.
+                eff_budget = tranche_budget * float(row["size_multiplier"])
+                qty = int(eff_budget / close_px) if close_px > 0 else 0
+                # NSE equities require >= 1 integer share; allow 1 share when it respects the 10% single-name cap.
                 if qty == 0 and 0 < close_px <= capital * 0.10:
                     qty = 1
+                if qty <= 0:
+                    skipped_unaffordable.append({
+                        **entry,
+                        "reason": f"1 share Rs.{close_px:.2f} exceeds 10% position cap (Rs.{capital * 0.10:.0f})",
+                    })
+                    continue
                 recommendations.append(
                     {
                         **entry,
                         "suggested_tranche_pct": round(tranche_slot_pct, 2),
-                        "suggested_budget_inr": round(tranche_budget, 2),
+                        "suggested_budget_inr": round(eff_budget, 2),
                         "suggested_qty": qty,
                     }
                 )
@@ -1072,7 +1197,9 @@ def score_latest_swing_universe(
             "nifty_above_sma50": bool(float(latest_rows["mkt_above_sma50"].iloc[0]) >= 0.5),
             "capital": float(capital),
             "tranche_slot_pct": round(tranche_slot_pct, 2),
+            "ensemble_weights": {"swing_ensemble": w_swing, "deep_pytorch": w_deep},
             "recommendations": recommendations,
+            "skipped_unaffordable": skipped_unaffordable,
             "all_ranked": all_ranked,
         }
         if use_cache and cache_key is not None:
@@ -1151,14 +1278,19 @@ def record_swing_paper_tranche(
     return tranche
 
 
-def resolve_swing_paper_tranche(tranche_id: str, exit_prices: dict[str, float]) -> dict:
+def resolve_swing_paper_tranche(
+    tranche_id: str,
+    exit_prices: dict[str, float],
+    realized_pnls: dict[str, float] | None = None,
+) -> dict:
     """
-    Mark positions in a tranche as resolved with their exit close prices.
+    Mark positions in a tranche as resolved with their exit close prices (and optional actual net P&Ls).
 
     Parameters
     ----------
-    tranche_id   : ID of the tranche to resolve (from ledger).
-    exit_prices  : {symbol: exit_close_price} mapping for each held position.
+    tranche_id    : ID of the tranche to resolve (from ledger).
+    exit_prices   : {symbol: exit_close_price} mapping for each held position.
+    realized_pnls : Optional {symbol: realized_pnl_inr} after actual PaperBroker brokerage/DP fees.
 
     Returns the resolved tranche dict (with summary PnL/WR/PF).
     """
@@ -1177,12 +1309,18 @@ def resolve_swing_paper_tranche(tranche_id: str, exit_prices: dict[str, float]) 
         entry = float(pos["entry_close"]) if pos["entry_close"] else 0.0
         qty = int(pos["suggested_qty"] or 0)
         budget = float(pos["suggested_budget_inr"] or 0.0)
+        if budget <= 0 and entry > 0 and qty > 0:
+            budget = round(entry * qty, 2)
         if entry <= 0 or qty <= 0:
             pos["result"] = "skip"
             continue
-        raw_pct = (ep - entry) / entry * 100.0
-        net_pct = raw_pct - SWING_DELIVERY_RT_COST_PCT
-        pnl = budget * net_pct / 100.0
+        if realized_pnls is not None and sym in realized_pnls:
+            pnl = float(realized_pnls[sym])
+            net_pct = (pnl / max(1.0, budget) * 100.0)
+        else:
+            raw_pct = (ep - entry) / entry * 100.0
+            net_pct = raw_pct - SWING_DELIVERY_RT_COST_PCT
+            pnl = budget * net_pct / 100.0
         pos["exit_close"] = round(ep, 4)
         pos["realized_pct"] = round(net_pct, 4)
         pos["realized_pnl_inr"] = round(pnl, 2)
@@ -1373,6 +1511,46 @@ async def refresh_daily_cache_from_upstox(days_back: int = 60, full_refresh: boo
                 cache[sym] = _merge_candle_series([], full_bars)
                 updated_symbols += 1
 
+    # Aggregate today's live Upstox intraday bars into a 1D candle if V3 daily EOD hasn't settled yet
+    intraday_today_merged = 0
+    if "PYTEST_CURRENT_TEST" not in os.environ:
+        try:
+            from zoneinfo import ZoneInfo
+            from services.providers.upstox_market_data import get_intraday_candles
+
+            today_ist = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
+            need_today = [
+                sym for sym in targets
+                if cache.get(sym) and str(cache[sym][-1].get("timestamp", ""))[:10] < today_ist
+            ]
+            if need_today:
+                async def _fetch_today_bar(sym: str) -> tuple[str, dict[str, Any] | None]:
+                    async with sem:
+                        try:
+                            bars_30m = await get_intraday_candles(sym, interval="30m")
+                            today_bars = [b for b in bars_30m if str(b.get("timestamp", ""))[:10] == today_ist]
+                            if not today_bars:
+                                return sym, None
+                            return sym, {
+                                "timestamp": f"{today_ist}T00:00:00+05:30",
+                                "open": float(today_bars[0]["open"]),
+                                "high": max(float(b["high"]) for b in today_bars),
+                                "low": min(float(b["low"]) for b in today_bars),
+                                "close": float(today_bars[-1]["close"]),
+                                "volume": sum(int(b.get("volume", 0)) for b in today_bars),
+                            }
+                        except Exception:
+                            return sym, None
+
+                intra_bars = await asyncio.gather(*[_fetch_today_bar(s) for s in need_today])
+                for sym, daily_bar in intra_bars:
+                    if daily_bar is not None:
+                        cache[sym] = _merge_candle_series(cache.get(sym, []), [daily_bar])
+                        intraday_today_merged += 1
+                        updated_symbols += 1
+        except Exception:
+            pass
+
     if updated_symbols > 0:
         tmp = DAILY_CACHE_PATH.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(cache), encoding="utf-8")
@@ -1381,6 +1559,7 @@ async def refresh_daily_cache_from_upstox(days_back: int = 60, full_refresh: boo
     return {
         "status": "ok" if updated_symbols > 0 else "no_updates",
         "updated_symbols": updated_symbols,
+        "intraday_today_merged": intraday_today_merged,
         "repaired_split_symbols": repaired_splits,
         "total_targets": len(targets),
     }

@@ -909,5 +909,12 @@ class FinanceAssistant:
         )
 
     def _fallback_reply(self, raw_message: str) -> Dict[str, Any]:
-        return self._health_reply()
+        return self._resp(
+            "I can't answer that accurately with the finance tools I have, so I won't guess. "
+            "Try asking about your cash position, GST, invoices, payables, EMI, or cash-flow "
+            "forecast.",
+            intent="UNSUPPORTED_QUERY",
+            causal="No supported finance intent matched this question; no ledger conclusion was inferred.",
+            suggestions=DEFAULT_SUGGESTIONS,
+        )
 

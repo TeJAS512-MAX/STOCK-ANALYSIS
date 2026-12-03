@@ -48,6 +48,7 @@ def _jwt_expiry_status(token: str | None) -> dict[str, Any]:
 def evaluate_walk_forward_intraday(
     historical_data: dict[str, list[dict[str, Any]]],
     initial_capital: float = 50_000.0,
+    ml_mode: str = "standard",
 ) -> dict[str, Any]:
     """Run expanding-window multi-fold chronological OOS evaluation with gap-aware fills."""
     import backtesting.engine as eng
@@ -82,7 +83,7 @@ def evaluate_walk_forward_intraday(
             with tempfile.TemporaryDirectory() as tmpdir:
                 flt = MLQualityFilter(model_prefix=f"wf_{label}")
                 flt.model_dir = Path(tmpdir)
-                trained = flt.train_on_backtest_data(train_tb, mode="standard", validation_fraction=0.2)
+                trained = flt.train_on_backtest_data(train_tb, mode=ml_mode, validation_fraction=0.2)
                 if not trained:
                     continue
                 orig_flt = eng.ml_filter
@@ -97,7 +98,7 @@ def evaluate_walk_forward_intraday(
                         market_trend_filter=True,
                         top_k_per_bar=1,
                         max_concurrent_positions=2,
-                        ml_threshold_override=max(0.59, float(flt.approval_threshold)),
+                        ml_threshold_override=max(0.40 if ml_mode == "aggressive" else 0.45, float(flt.approval_threshold)),
                     )
                 finally:
                     eng.ml_filter = orig_flt
@@ -152,6 +153,7 @@ def evaluate_walk_forward_intraday(
 def evaluate_system_readiness(
     historical_data: dict[str, list[dict[str, Any]]] | None = None,
     save_report: bool = True,
+    ml_mode: str | None = None,
 ) -> dict[str, Any]:
     """Compute honest paper and live-capital readiness gates."""
     root_env = Path(__file__).parent.parent.parent / ".env"
@@ -161,6 +163,7 @@ def evaluate_system_readiness(
         load_dotenv(find_dotenv())
     settings = get_settings()
     flt = MLQualityFilter()
+    active_ml_mode = (ml_mode or getattr(flt, "training_mode", "standard") or "standard").lower()
     daily_status = get_candidate_status()
     swing_status = get_swing_status()
     live_transport_ready = True  # Native async httpx Upstox REST fallback always available
@@ -170,6 +173,7 @@ def evaluate_system_readiness(
         wf_oos = evaluate_walk_forward_intraday(
             historical_data,
             initial_capital=settings.paper_trading_initial_capital,
+            ml_mode=active_ml_mode,
         )
     elif READINESS_REPORT_PATH.is_file():
         existing = json.loads(READINESS_REPORT_PATH.read_text(encoding="utf-8"))
@@ -239,6 +243,7 @@ def evaluate_system_readiness(
             "upstox_access": access_tok,
         },
         "intraday_model": {
+            "training_mode": getattr(flt, "training_mode", active_ml_mode),
             "approval_threshold": getattr(flt, "approval_threshold", None),
             "feature_count": len(getattr(flt, "feature_cols", [])),
         },

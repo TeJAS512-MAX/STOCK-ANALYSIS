@@ -1,7 +1,9 @@
 from typing import Literal, Optional
+import asyncio
+import uuid
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, BackgroundTasks, Depends
+from pydantic import BaseModel, Field, model_validator
 from api.deps import require_api_access
 from trading.bot_engine import engine
 
@@ -19,8 +21,28 @@ class RunCycleRequest(BaseModel):
 
 class ManualPaperOrderRequest(BaseModel):
     symbol: str
-    direction: Literal["BUY", "SELL"]
-    quantity: int
+    # Accept both "direction"/"BUY"/"SELL" and legacy "side"/"buy"/"sell" from frontend
+    direction: Optional[Literal["BUY", "SELL"]] = None
+    side: Optional[str] = None
+    # Accept both "quantity" and legacy "qty"
+    quantity: Optional[int] = None
+    qty: Optional[int] = None
+
+    @model_validator(mode="after")
+    def _resolve_aliases(self) -> "ManualPaperOrderRequest":
+        # Resolve direction from side if not provided
+        if self.direction is None:
+            raw = (self.side or "").strip().upper()
+            if raw in ("BUY", "SELL"):
+                self.direction = raw  # type: ignore[assignment]
+        if self.direction is None:
+            raise ValueError("'direction' (BUY/SELL) or 'side' (buy/sell) is required.")
+        # Resolve quantity from qty if not provided
+        if self.quantity is None:
+            self.quantity = self.qty
+        if self.quantity is None or self.quantity <= 0:
+            raise ValueError("'quantity' or 'qty' must be a positive integer.")
+        return self
 
 @router.get("/status", dependencies=[Depends(require_api_access("read:signals"))])
 async def get_status():
@@ -32,6 +54,8 @@ async def get_status():
     open_tranches = sum(1 for t in ledger.get("tranches", []) if t.get("status") == "open")
     protected_syms = sorted(engine.get_protected_swing_symbols())
     return {
+        "agent_id": "stock_trading_agent",
+        "agent_name": "Financial Stock & Trading AI Agent",
         "is_running": engine.is_running,
         "market_mode": engine.market_mode,
         "auto_strategy": engine.auto_strategy,
@@ -51,6 +75,7 @@ async def get_status():
 @router.get("/performance", dependencies=[Depends(require_api_access("read:signals"))])
 async def get_performance():
     """Return closed-loop learning & institutional risk/return telemetry."""
+    from intelligence.online_learner import online_learner
     from intelligence.readiness import get_readiness_snapshot
 
     readiness = get_readiness_snapshot()
@@ -59,7 +84,75 @@ async def get_performance():
         "swing_oos_ready": readiness.get("swing_oos_ready", False),
         "intraday_oos_ready": readiness.get("intraday_oos_ready", False),
         "recommended_strategy": readiness.get("recommended_strategy"),
+        "online_learning": online_learner.get_summary(),
     }
+
+
+@router.get("/learning", dependencies=[Depends(require_api_access("read:signals"))])
+async def get_online_learning_status():
+    """Return persistent mistake-learning, dynamic model blend weights, and symbol cooldowns."""
+    from intelligence.online_learner import online_learner
+
+    return {"status": "ok", **online_learner.get_summary()}
+
+
+class PaperResetRequest(BaseModel):
+    initial_capital: float = Field(default=20_000.0, gt=100.0, le=100_000_000.0)
+    clear_ledger: bool = True
+    reset_learning: bool = False
+
+
+@router.post("/paper-reset", dependencies=[Depends(require_api_access("paper_trade"))])
+async def reset_paper_portfolio(payload: PaperResetRequest | None = None):
+    """Reset PaperBroker to a fresh clean balance (e.g. Rs.20,000) and clear stale test/split artifacts."""
+    req = payload or PaperResetRequest()
+    res = await engine.reset_paper_account(
+        initial_capital=req.initial_capital,
+        clear_ledger=req.clear_ledger,
+        reset_learning=req.reset_learning,
+    )
+    try:
+        from api.routes import signals as _signals_routes
+
+        _signals_routes._SWING_CACHE.clear()
+        _signals_routes._SIGNALS_CACHE["ts"] = 0.0
+        _signals_routes._SIGNALS_CACHE["payload"] = None
+    except Exception:
+        pass
+    return res
+
+
+class PaperArenaRequest(BaseModel):
+    initial_capital: float = Field(default=20_000.0, gt=500.0, le=100_000_000.0)
+    arena_sessions: int = Field(default=120, ge=30, le=365)
+    deep_epochs: int = Field(default=8, ge=1, le=30)
+    run_llm_post_mortem: bool = True
+    warm_online_learner: bool = True
+    ml_mode: Literal["standard", "aggressive"] = "aggressive"
+
+
+@router.post("/paper-arena", dependencies=[Depends(require_api_access("paper_trade"))])
+async def run_paper_money_arena(payload: PaperArenaRequest | None = None):
+    """Run a zero-leakage PaperBroker training & closed-trade learning arena over unseen NSE sessions."""
+    from intelligence.paper_arena import run_paper_arena_simulation
+
+    req = payload or PaperArenaRequest()
+    return await run_paper_arena_simulation(
+        initial_capital=req.initial_capital,
+        arena_sessions=req.arena_sessions,
+        deep_epochs=req.deep_epochs,
+        run_llm_post_mortem=req.run_llm_post_mortem,
+        warm_online_learner=req.warm_online_learner,
+        ml_mode=req.ml_mode,
+    )
+
+
+@router.get("/paper-arena/latest", dependencies=[Depends(require_api_access("read:signals"))])
+async def get_paper_money_arena_latest():
+    """Return latest Paper-Money Arena training & adaptation benchmark report."""
+    from intelligence.paper_arena import get_latest_paper_arena_report
+
+    return get_latest_paper_arena_report()
 
 @router.post("/start", dependencies=[Depends(require_api_access("paper_trade"))])
 async def start_bot(request: StartRequest | None = None):
@@ -286,20 +379,87 @@ class TrainRequest(BaseModel):
     include_pytorch: bool = True
     epochs: int = Field(default=12, ge=1, le=50)
     refresh_intraday_readiness: bool = False
+    training_mode: Literal["standard", "aggressive"] = "standard"
+    mode: Optional[Literal["standard", "aggressive"]] = None
     run_paper_cycle: bool = False
     auto_strategy: Literal["swing_cnc", "hybrid", "intraday"] = "swing_cnc"
     target_profit_inr: float = Field(default=1000.0, gt=0.0)
+    async_mode: bool = False
+
+    @model_validator(mode="after")
+    def _resolve_mode_alias(self) -> "TrainRequest":
+        if self.mode is not None:
+            self.training_mode = self.mode
+        return self
+
+
+# In-memory store for background training jobs: job_id -> status dict
+_TRAIN_JOBS: dict[str, dict] = {}
+
+
+def _run_training_job(job_id: str, req_dict: dict) -> None:
+    """Synchronous wrapper executed in a thread by BackgroundTasks."""
+    import asyncio as _aio
+    from intelligence.training_pipeline import (
+        run_live_paper_trading_step,
+        run_live_training_pipeline,
+    )
+
+    _TRAIN_JOBS[job_id]["status"] = "running"
+    try:
+        loop = _aio.new_event_loop()
+        training = loop.run_until_complete(
+            run_live_training_pipeline(
+                days_back=req_dict["days_back"],
+                full_refresh=req_dict["full_refresh"],
+                include_swing=req_dict["include_swing"],
+                include_pytorch=req_dict["include_pytorch"],
+                epochs=req_dict["epochs"],
+                refresh_intraday_readiness=req_dict["refresh_intraday_readiness"],
+                training_mode=req_dict.get("training_mode", "standard"),
+            )
+        )
+        paper_cycle = None
+        if req_dict["run_paper_cycle"]:
+            paper_cycle = loop.run_until_complete(
+                run_live_paper_trading_step(
+                    auto_strategy=req_dict["auto_strategy"],
+                    target_profit_inr=req_dict["target_profit_inr"],
+                )
+            )
+        loop.close()
+        _TRAIN_JOBS[job_id].update({
+            "status": "done",
+            "result": {**training, "paper_cycle": paper_cycle},
+        })
+    except Exception as exc:
+        _TRAIN_JOBS[job_id].update({"status": "error", "error": str(exc)})
 
 
 @router.post("/train", dependencies=[Depends(require_api_access("paper_trade"))])
-async def train_models_live(payload: TrainRequest | None = None):
-    """Refresh live Upstox daily candles, retrain Swing + PyTorch models, and optionally run a paper cycle."""
+async def train_models_live(payload: TrainRequest | None = None, background_tasks: BackgroundTasks = BackgroundTasks()):
+    """Refresh live Upstox candles and retrain Swing + PyTorch (+ optional intraday) models.
+    Runs synchronously by default; set async_mode=true for background polling via /train/{job_id}."""
     from intelligence.training_pipeline import (
         run_live_paper_trading_step,
         run_live_training_pipeline,
     )
 
     req = payload or TrainRequest()
+    if req.async_mode:
+        job_id = str(uuid.uuid4())[:8]
+        _TRAIN_JOBS[job_id] = {"status": "queued", "result": None, "error": None}
+        if background_tasks is not None:
+            background_tasks.add_task(_run_training_job, job_id, req.model_dump())
+        else:
+            asyncio.create_task(asyncio.to_thread(_run_training_job, job_id, req.model_dump()))
+        return {
+            "status": "accepted",
+            "job_id": job_id,
+            "message": "Training started in background. Poll GET /api/v1/bot/train/{job_id} for status.",
+            "poll_url": f"/api/v1/bot/train/{job_id}",
+        }
+
     training = await run_live_training_pipeline(
         days_back=req.days_back,
         full_refresh=req.full_refresh,
@@ -307,6 +467,7 @@ async def train_models_live(payload: TrainRequest | None = None):
         include_pytorch=req.include_pytorch,
         epochs=req.epochs,
         refresh_intraday_readiness=req.refresh_intraday_readiness,
+        training_mode=req.training_mode,
     )
     paper_cycle = None
     if req.run_paper_cycle:
@@ -315,6 +476,17 @@ async def train_models_live(payload: TrainRequest | None = None):
             target_profit_inr=req.target_profit_inr,
         )
     return {
+        "status": "ok",
         **training,
         "paper_cycle": paper_cycle,
     }
+
+
+@router.get("/train/{job_id}", dependencies=[Depends(require_api_access("read:signals"))])
+async def get_train_job_status(job_id: str):
+    """Poll the status of a background training job launched via POST /api/v1/bot/train."""
+    from fastapi import HTTPException
+    job = _TRAIN_JOBS.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Training job '{job_id}' not found.")
+    return {"job_id": job_id, **job}

@@ -21,6 +21,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+import zoneinfo
 
 from core.config import get_settings
 from core.logging_config import audit, get_logger
@@ -29,6 +30,7 @@ from services.interfaces import BrokerProvider
 logger = get_logger(__name__)
 settings = get_settings()
 
+IST_ZONE = zoneinfo.ZoneInfo("Asia/Kolkata")
 PAPER_STATE_PATH = Path(__file__).parent.parent / "data" / "paper_broker_state.json"
 
 
@@ -42,6 +44,71 @@ def default_paper_state_path() -> Optional[Path]:
 # Slippage model: fraction of ATR added to market orders
 SLIPPAGE_FRACTION = settings.backtest_default_slippage_pct / 100.0
 COMMISSION_FRACTION = settings.backtest_default_commission_pct / 100.0
+
+
+def is_delivery_cnc_order(tag: Optional[str] = None, product: Optional[str] = None) -> bool:
+    """Return True for forward CNC delivery orders subject to statutory & DP charges."""
+    if str(product or "").strip().upper() in {"D", "CNC", "DELIVERY"}:
+        return True
+    tag_l = str(tag or "").strip().lower()
+    return "cnc" in tag_l and "arena" not in tag_l
+
+
+def compute_cnc_delivery_charges(
+    direction: str,
+    notional: float,
+    *,
+    dp_applicable: bool = False,
+) -> Dict[str, float]:
+    """Compute realistic Upstox/Indian NSE CNC equity delivery brokerage, taxes, and CDSL DP fee."""
+    cfg = get_settings()
+    val = max(0.0, float(notional))
+    brokerage = min(
+        float(getattr(cfg, "cnc_delivery_brokerage_cap_inr", 20.0)),
+        val * (float(getattr(cfg, "cnc_delivery_brokerage_pct", 2.5)) / 100.0),
+    )
+    stt = val * (float(getattr(cfg, "cnc_delivery_stt_pct", 0.10)) / 100.0)
+    exchange_sebi = val * (float(getattr(cfg, "cnc_delivery_exchange_sebi_pct", 0.00327)) / 100.0)
+    stamp_duty = (
+        val * (float(getattr(cfg, "cnc_delivery_stamp_duty_buy_pct", 0.015)) / 100.0)
+        if direction == "BUY"
+        else 0.0
+    )
+    gst = (brokerage + exchange_sebi) * (float(getattr(cfg, "cnc_delivery_gst_pct", 18.0)) / 100.0)
+    dp_charge = (
+        float(getattr(cfg, "cnc_delivery_dp_charge_inr", 23.60))
+        if (direction == "SELL" and dp_applicable)
+        else 0.0
+    )
+    taxes_and_levies = stt + exchange_sebi + stamp_duty + gst
+    total_charges = brokerage + taxes_and_levies + dp_charge
+    return {
+        "brokerage": round(brokerage, 4),
+        "stt": round(stt, 4),
+        "stamp_duty": round(stamp_duty, 4),
+        "exchange_sebi": round(exchange_sebi, 4),
+        "gst": round(gst, 4),
+        "dp_charge": round(dp_charge, 4),
+        "taxes_and_levies": round(taxes_and_levies, 4),
+        "total_charges": round(total_charges, 4),
+    }
+
+
+def estimate_cnc_round_trip_cost(notional: float) -> Dict[str, float]:
+    """Estimate total round-trip CNC cost (BUY + SELL brokerage, taxes, DP debit fee, and slippage)."""
+    val = max(0.0, float(notional))
+    if val <= 0:
+        return {"total_inr": 0.0, "total_pct": 0.0, "dp_charge_inr": 0.0, "brokerage_inr": 0.0}
+    buy_c = compute_cnc_delivery_charges("BUY", val, dp_applicable=False)
+    sell_c = compute_cnc_delivery_charges("SELL", val, dp_applicable=True)
+    slippage_rt = 2.0 * val * SLIPPAGE_FRACTION
+    total_inr = buy_c["total_charges"] + sell_c["total_charges"] + slippage_rt
+    return {
+        "total_inr": round(total_inr, 2),
+        "total_pct": round(total_inr / val * 100.0, 2),
+        "dp_charge_inr": round(sell_c["dp_charge"], 2),
+        "brokerage_inr": round(buy_c["brokerage"] + sell_c["brokerage"], 2),
+    }
 
 
 class PaperBroker(BrokerProvider):
@@ -66,6 +133,10 @@ class PaperBroker(BrokerProvider):
         self._fills: List[Dict[str, Any]] = []
         self._total_commission = 0.0
         self._total_slippage = 0.0
+        self._total_dp_charges = 0.0
+        self._total_brokerage = 0.0
+        self._total_taxes_and_levies = 0.0
+        self._dp_charged_days: Dict[str, str] = {}
         self._state_path = state_path
         if self._state_path is not None:
             self._load_state()
@@ -83,6 +154,10 @@ class PaperBroker(BrokerProvider):
             self._fills = list(raw.get("fills", []))
             self._total_commission = float(raw.get("total_commission", 0.0))
             self._total_slippage = float(raw.get("total_slippage", 0.0))
+            self._total_dp_charges = float(raw.get("total_dp_charges", 0.0))
+            self._total_brokerage = float(raw.get("total_brokerage", 0.0))
+            self._total_taxes_and_levies = float(raw.get("total_taxes_and_levies", 0.0))
+            self._dp_charged_days = dict(raw.get("dp_charged_days", {}))
         except Exception as exc:
             logger.warning("Failed to load PaperBroker state", error=str(exc))
 
@@ -100,6 +175,10 @@ class PaperBroker(BrokerProvider):
                 "fills": self._fills,
                 "total_commission": self._total_commission,
                 "total_slippage": self._total_slippage,
+                "total_dp_charges": self._total_dp_charges,
+                "total_brokerage": self._total_brokerage,
+                "total_taxes_and_levies": self._total_taxes_and_levies,
+                "dp_charged_days": self._dp_charged_days,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
             tmp = self._state_path.with_suffix(".json.tmp")
@@ -133,6 +212,9 @@ class PaperBroker(BrokerProvider):
             "total_pnl": round(total_equity - self._initial_capital, 2),
             "total_commission": round(self._total_commission, 2),
             "total_slippage": round(self._total_slippage, 2),
+            "total_dp_charges": round(self._total_dp_charges, 2),
+            "total_brokerage": round(self._total_brokerage, 2),
+            "total_taxes_and_levies": round(self._total_taxes_and_levies, 2),
             "currency": settings.paper_trading_currency,
             "is_paper": True,
             "market_mode": self.market_mode,
@@ -189,12 +271,14 @@ class PaperBroker(BrokerProvider):
         price: Optional[float] = None,
         stop_price: Optional[float] = None,
         tag: Optional[str] = None,
+        product: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Simulate order placement.
 
         Market orders: fill immediately with slippage.
         Limit orders: pend until price condition is met (simplified: fill at limit).
+        CNC delivery orders deduct realistic Indian brokerage, STT, stamp duty, GST, and CDSL DP fees.
         """
         order_id = str(uuid.uuid4())
         now = datetime.now(timezone.utc)
@@ -216,12 +300,34 @@ class PaperBroker(BrokerProvider):
         else:
             fill_price = exec_price * (1 - SLIPPAGE_FRACTION)  # Sell slightly lower
 
-        commission = fill_price * quantity * COMMISSION_FRACTION
         notional = fill_price * quantity
+        delivery_cnc = is_delivery_cnc_order(tag=tag, product=product)
+        sym_key = ticker.split("|")[-1].strip().upper()
+        ist_day = now.astimezone(IST_ZONE).date().isoformat()
+        if delivery_cnc:
+            dp_due = direction == "SELL" and self._dp_charged_days.get(sym_key) != ist_day
+            charges_breakdown = compute_cnc_delivery_charges(
+                direction,
+                notional,
+                dp_applicable=dp_due,
+            )
+            commission = charges_breakdown["total_charges"]
+        else:
+            commission = notional * COMMISSION_FRACTION
+            charges_breakdown = {
+                "brokerage": round(commission, 4),
+                "stt": 0.0,
+                "stamp_duty": 0.0,
+                "exchange_sebi": 0.0,
+                "gst": 0.0,
+                "dp_charge": 0.0,
+                "taxes_and_levies": 0.0,
+                "total_charges": round(commission, 4),
+            }
 
         # Capital check for BUY
         if direction == "BUY" and (notional + commission) > self._cash:
-            return self._reject(order_id, f"Insufficient cash: need {notional:.2f}, have {self._cash:.2f}")
+            return self._reject(order_id, f"Insufficient cash: need {notional + commission:.2f}, have {self._cash:.2f}")
 
         realized_pnl = 0.0
         # Execute
@@ -229,12 +335,16 @@ class PaperBroker(BrokerProvider):
             self._cash -= (notional + commission)
             pos = self._positions.get(ticker)
             if pos:
-                # Average down
                 total_qty = pos["quantity"] + quantity
                 pos["avg_entry_price"] = (
                     pos["avg_entry_price"] * pos["quantity"] + fill_price * quantity
                 ) / total_qty
                 pos["quantity"] = total_qty
+                if delivery_cnc:
+                    pos["buy_charges_remaining"] = round(
+                        float(pos.get("buy_charges_remaining", 0.0)) + commission,
+                        4,
+                    )
             else:
                 self._positions[ticker] = {
                     "ticker": ticker,
@@ -243,13 +353,23 @@ class PaperBroker(BrokerProvider):
                     "avg_entry_price": fill_price,
                     "last_price": fill_price,
                     "opened_at": now.isoformat(),
+                    "buy_charges_remaining": round(commission, 4) if delivery_cnc else 0.0,
                 }
         else:  # SELL
             pos = self._positions.get(ticker)
             if not pos or pos["quantity"] < quantity:
                 return self._reject(order_id, "Insufficient position to sell")
-            
-            realized_pnl = (fill_price - pos["avg_entry_price"]) * quantity - commission
+
+            buy_cost_share = 0.0
+            if delivery_cnc:
+                rem_buy_chg = float(pos.get("buy_charges_remaining", 0.0))
+                sell_frac = min(1.0, float(quantity) / max(1e-9, float(pos["quantity"])))
+                buy_cost_share = rem_buy_chg * sell_frac
+                pos["buy_charges_remaining"] = round(max(0.0, rem_buy_chg - buy_cost_share), 4)
+                if charges_breakdown["dp_charge"] > 0:
+                    self._dp_charged_days[sym_key] = ist_day
+
+            realized_pnl = (fill_price - pos["avg_entry_price"]) * quantity - commission - buy_cost_share
             self._cash += (notional - commission)
             pos["quantity"] -= quantity
             if pos["quantity"] < 1e-6:
@@ -257,6 +377,12 @@ class PaperBroker(BrokerProvider):
 
         self._total_commission += commission
         self._total_slippage += slippage_amount * quantity
+        if delivery_cnc:
+            self._total_dp_charges += charges_breakdown["dp_charge"]
+            self._total_brokerage += charges_breakdown["brokerage"]
+            self._total_taxes_and_levies += charges_breakdown["taxes_and_levies"]
+        else:
+            self._total_brokerage += commission
 
         order_record = {
             "order_id": order_id,
@@ -267,6 +393,8 @@ class PaperBroker(BrokerProvider):
             "requested_price": price,
             "fill_price": round(fill_price, 4),
             "commission": round(commission, 2),
+            "dp_charge": round(charges_breakdown["dp_charge"], 2),
+            "charges_breakdown": charges_breakdown,
             "slippage": round(slippage_amount * quantity, 2),
             "notional": round(notional, 2),
             "realized_pnl": round(realized_pnl, 2),
@@ -274,6 +402,7 @@ class PaperBroker(BrokerProvider):
             "submitted_at": now.isoformat(),
             "filled_at": now.isoformat(),
             "is_paper": True,
+            "delivery_cnc": delivery_cnc,
             "tag": tag,
             "market_mode": self.market_mode,
         }

@@ -33,8 +33,9 @@ import {
 } from '@/components/market/HeroSlidesCarousel'
 
 const QUICK_NAV_ITEMS = [
-  { id: 'dashboard', label: 'Overview & Hero Desk' },
-  { id: 'ai_chat', label: 'AI Quant Chat & PyTorch Conformal' },
+  { id: 'bot', label: 'Agent 1 · Financial Stock & Trading AI' },
+  { id: 'ai_chat', label: 'Agent 2 · Financial Chatbot AI' },
+  { id: 'dashboard', label: 'Dual-Agent Overview' },
   { id: 'overview', label: 'NSE Market Screener (67 Stocks)' },
   { id: 'opportunities', label: 'AI Swing Opportunities' },
   { id: 'signals', label: 'Trade Signals Feed' },
@@ -45,7 +46,6 @@ const QUICK_NAV_ITEMS = [
   { id: 'paper', label: 'Paper Swing Validation' },
   { id: 'backtest', label: 'Walk-Forward Backtest' },
   { id: 'strategy', label: 'Strategy Gate Matrix' },
-  { id: 'bot', label: 'Autonomous Engine Logs' },
   { id: 'risk', label: 'Risk & Drawdown Limits' },
   { id: 'settings', label: 'Upstox Token & API Keys' },
 ]
@@ -99,6 +99,7 @@ export default function DashboardPage() {
   
   // Fetch Engine Status, Positions, Token Status & Verified Readiness / Swing Top-5
   const { data: engineStatus, mutate: mutateEngineStatus } = useSWR(`${API_BASE}/api/v1/bot/status`, fetcher, { refreshInterval: 2000 })
+  const { data: agentsData, mutate: mutateAgents } = useSWR(`${API_BASE}/api/v1/agents`, fetcher, { refreshInterval: 5000 })
   const { data: readiness } = useSWR(`${API_BASE}/api/v1/bot/readiness`, fetcher, { refreshInterval: 15000 })
   const { data: swingData } = useSWR(`${API_BASE}/api/v1/signals/swing`, fetcher, { refreshInterval: 15000 })
   const { data: posData, mutate: mutatePositions } = useSWR(`${API_BASE}/api/v1/portfolio/positions`, fetcher, { refreshInterval: 5000 })
@@ -159,10 +160,14 @@ export default function DashboardPage() {
               <div className="flex items-center gap-2.5">
                 <h1 className="text-xl font-bold tracking-tight capitalize text-slate-900">
                   {activePage === 'dashboard'
-                    ? 'Market Overview'
-                    : activePage === 'news_intel'
-                      ? 'Market News'
-                      : activePage.replace(/_/g, ' ')}
+                    ? 'Dual-Agent Overview'
+                    : activePage === 'bot'
+                      ? 'Agent 1 · Financial Stock & Trading AI'
+                      : activePage === 'ai_chat'
+                        ? 'Agent 2 · Financial Chatbot AI'
+                        : activePage === 'news_intel'
+                          ? 'Market News'
+                          : activePage.replace(/_/g, ' ')}
                 </h1>
                 <span className={clsx(
                   'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium border',
@@ -228,7 +233,8 @@ export default function DashboardPage() {
                     })
                     if (!res.ok) throw new Error(`HTTP ${res.status}`)
                     await mutateEngineStatus()
-                    setToastMsg(nextState ? 'AI Trading Engine started (Stocks · Paper)' : 'AI Trading Engine stopped')
+                    await mutateAgents()
+                    setToastMsg(nextState ? 'AI Stock & Trading Agent started (Stocks · Paper)' : 'AI Stock & Trading Agent stopped')
                   } catch {
                     setToastMsg('Failed to toggle AI Trading Engine')
                   }
@@ -249,6 +255,72 @@ export default function DashboardPage() {
           <div key={activePage} className="animate-page-slide space-y-6">
           {activePage === 'dashboard' && (
             <>
+              {/* ── Two Unified Platform AI Agents ── */}
+              <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="card p-4 border border-blue-200/80 bg-white/85 flex flex-col justify-between gap-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
+                          Agent 1 · Stock &amp; Trading AI
+                        </span>
+                        <span className={clsx(
+                          'text-[11px] font-semibold px-2 py-0.5 rounded-full border',
+                          engineStatus?.is_running
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-slate-100 text-slate-600 border-slate-200'
+                        )}>
+                          {engineStatus?.is_running ? 'Running · 15d Swing CNC' : 'Standby · 15d Swing CNC'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600 mt-1.5">
+                        One unified engine for NSE stock screening, 8/8 validated Swing CNC trading, realistic Upstox CNC paper execution &amp; online learning.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 text-xs">
+                    <span className="font-mono text-slate-500">
+                      Cycles: {agentsData?.agents?.stock_trading_agent?.cycle_count ?? engineStatus?.cycle_count ?? 0} · Trades: {positionsList.length} open
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActivePage('bot')}
+                      className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors"
+                    >
+                      Open Stock &amp; Trading AI →
+                    </button>
+                  </div>
+                </div>
+
+                <div className="card p-4 border border-indigo-200/80 bg-white/85 flex flex-col justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                        Agent 2 · AI Chatbot Agent
+                      </span>
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        {agentsData?.agents?.chatbot_agent?.tool_count ?? 13} Tools · Ready
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 mt-1.5">
+                      Multi-turn financial Q&amp;A, portfolio audits, conformal risk explanations &amp; clean command delegation to Agent 1.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 text-xs">
+                    <span className="font-mono text-slate-500">
+                      Active Sessions: {agentsData?.agents?.chatbot_agent?.active_sessions ?? 0} · Multi-Turn ReAct
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActivePage('ai_chat')}
+                      className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors"
+                    >
+                      Open AI Chatbot →
+                    </button>
+                  </div>
+                </div>
+              </section>
+
               <HeroSlidesCarousel
                 equity={portfolio.equity}
                 cash={portfolio.cash}

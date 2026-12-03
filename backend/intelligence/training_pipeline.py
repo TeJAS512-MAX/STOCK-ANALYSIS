@@ -97,8 +97,9 @@ async def run_live_training_pipeline(
     include_pytorch: bool = True,
     epochs: int = 12,
     refresh_intraday_readiness: bool = False,
+    training_mode: Literal["standard", "aggressive"] = "standard",
 ) -> dict[str, Any]:
-    """Refresh live Upstox daily candles, retrain Swing + PyTorch models, and update OOS readiness."""
+    """Refresh live Upstox candles, retrain Swing + PyTorch (+ Intraday/Daily) models, and update OOS readiness."""
     from intelligence.deep_quant_net import train_and_evaluate_deep_swing_net
     from intelligence.readiness import evaluate_system_readiness, get_readiness_snapshot
     from intelligence.swing_alpha import (
@@ -109,6 +110,9 @@ async def run_live_training_pipeline(
         train_and_evaluate_swing_alpha,
     )
 
+    mode_norm: Literal["standard", "aggressive"] = (
+        "aggressive" if str(training_mode).strip().lower() == "aggressive" else "standard"
+    )
     started_at = datetime.now(timezone.utc).isoformat()
     t0 = time.monotonic()
 
@@ -144,7 +148,7 @@ async def run_live_training_pipeline(
                 holdout_sessions=SWING_HOLDOUT_SESSIONS,
                 save_artifacts=True,
                 target_mode="absolute_return",
-                ridge_alpha=800.0,
+                ridge_alpha=400.0 if mode_norm == "aggressive" else 800.0,
                 ensemble=True,
                 regime_throttling=False,
                 inverse_volatility=False,
@@ -166,18 +170,89 @@ async def run_live_training_pipeline(
 
         _clear_inference_caches()
 
-        if refresh_intraday_readiness:
+        daily_direction_summary: dict[str, Any] | None = None
+        if refresh_intraday_readiness or mode_norm == "aggressive":
+            from backtesting.historical_fetcher import fetch_historical_data
+            from backtesting.train_ml import build_triple_barrier_dataset
+            from intelligence.ml_filter import ml_filter
+
+            intraday_data = await fetch_historical_data(days_back=max(180, days_back), force_refresh=full_refresh)
+            if intraday_data:
+                tb_df = await asyncio.to_thread(build_triple_barrier_dataset, intraday_data)
+                if tb_df is not None and len(tb_df) >= 2000:
+                    prod_flt = type(ml_filter)()
+                    trained_ok = await asyncio.to_thread(prod_flt.train_on_backtest_data, tb_df, mode_norm, 0.2)
+                    if trained_ok:
+                        ml_filter._load_if_exists()
+
+            try:
+                import shutil
+                from pathlib import Path
+                from tempfile import TemporaryDirectory
+                from intelligence.stock_direction import (
+                    METADATA_PATH as SD_META_PATH,
+                    MODEL_PATH as SD_MODEL_PATH,
+                    SHADOW_MODEL_PATH as SD_SHADOW_PATH,
+                    get_candidate_status,
+                    train_stock_direction_candidate,
+                )
+
+                def _refresh_daily_direction() -> dict[str, Any]:
+                    SD_MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+                    with TemporaryDirectory(prefix="sd_live_", dir=SD_MODEL_PATH.parent) as tmpd:
+                        st_model = Path(tmpd) / SD_MODEL_PATH.name
+                        st_meta = Path(tmpd) / SD_META_PATH.name
+                        rep = train_stock_direction_candidate(
+                            historical_data,
+                            model_path=st_model,
+                            metadata_path=st_meta,
+                            data_source="upstox_live",
+                            data_report={"provider": "upstox", "refreshed_at": datetime.now(timezone.utc).isoformat()},
+                            training_sessions=None,
+                            test_sessions=90,
+                            allow_historical_promotion=False,
+                        )
+                        tmp_sh = SD_SHADOW_PATH.with_suffix(SD_SHADOW_PATH.suffix + ".tmp")
+                        shutil.copy2(st_model, tmp_sh)
+                        tmp_sh.replace(SD_SHADOW_PATH)
+                        existing_st = get_candidate_status(SD_MODEL_PATH).get("state")
+                        if rep.get("eligible_for_live_display") or existing_st in {"not_trained", "needs_retraining", "withheld"}:
+                            st_model.replace(SD_MODEL_PATH)
+                            st_meta.replace(SD_META_PATH)
+                        return {
+                            "eligible_for_live_display": rep.get("eligible_for_live_display"),
+                            "mean_accuracy": (rep.get("oos_summary") or {}).get("accuracy"),
+                            "mean_ic": (rep.get("oos_summary") or {}).get("spearman_ic"),
+                        }
+
+                daily_direction_summary = await asyncio.to_thread(_refresh_daily_direction)
+            except Exception as exc:
+                daily_direction_summary = {"error": str(exc)}
+
             readiness = await asyncio.to_thread(
                 evaluate_system_readiness,
-                historical_data=historical_data,
+                historical_data=intraday_data or historical_data,
                 save_report=True,
+                ml_mode=mode_norm,
             )
         else:
             readiness = await asyncio.to_thread(get_readiness_snapshot)
 
+        active_capital = 50_000.0
+        try:
+            from trading.bot_engine import engine
+
+            if engine.broker is not None:
+                acct = await engine.broker.get_account()
+                eq = float(acct.get("total_equity") or 0.0)
+                if eq > 0:
+                    active_capital = eq
+        except Exception:
+            pass
+
         top_candidates: list[dict[str, Any]] = []
         try:
-            scored = await asyncio.to_thread(score_latest_swing_universe, capital=50_000.0)
+            scored = await asyncio.to_thread(score_latest_swing_universe, capital=active_capital)
             candidate_rows = scored.get("recommendations") or scored.get("all_ranked") or []
             for row in candidate_rows[:5]:
                 top_candidates.append({
@@ -197,6 +272,7 @@ async def run_live_training_pipeline(
         completed_at = datetime.now(timezone.utc).isoformat()
         logger.info(
             "Live training pipeline completed",
+            training_mode=mode_norm,
             duration_seconds=duration_seconds,
             repaired_splits=cache_refresh.get("repaired_split_symbols"),
             swing_oos_ready=readiness.get("swing_oos_ready"),
@@ -204,12 +280,14 @@ async def run_live_training_pipeline(
 
         return {
             "status": "ok",
+            "training_mode": mode_norm,
             "started_at": started_at,
             "completed_at": completed_at,
             "duration_seconds": duration_seconds,
             "cache_refresh": cache_refresh,
             "swing_model": swing_summary,
             "pytorch_model": deep_summary,
+            "daily_direction_model": daily_direction_summary,
             "readiness": {
                 "paper_ready": readiness.get("paper_ready"),
                 "swing_oos_ready": readiness.get("swing_oos_ready"),
@@ -217,6 +295,8 @@ async def run_live_training_pipeline(
                 "live_capital_ready": readiness.get("live_capital_ready"),
                 "live_trading_enabled": readiness.get("live_trading_enabled"),
                 "recommended_strategy": readiness.get("recommended_strategy"),
+                "intraday_model": readiness.get("intraday_model"),
+                "walk_forward_oos": readiness.get("walk_forward_oos"),
                 "blocking_reasons": readiness.get("blocking_reasons") or [],
             },
             "top_swing_candidates": top_candidates,
