@@ -1,6 +1,6 @@
 {
-  "approval_threshold": 0.46,
-  "training_mode": "aggressive",
+  "approval_threshold": 0.47,
+  "training_mode": "standard",
   "feature_cols": [
     "rsi",
     "rsi_delta",
@@ -39,8 +39,8 @@
     "hgb": 0.1445,
     "rf": 0.1443,
     "et": 0.143,
-    "dnn": 0.1404,
-    "xgb": 0.1443,
+    "dnn": 0.1403,
+    "xgb": 0.1444,
     "lgbm": 0.1443,
     "pytorch_resnet": 0.1392
   },
@@ -55,13 +55,13 @@
   },
   "hardware_acceleration": {
     "cpu_threads": 8,
-    "gpu_cuda_used": true
+    "gpu_cuda_used": false
   },
   "training_rows": 96000,
   "validation_rows": 24000,
-  "validation_accuracy": 0.6913,
-  "validation_selected_signals": 84,
-  "validation_selected_win_rate": 0.5,
+  "validation_accuracy": 0.6912,
+  "validation_selected_signals": 68,
+  "validation_selected_win_rate": 0.4853,
   "class_balance": {
     "wins": 36094,
     "losses": 83906

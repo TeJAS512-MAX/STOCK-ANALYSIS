@@ -17,65 +17,57 @@
     "mkt_vol_20"
   ],
   "symbols_count": 66,
-  "total_sequence_samples": 145967,
-  "data_through": "2026-11-06T00:00:00+05:30",
-  "generated_at": "2026-11-30T12:58:02.371394+00:00",
+  "total_sequence_samples": 146165,
+  "data_through": "2026-11-11T00:00:00+05:30",
+  "generated_at": "2026-12-03T04:44:03.579914+00:00",
   "conformal_calibration": {
     "target_coverage_pct": 90.0,
-    "holdout_conformal_q90_pct": 1.648,
-    "prod_conformal_q90_pct": 2.965,
-    "blind_holdout_empirical_coverage_pct": 84.38,
-    "blind_holdout_mean_interval_width_pct": 19.15
+    "holdout_conformal_q90_pct": 0.866,
+    "prod_conformal_q90_pct": 2.491,
+    "blind_holdout_empirical_coverage_pct": 83.3,
+    "blind_holdout_mean_interval_width_pct": 18.19
   },
   "training": {
     "loss_history": [
-      1.8308,
-      1.7483,
-      1.7327,
-      1.7098,
-      1.7002,
-      1.6878,
-      1.6801,
-      1.6709,
-      1.6535,
-      1.6418,
-      1.6322,
-      1.6201,
-      1.607,
-      1.5964,
-      1.5884,
-      1.5763,
-      1.5682,
-      1.5647,
-      1.5605,
-      1.558
+      1.8327,
+      1.7455,
+      1.7311,
+      1.705,
+      1.6947,
+      1.6824,
+      1.6731,
+      1.66,
+      1.6452,
+      1.6347,
+      1.6257,
+      1.6219
     ],
-    "epochs": 20,
+    "epochs": 12,
     "batches_per_epoch": 66
   },
   "blind_holdout": {
-    "start": "2025-11-04T00:00:00+05:30",
-    "end": "2026-11-06T00:00:00+05:30",
+    "start": "2025-11-10T00:00:00+05:30",
+    "end": "2026-11-11T00:00:00+05:30",
     "scored_sessions": 250,
-    "mean_daily_spearman_ic": -0.0048,
-    "mean_net_profit": 1934.1,
-    "min_offset_net_profit": 19.48,
-    "max_offset_net_profit": 3125.33,
-    "mean_win_rate_pct": 50.96,
-    "mean_profit_factor": 1.19,
-    "worst_offset_max_drawdown": 4016.48,
-    "worst_offset_max_drawdown_pct": 7.9,
+    "mean_daily_spearman_ic": 0.0149,
+    "mean_net_profit": 3368.69,
+    "min_offset_net_profit": 2696.47,
+    "max_offset_net_profit": 4077.07,
+    "mean_win_rate_pct": 53.36,
+    "mean_profit_factor": 1.33,
+    "worst_offset_max_drawdown": 2886.29,
+    "worst_offset_max_drawdown_pct": 5.71,
     "mean_trades_per_offset": 250.0,
-    "mean_excess_alpha_pct": 0.458,
+    "mean_excess_alpha_pct": 0.79,
     "excess_alpha_95pct_ci_pct": [
-      0.142,
-      0.816
+      0.435,
+      1.159
     ],
     "period_pnl_95pct_ci": [
-      -7.19,
-      89.52
+      20.96,
+      115.09
     ],
-    "benchmark_equal_weight_profit": 12.56
+    "benchmark_equal_weight_profit": -3.16
   },
   "passed_blind_holdout": true
 }
