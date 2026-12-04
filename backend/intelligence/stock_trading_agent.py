@@ -413,17 +413,37 @@ class StockTradingAgent:
     async def start_autonomous_trading(
         self, *, market_mode: str = "stocks", auto_strategy: str = "swing_cnc"
     ) -> Dict[str, Any]:
+        import inspect
         from trading import bot_engine
 
-        return await bot_engine.engine.start(
-            market_mode=market_mode,
-            auto_strategy=auto_strategy,
-        )
+        eng = bot_engine.engine
+        raw = eng.start(market_mode=market_mode, auto_strategy=auto_strategy)
+        if inspect.isawaitable(raw):
+            raw = await raw
+        if isinstance(raw, dict):
+            return raw
+        started = bool(raw)
+        return {
+            "status": "started" if started else ("already_running" if eng.is_running else "unavailable"),
+            "is_running": bool(eng.is_running),
+            "market_mode": eng.market_mode,
+            "auto_strategy": eng.auto_strategy,
+        }
 
     async def stop_autonomous_trading(self) -> Dict[str, Any]:
+        import inspect
         from trading import bot_engine
 
-        return await bot_engine.engine.stop()
+        eng = bot_engine.engine
+        raw = eng.stop()
+        if inspect.isawaitable(raw):
+            raw = await raw
+        if isinstance(raw, dict):
+            return raw
+        return {
+            "status": "stopped",
+            "is_running": bool(eng.is_running),
+        }
 
 
 stock_trading_agent = StockTradingAgent()

@@ -182,12 +182,16 @@ def test_stock_trading_agent_lifecycle_and_action_delegation(monkeypatch):
 
     started_calls = []
 
-    async def fake_start(market_mode: str = "stocks", auto_strategy: str = "swing_cnc"):
+    def fake_start(market_mode: str = "stocks", auto_strategy: str = "swing_cnc"):
         started_calls.append((market_mode, auto_strategy))
-        return {"status": "started", "market_mode": market_mode, "auto_strategy": auto_strategy}
+        bot_engine.engine.is_running = True
+        bot_engine.engine.market_mode = market_mode
+        bot_engine.engine.auto_strategy = auto_strategy
+        return True
 
-    async def fake_stop():
-        return {"status": "stopped"}
+    def fake_stop():
+        bot_engine.engine.is_running = False
+        return None
 
     async def fake_reset(initial_capital: float = 20_000.0, clear_ledger: bool = True, reset_learning: bool = False):
         return {"status": "ok", "initial_capital": initial_capital, "clear_ledger": clear_ledger}
