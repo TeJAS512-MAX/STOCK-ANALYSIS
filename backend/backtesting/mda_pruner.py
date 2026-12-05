@@ -34,7 +34,7 @@ def run_mda():
     required_cols = ml_filter.feature_cols + ['target']
     df = df.dropna(subset=required_cols).copy()
     
-    X = df[ml_filter.feature_cols]
+    X = ml_filter._scale_invariant_frame(df) if hasattr(ml_filter, "_scale_invariant_frame") else df[ml_filter.feature_cols]
     y = df['target']
     
     X_scaled = ml_filter.scaler.transform(X)

@@ -95,7 +95,7 @@ async def run_live_training_pipeline(
     full_refresh: bool = False,
     include_swing: bool = True,
     include_pytorch: bool = True,
-    epochs: int = 12,
+    epochs: int = 18,
     refresh_intraday_readiness: bool = False,
     training_mode: Literal["standard", "aggressive"] = "standard",
 ) -> dict[str, Any]:
@@ -291,6 +291,7 @@ async def run_live_training_pipeline(
             "readiness": {
                 "paper_ready": readiness.get("paper_ready"),
                 "swing_oos_ready": readiness.get("swing_oos_ready"),
+                "deep_quant_ready": readiness.get("deep_quant_ready"),
                 "intraday_oos_ready": readiness.get("intraday_oos_ready"),
                 "live_capital_ready": readiness.get("live_capital_ready"),
                 "live_trading_enabled": readiness.get("live_trading_enabled"),
@@ -298,6 +299,7 @@ async def run_live_training_pipeline(
                 "intraday_model": readiness.get("intraday_model"),
                 "walk_forward_oos": readiness.get("walk_forward_oos"),
                 "blocking_reasons": readiness.get("blocking_reasons") or [],
+                "research_blocking_reasons": readiness.get("research_blocking_reasons") or [],
             },
             "top_swing_candidates": top_candidates,
         }

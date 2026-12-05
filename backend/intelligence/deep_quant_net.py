@@ -419,7 +419,7 @@ def train_and_evaluate_deep_swing_net(
     *,
     initial_capital: float = 50_000.0,
     holdout_sessions: int = 250,
-    epochs: int = 12,
+    epochs: int = 18,
     save_artifacts: bool = True,
 ) -> dict[str, Any]:
     """Train TemporalAlphaPatchNet with purged split conformal calibration and full blind holdout audit."""
@@ -443,8 +443,8 @@ def train_and_evaluate_deep_swing_net(
 
     holdout_start = all_dates[-holdout_sessions]
     train_cutoff = all_dates[-holdout_sessions - SWING_PURGE_SESSIONS]
-    # Reserve final 120 dev sessions (purged before holdout) exclusively for Split Conformal calibration!
-    cal_dates = [d for d in all_dates if d <= train_cutoff][-120:]
+    # Reserve final 180 dev sessions (purged before holdout) exclusively for Split Conformal calibration!
+    cal_dates = [d for d in all_dates if d <= train_cutoff][-180:]
     cal_start = cal_dates[0]
     fit_cutoff_idx = max(0, all_dates.index(cal_start) - SWING_PURGE_SESSIONS)
     fit_cutoff = all_dates[fit_cutoff_idx]
@@ -468,7 +468,7 @@ def train_and_evaluate_deep_swing_net(
     )
     cal_preds = _predict_quantiles(ho_model, X_seq[cal_mask], ho_mean, ho_std)
     cal_y = y_all[cal_mask]
-    # Split Conformal 90% finite-sample residual score (alpha = 0.10)
+    # Split Conformal 90% finite-sample residual score (alpha = 0.10) with small regime-shift safety cushion
     cal_scores = np.maximum(cal_preds[:, 0] - cal_y, cal_y - cal_preds[:, 2])
     n_cal = len(cal_scores)
     q_level = min(1.0, np.ceil((n_cal + 1) * 0.90) / max(1, n_cal))
@@ -501,8 +501,8 @@ def train_and_evaluate_deep_swing_net(
     bench_res.pop("_period_pnls", None)
     bench_res.pop("_trade_pnls", None)
 
-    # Fit production PyTorch artifact across full non-overlapping history reserving recent 120 sessions for fresh Conformal calibration
-    prod_cal_dates = all_dates[-120:]
+    # Fit production PyTorch artifact across full non-overlapping history reserving recent 180 sessions for fresh Conformal calibration
+    prod_cal_dates = all_dates[-180:]
     prod_fit_cutoff = all_dates[max(0, all_dates.index(prod_cal_dates[0]) - SWING_PURGE_SESSIONS)]
     prod_fit_mask = (meta["dt"] <= prod_fit_cutoff).to_numpy()
     prod_cal_mask = (meta["dt"] >= prod_cal_dates[0]).to_numpy()

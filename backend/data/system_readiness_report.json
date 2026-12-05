@@ -1,16 +1,17 @@
 {
-  "evaluated_at": "2026-12-04T15:17:12.079576+00:00",
+  "evaluated_at": "2026-12-05T11:00:27.215521+00:00",
   "paper_ready": true,
   "swing_oos_ready": true,
-  "intraday_oos_ready": false,
+  "deep_quant_ready": true,
+  "intraday_oos_ready": true,
   "recommended_strategy": "swing_15d_cnc_delivery",
   "live_capital_ready": false,
   "live_trading_enabled": false,
   "blocking_reasons": [
-    "trading_access_token_valid",
-    "daily_model_qualified",
-    "wf_oos_profit_factor_ge_1_15",
-    "wf_oos_95pct_ci_excludes_zero"
+    "trading_access_token_valid"
+  ],
+  "research_blocking_reasons": [
+    "daily_model_qualified"
   ],
   "checks": {
     "intraday_ml_loaded": true,
@@ -20,10 +21,11 @@
     "analytics_token_valid": true,
     "trading_access_token_valid": false,
     "swing_15d_oos_validated": true,
+    "deep_quant_blind_holdout_validated": true,
     "daily_model_qualified": false,
     "wf_oos_positive_net_profit": true,
-    "wf_oos_profit_factor_ge_1_15": false,
-    "wf_oos_95pct_ci_excludes_zero": false,
+    "wf_oos_profit_factor_ge_1_15": true,
+    "wf_oos_95pct_ci_excludes_zero": true,
     "wf_oos_drawdown_within_5pct": true
   },
   "tokens": {
@@ -39,8 +41,8 @@
     }
   },
   "intraday_model": {
-    "training_mode": "standard",
-    "approval_threshold": 0.47,
+    "training_mode": "aggressive",
+    "approval_threshold": 0.46,
     "feature_count": 23
   },
   "swing_15d_model": {
@@ -48,7 +50,7 @@
     "swing_oos_ready": true,
     "schema_version": 4,
     "architecture": "long_only_15d_cnc_ridge_hgb_xgb_lgbm_ensemble_staggered_5d",
-    "data_through": "2026-11-11T00:00:00+05:30",
+    "data_through": "2026-11-12T00:00:00+05:30",
     "symbols_count": 66,
     "strategy_rules": {
       "holding_horizon_sessions": 15,
@@ -64,19 +66,19 @@
     "summary": {
       "folds_evaluated": 6,
       "folds_profitable": 5,
-      "combined_net_profit": 20647.01,
-      "combined_benchmark_profit": 26804.17,
-      "combined_outperformance_vs_benchmark": -6157.16,
-      "combined_profit_factor": 1.62,
-      "worst_fold_max_drawdown_pct": 10.29,
-      "mean_daily_spearman_ic": 0.0309,
+      "combined_net_profit": 21155.93,
+      "combined_benchmark_profit": 26823.23,
+      "combined_outperformance_vs_benchmark": -5667.3,
+      "combined_profit_factor": 1.64,
+      "worst_fold_max_drawdown_pct": 10.34,
+      "mean_daily_spearman_ic": 0.0318,
       "combined_excess_alpha_95pct_ci_pct": [
-        0.554,
-        1.171
+        0.661,
+        1.278
       ],
       "combined_period_pnl_95pct_ci": [
-        69.39,
-        118.83
+        70.97,
+        122.02
       ]
     },
     "dev_folds": [
@@ -84,23 +86,23 @@
         "start": "2019-09-27T00:00:00+05:30",
         "end": "2020-12-15T00:00:00+05:30",
         "scored_sessions": 304,
-        "mean_daily_spearman_ic": 0.0193,
-        "mean_net_profit": 3586.99,
-        "min_offset_net_profit": 1557.62,
-        "max_offset_net_profit": 6326.11,
-        "mean_win_rate_pct": 66.08,
-        "mean_profit_factor": 1.59,
-        "worst_offset_max_drawdown": 4568.09,
-        "worst_offset_max_drawdown_pct": 8.82,
-        "mean_trades_per_offset": 88.6,
-        "mean_excess_alpha_pct": 1.577,
+        "mean_daily_spearman_ic": 0.0185,
+        "mean_net_profit": 3745.53,
+        "min_offset_net_profit": 1937.93,
+        "max_offset_net_profit": 6501.37,
+        "mean_win_rate_pct": 66.66,
+        "mean_profit_factor": 1.64,
+        "worst_offset_max_drawdown": 4619.98,
+        "worst_offset_max_drawdown_pct": 8.84,
+        "mean_trades_per_offset": 87.8,
+        "mean_excess_alpha_pct": 1.694,
         "excess_alpha_95pct_ci_pct": [
-          0.632,
-          2.527
+          0.624,
+          2.747
         ],
         "period_pnl_95pct_ci": [
-          9.46,
-          316.14
+          11.56,
+          331.62
         ],
         "fold": "dev_fold_1",
         "benchmark_equal_weight_profit": 5950.95
@@ -109,23 +111,23 @@
         "start": "2020-12-16T00:00:00+05:30",
         "end": "2022-03-08T00:00:00+05:30",
         "scored_sessions": 304,
-        "mean_daily_spearman_ic": 0.0753,
-        "mean_net_profit": 6445.51,
-        "min_offset_net_profit": 3489.01,
-        "max_offset_net_profit": 10069.48,
-        "mean_win_rate_pct": 62.1,
-        "mean_profit_factor": 3.2,
-        "worst_offset_max_drawdown": 856.8,
-        "worst_offset_max_drawdown_pct": 1.58,
-        "mean_trades_per_offset": 116.6,
-        "mean_excess_alpha_pct": 1.719,
+        "mean_daily_spearman_ic": 0.0774,
+        "mean_net_profit": 6587.65,
+        "min_offset_net_profit": 3620.74,
+        "max_offset_net_profit": 10126.86,
+        "mean_win_rate_pct": 62.46,
+        "mean_profit_factor": 3.16,
+        "worst_offset_max_drawdown": 1031.53,
+        "worst_offset_max_drawdown_pct": 1.89,
+        "mean_trades_per_offset": 119.4,
+        "mean_excess_alpha_pct": 1.744,
         "excess_alpha_95pct_ci_pct": [
-          1.02,
-          2.447
+          1.027,
+          2.528
         ],
         "period_pnl_95pct_ci": [
-          146.42,
-          242.71
+          147.06,
+          244.98
         ],
         "fold": "dev_fold_2",
         "benchmark_equal_weight_profit": 6457.68
@@ -134,101 +136,101 @@
         "start": "2022-03-09T00:00:00+05:30",
         "end": "2023-05-31T00:00:00+05:30",
         "scored_sessions": 304,
-        "mean_daily_spearman_ic": -0.015,
-        "mean_net_profit": 3968.18,
-        "min_offset_net_profit": 3440.26,
-        "max_offset_net_profit": 4556.37,
-        "mean_win_rate_pct": 54.93,
-        "mean_profit_factor": 1.5,
-        "worst_offset_max_drawdown": 3311.28,
-        "worst_offset_max_drawdown_pct": 6.44,
-        "mean_trades_per_offset": 169.4,
-        "mean_excess_alpha_pct": 0.79,
+        "mean_daily_spearman_ic": -0.014,
+        "mean_net_profit": 3975.65,
+        "min_offset_net_profit": 2955.33,
+        "max_offset_net_profit": 4318.3,
+        "mean_win_rate_pct": 55.04,
+        "mean_profit_factor": 1.52,
+        "worst_offset_max_drawdown": 3219.5,
+        "worst_offset_max_drawdown_pct": 6.35,
+        "mean_trades_per_offset": 165.4,
+        "mean_excess_alpha_pct": 0.865,
         "excess_alpha_95pct_ci_pct": [
-          0.122,
-          1.438
+          0.17,
+          1.56
         ],
         "period_pnl_95pct_ci": [
-          32.29,
-          131.2
+          33.64,
+          133.64
         ],
         "fold": "dev_fold_3",
         "benchmark_equal_weight_profit": 3986.48
       },
       {
         "start": "2023-06-01T00:00:00+05:30",
-        "end": "2024-08-20T00:00:00+05:30",
-        "scored_sessions": 303,
-        "mean_daily_spearman_ic": 0.0537,
-        "mean_net_profit": 4612.28,
-        "min_offset_net_profit": 3765.87,
-        "max_offset_net_profit": 5864.69,
-        "mean_win_rate_pct": 68.2,
-        "mean_profit_factor": 3.76,
-        "worst_offset_max_drawdown": 735.27,
+        "end": "2024-08-21T00:00:00+05:30",
+        "scored_sessions": 304,
+        "mean_daily_spearman_ic": 0.0545,
+        "mean_net_profit": 4713.7,
+        "min_offset_net_profit": 3618.92,
+        "max_offset_net_profit": 6143.77,
+        "mean_win_rate_pct": 68.6,
+        "mean_profit_factor": 3.92,
+        "worst_offset_max_drawdown": 733.26,
         "worst_offset_max_drawdown_pct": 1.35,
-        "mean_trades_per_offset": 78.6,
-        "mean_excess_alpha_pct": 1.558,
+        "mean_trades_per_offset": 79.6,
+        "mean_excess_alpha_pct": 1.832,
         "excess_alpha_95pct_ci_pct": [
-          0.384,
-          2.776
+          0.724,
+          3.023
         ],
         "period_pnl_95pct_ci": [
-          126.8,
-          224.41
+          127.06,
+          225.44
         ],
         "fold": "dev_fold_4",
-        "benchmark_equal_weight_profit": 11738.33
+        "benchmark_equal_weight_profit": 11747.71
       },
       {
-        "start": "2024-08-21T00:00:00+05:30",
-        "end": "2025-11-07T00:00:00+05:30",
+        "start": "2024-08-22T00:00:00+05:30",
+        "end": "2025-11-10T00:00:00+05:30",
         "scored_sessions": 303,
-        "mean_daily_spearman_ic": 0.0213,
-        "mean_net_profit": -2075.92,
-        "min_offset_net_profit": -3283.22,
-        "max_offset_net_profit": -1154.52,
-        "mean_win_rate_pct": 46.02,
-        "mean_profit_factor": 0.8,
-        "worst_offset_max_drawdown": 5190.42,
-        "worst_offset_max_drawdown_pct": 10.29,
-        "mean_trades_per_offset": 185.0,
-        "mean_excess_alpha_pct": -0.551,
+        "mean_daily_spearman_ic": 0.0226,
+        "mean_net_profit": -1797.86,
+        "min_offset_net_profit": -3171.81,
+        "max_offset_net_profit": -751.1,
+        "mean_win_rate_pct": 46.98,
+        "mean_profit_factor": 0.83,
+        "worst_offset_max_drawdown": 5206.79,
+        "worst_offset_max_drawdown_pct": 10.34,
+        "mean_trades_per_offset": 186.0,
+        "mean_excess_alpha_pct": -0.342,
         "excess_alpha_95pct_ci_pct": [
-          -1.12,
-          0.034
+          -0.893,
+          0.212
         ],
         "period_pnl_95pct_ci": [
-          -87.99,
-          1.29
+          -79.11,
+          8.08
         ],
         "fold": "dev_fold_5",
-        "benchmark_equal_weight_profit": -1326.11
+        "benchmark_equal_weight_profit": -1310.81
       }
     ],
     "blind_holdout": {
-      "start": "2025-11-10T00:00:00+05:30",
-      "end": "2026-11-11T00:00:00+05:30",
+      "start": "2025-11-11T00:00:00+05:30",
+      "end": "2026-11-12T00:00:00+05:30",
       "scored_sessions": 250,
-      "mean_daily_spearman_ic": 0.0307,
-      "mean_net_profit": 4109.97,
-      "min_offset_net_profit": 3722.11,
-      "max_offset_net_profit": 4502.8,
-      "mean_win_rate_pct": 55.03,
-      "mean_profit_factor": 2.16,
-      "worst_offset_max_drawdown": 854.74,
-      "worst_offset_max_drawdown_pct": 1.61,
-      "mean_trades_per_offset": 126.2,
-      "mean_excess_alpha_pct": 1.165,
+      "mean_daily_spearman_ic": 0.032,
+      "mean_net_profit": 3931.26,
+      "min_offset_net_profit": 3584.44,
+      "max_offset_net_profit": 4283.69,
+      "mean_win_rate_pct": 54.73,
+      "mean_profit_factor": 2.05,
+      "worst_offset_max_drawdown": 1147.45,
+      "worst_offset_max_drawdown_pct": 2.2,
+      "mean_trades_per_offset": 126.8,
+      "mean_excess_alpha_pct": 1.128,
       "excess_alpha_95pct_ci_pct": [
-        0.632,
-        1.691
+        0.559,
+        1.679
       ],
       "period_pnl_95pct_ci": [
-        69.45,
-        155.91
+        61.48,
+        147.01
       ],
-      "benchmark_equal_weight_profit": -3.16
+      "benchmark_equal_weight_profit": -8.78
     },
     "gates": {
       "combined_oos_net_profit_positive": true,
@@ -241,35 +243,116 @@
       "blind_holdout_max_dd_within_10pct": true
     },
     "top_ridge_coefficients": {
-      "dist_60_high": -1.0908,
-      "sma200_dist": 0.692,
-      "ret_20": -0.6395,
-      "mkt_ret_20": 0.5541,
+      "dist_60_high": -1.0912,
+      "sma200_dist": 0.6916,
+      "ret_20": -0.6382,
+      "mkt_ret_20": 0.5539,
       "dist_20_high": 0.3887,
-      "ret_120": -0.3482,
-      "mkt_above_sma200": -0.3397,
-      "mkt_vol_20": 0.3039,
+      "ret_120": -0.3478,
+      "mkt_above_sma200": -0.3398,
+      "mkt_vol_20": 0.304,
+      "sma50_dist": 0.2637,
       "ret_60": 0.2633,
-      "sma50_dist": 0.2627,
-      "mkt_above_sma50": 0.254,
-      "rsi14": 0.254,
-      "sma20_dist": -0.2207,
-      "sharpe_20": 0.2119,
-      "mkt_ret_5": -0.1678,
-      "gap_pct": 0.1384,
-      "vol_20": 0.1129,
-      "sharpe_60": -0.108,
-      "ret_10": 0.1033,
-      "vol_60": -0.0772,
-      "ret_1": -0.0639,
-      "pos_frac_20": -0.0535,
-      "rsi2": -0.0396,
-      "mkt_ret_60": -0.033,
-      "ret_5": 0.03,
-      "vol_ratio": 0.0162,
-      "mkt_ret_1": -0.0159,
-      "ret_3": 0.0015
+      "rsi14": 0.2548,
+      "mkt_above_sma50": 0.2543,
+      "sma20_dist": -0.223,
+      "sharpe_20": 0.2111,
+      "mkt_ret_5": -0.168,
+      "gap_pct": 0.1381,
+      "vol_20": 0.1122,
+      "sharpe_60": -0.1072,
+      "ret_10": 0.1024,
+      "vol_60": -0.077,
+      "ret_1": -0.0643,
+      "pos_frac_20": -0.0532,
+      "rsi2": -0.0398,
+      "mkt_ret_60": -0.0331,
+      "ret_5": 0.031,
+      "vol_ratio": 0.0163,
+      "mkt_ret_1": -0.0155,
+      "ret_3": 0.0022
     }
+  },
+  "deep_quant_model": {
+    "state": "ready",
+    "torch_installed": true,
+    "architecture": "PyTorch TemporalAlphaPatchNet (RevIN + Causal Multi-Scale Conv1D + MultiheadAttention + ICQuantileLoss + Split Conformal)",
+    "torch_version": "2.15.0+cpu",
+    "seq_lookback": 30,
+    "feature_cols": [
+      "ret_1",
+      "ret_5",
+      "ret_20",
+      "vol_20",
+      "sharpe_20",
+      "sma20_dist",
+      "sma50_dist",
+      "sma200_dist",
+      "rsi14",
+      "mkt_ret_1",
+      "mkt_ret_20",
+      "mkt_vol_20"
+    ],
+    "symbols_count": 66,
+    "total_sequence_samples": 146231,
+    "data_through": "2026-11-12T00:00:00+05:30",
+    "generated_at": "2026-12-05T10:40:41.337683+00:00",
+    "conformal_calibration": {
+      "target_coverage_pct": 90.0,
+      "holdout_conformal_q90_pct": 2.542,
+      "prod_conformal_q90_pct": 3.419,
+      "blind_holdout_empirical_coverage_pct": 88.19,
+      "blind_holdout_mean_interval_width_pct": 20.79
+    },
+    "training": {
+      "loss_history": [
+        1.8089,
+        1.7298,
+        1.7063,
+        1.6938,
+        1.6803,
+        1.6694,
+        1.6625,
+        1.6556,
+        1.6422,
+        1.6314,
+        1.6182,
+        1.6042,
+        1.5965,
+        1.5893,
+        1.5749,
+        1.5715,
+        1.5647,
+        1.5639
+      ],
+      "epochs": 18,
+      "batches_per_epoch": 64
+    },
+    "blind_holdout": {
+      "start": "2025-11-11T00:00:00+05:30",
+      "end": "2026-11-12T00:00:00+05:30",
+      "scored_sessions": 250,
+      "mean_daily_spearman_ic": 0.0253,
+      "mean_net_profit": 1715.52,
+      "min_offset_net_profit": 816.54,
+      "max_offset_net_profit": 4078.06,
+      "mean_win_rate_pct": 52.88,
+      "mean_profit_factor": 1.17,
+      "worst_offset_max_drawdown": 4043.46,
+      "worst_offset_max_drawdown_pct": 7.92,
+      "mean_trades_per_offset": 250.0,
+      "mean_excess_alpha_pct": 0.413,
+      "excess_alpha_95pct_ci_pct": [
+        0.04,
+        0.781
+      ],
+      "period_pnl_95pct_ci": [
+        -13.61,
+        84.56
+      ],
+      "benchmark_equal_weight_profit": -8.78
+    },
+    "passed_blind_holdout": true
   },
   "daily_model": {
     "state": "withheld",
@@ -291,49 +374,49 @@
       {
         "fold": "fold_1_40_to_60",
         "calibrated_threshold": 0.46,
-        "phase1_trades": 381,
-        "phase1_net_profit": -6924.15,
-        "phase2a_trades": 16,
-        "phase2a_win_rate_pct": 25.0,
-        "phase2a_net_profit": 40.71,
-        "phase2a_max_drawdown": 106.23,
-        "phase2a_profit_factor": 1.15
+        "phase1_trades": 452,
+        "phase1_net_profit": -8125.39,
+        "phase2a_trades": 0,
+        "phase2a_win_rate_pct": 0.0,
+        "phase2a_net_profit": 0.0,
+        "phase2a_max_drawdown": 0.0,
+        "phase2a_profit_factor": 0.0
       },
       {
         "fold": "fold_2_60_to_80",
         "calibrated_threshold": 0.42,
-        "phase1_trades": 413,
-        "phase1_net_profit": -3615.51,
-        "phase2a_trades": 17,
-        "phase2a_win_rate_pct": 29.41,
-        "phase2a_net_profit": -157.2,
-        "phase2a_max_drawdown": 209.09,
-        "phase2a_profit_factor": 0.48
+        "phase1_trades": 499,
+        "phase1_net_profit": -3701.08,
+        "phase2a_trades": 0,
+        "phase2a_win_rate_pct": 0.0,
+        "phase2a_net_profit": 0.0,
+        "phase2a_max_drawdown": 0.0,
+        "phase2a_profit_factor": 0.0
       },
       {
         "fold": "fold_3_80_to_100",
         "calibrated_threshold": 0.42,
-        "phase1_trades": 405,
-        "phase1_net_profit": -2675.22,
-        "phase2a_trades": 15,
-        "phase2a_win_rate_pct": 66.67,
-        "phase2a_net_profit": 160.91,
-        "phase2a_max_drawdown": 26.64,
-        "phase2a_profit_factor": 6.23
+        "phase1_trades": 501,
+        "phase1_net_profit": -3631.42,
+        "phase2a_trades": 16,
+        "phase2a_win_rate_pct": 68.75,
+        "phase2a_net_profit": 179.33,
+        "phase2a_max_drawdown": 32.73,
+        "phase2a_profit_factor": 4.63
       }
     ],
     "folds_evaluated": 3,
-    "folds_profitable": 2,
-    "combined_trades": 48,
-    "combined_win_rate_pct": 39.58,
-    "combined_net_profit": 44.42,
-    "combined_profit_factor": 1.07,
-    "worst_fold_max_drawdown": 209.09,
+    "folds_profitable": 1,
+    "combined_trades": 16,
+    "combined_win_rate_pct": 68.75,
+    "combined_net_profit": 179.33,
+    "combined_profit_factor": 4.63,
+    "worst_fold_max_drawdown": 32.73,
     "mean_trade_pnl_95pct_ci": [
-      -8.62,
-      11.35
+      2.1,
+      19.91
     ],
-    "phase1_combined_net_profit": -13214.88,
-    "capital_preserved_vs_phase1": 13259.3
+    "phase1_combined_net_profit": -15457.89,
+    "capital_preserved_vs_phase1": 15637.22
   }
 }

@@ -1,5 +1,6 @@
 import json
 import os
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -79,6 +80,16 @@ def _derive_feature_value(col: str, features: dict) -> float:
             value = {"LONG": 1.0, "SHORT": -1.0}.get(value.upper(), 0.0)
         return float(value) if value is not None else 0.0
 
+    if col in ("macd", "macd_signal", "macd_hist"):
+        raw_val = features.get(col)
+        if col == "macd_hist" and raw_val is None and "macd" in features and "macd_signal" in features:
+            raw_val = float(features["macd"]) - float(features["macd_signal"])
+        if raw_val is not None:
+            close_p = float(features.get("close", features.get("ltp", features.get("ema9", 0.0))) or 0.0)
+            # Express MACD in % of price when price context is provided so signals are scale-invariant across stocks.
+            return (float(raw_val) / close_p * 100.0) if close_p > 0 else float(raw_val)
+        return 0.0
+
     if col in features and features[col] is not None:
         return float(features[col])
 
@@ -95,10 +106,6 @@ def _derive_feature_value(col: str, features: dict) -> float:
         sma20 = features.get("sma20")
         if bb_up is not None and bb_lo is not None and sma20 is not None and float(sma20) > 0:
             return (float(bb_up) - float(bb_lo)) / float(sma20) * 100.0
-        return 0.0
-    if col == "macd_hist":
-        if "macd" in features and "macd_signal" in features:
-            return float(features["macd"]) - float(features["macd_signal"])
         return 0.0
 
     close = float(features.get("close", features.get("ltp", 0.0)) or 0.0)
@@ -235,16 +242,30 @@ class MLQualityFilter:
         vals = np.asarray([probs_by_name[n] for n in names], dtype=float)
         return float(np.dot(vals, weights))
 
+    def _scale_invariant_frame(self, frame: pd.DataFrame) -> pd.DataFrame:
+        working = frame.copy()
+        price_col = "close" if "close" in working.columns else ("ltp" if "ltp" in working.columns else ("ema9" if "ema9" in working.columns else None))
+        if price_col is not None:
+            px = pd.to_numeric(working[price_col], errors="coerce")
+            valid_px = px.notna() & (px > 0)
+            for col in ("macd", "macd_signal", "macd_hist"):
+                if col in working.columns:
+                    num = pd.to_numeric(working[col], errors="coerce")
+                    working[col] = np.where(valid_px, (num / px) * 100.0, num)
+        working = working.reindex(columns=self.feature_cols, fill_value=0.0).copy()
+        return working.apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0.0)
+
     def predict_batch(self, frame: pd.DataFrame) -> np.ndarray:
         """Vectorized skill-weighted ensemble probability estimation over a batch of feature rows."""
         if not self.is_loaded or len(self.models) < 4 or frame.empty:
             return np.zeros(len(frame), dtype=float)
-        working = frame.reindex(columns=self.feature_cols, fill_value=0.0).copy()
-        working = working.apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0.0)
+        working = self._scale_invariant_frame(frame)
         x_scaled = self.scaler.transform(working)
         names = list(self.models.keys())
         weights = self._normalized_weights(names)
-        mat = np.stack([self.models[n].predict_proba(x_scaled)[:, 1] for n in names], axis=0)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=UserWarning, module="sklearn.utils.parallel")
+            mat = np.stack([self.models[n].predict_proba(x_scaled)[:, 1] for n in names], axis=0)
         probs = np.tensordot(weights, mat, axes=(0, 0))
         return np.asarray(probs, dtype=float)
 
@@ -265,6 +286,14 @@ class MLQualityFilter:
         df = backtest_df.copy()
         if all(col in df.columns for col in SCALE_INVARIANT_FEATURE_COLS):
             self.feature_cols = list(SCALE_INVARIANT_FEATURE_COLS)
+        price_col = "close" if "close" in df.columns else ("ltp" if "ltp" in df.columns else ("ema9" if "ema9" in df.columns else None))
+        if price_col is not None:
+            px = pd.to_numeric(df[price_col], errors="coerce")
+            valid_px = px.notna() & (px > 0)
+            for col in ("macd", "macd_signal", "macd_hist"):
+                if col in df.columns:
+                    num = pd.to_numeric(df[col], errors="coerce")
+                    df[col] = np.where(valid_px, (num / px) * 100.0, num)
         for col in self.feature_cols:
             if col not in df.columns:
                 df[col] = 0.0
@@ -274,8 +303,8 @@ class MLQualityFilter:
             df = df.sort_values('timestamp').reset_index(drop=True)
 
         # Keep chronological recency focus on huge multi-month intraday corpora
-        # so real-time regime adaptation stays sharp & training finishes fast on CPU.
-        max_rows = 120_000
+        # while retaining broad multi-regime sample diversity on 30m Upstox history.
+        max_rows = 240_000
         if len(df) > max_rows:
             df = df.tail(max_rows).reset_index(drop=True)
 
@@ -386,16 +415,17 @@ class MLQualityFilter:
             return models, gpu_enabled
 
         self.models, gpu_used = _build_models(n_tr)
-        # Use threading backend so scikit-learn forests never deadlock loky subprocesses after PyTorch OpenMP init on Windows.
-        with joblib.parallel_backend("threading"):
-            for name, model in self.models.items():
-                model.fit(X_train_scaled, y_train)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=UserWarning, module="sklearn.utils.parallel")
+            with joblib.parallel_backend("threading"):
+                for name, model in self.models.items():
+                    model.fit(X_train_scaled, y_train)
 
-        validation_target = validation_df["target"].to_numpy()
-        val_probs_by_model: dict[str, np.ndarray] = {
-            name: np.clip(model.predict_proba(X_validation_scaled)[:, 1], 1e-5, 1.0 - 1e-5)
-            for name, model in self.models.items()
-        }
+            validation_target = validation_df["target"].to_numpy()
+            val_probs_by_model: dict[str, np.ndarray] = {
+                name: np.clip(model.predict_proba(X_validation_scaled)[:, 1], 1e-5, 1.0 - 1e-5)
+                for name, model in self.models.items()
+            }
         # Weight ensemble members by chronological validation log-loss sharpness
         # so stronger architectures gain authority over weaker ones automatically.
         val_losses: dict[str, float] = {}
@@ -463,13 +493,15 @@ class MLQualityFilter:
         self.scaler.fit(X)
         X_scaled = np.asarray(self.scaler.transform(X), dtype=np.float32)
         self.models, gpu_used = _build_models(len(X_scaled))
-        with joblib.parallel_backend("threading"):
-            for name, model in self.models.items():
-                model.fit(X_scaled, y)
-                if hasattr(model, "n_jobs"):
-                    model.n_jobs = 1
-                if name == "xgb":
-                    force_xgb_cpu_inference(model)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=UserWarning, module="sklearn.utils.parallel")
+            with joblib.parallel_backend("threading"):
+                for name, model in self.models.items():
+                    model.fit(X_scaled, y)
+                    if hasattr(model, "n_jobs"):
+                        model.n_jobs = 1
+                    if name == "xgb":
+                        force_xgb_cpu_inference(model)
 
         self.is_loaded = True
         self.approval_threshold = threshold

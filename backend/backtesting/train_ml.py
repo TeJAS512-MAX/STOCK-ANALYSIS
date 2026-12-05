@@ -24,7 +24,7 @@ def build_triple_barrier_dataset(
     """Create vectorized AFML-style labels using profit, stop, and time barriers."""
     round_trip_cost_pct = 0.15
     feature_cols = [
-        "timestamp", "rsi", "rsi_delta", "ema9", "ema21", "vwap", "atr14",
+        "timestamp", "close", "rsi", "rsi_delta", "ema9", "ema21", "vwap", "atr14",
         "ema9_dist_pct", "ema21_dist_pct", "vwap_dist_pct",
         "vol_ratio", "momentum", "volatility", "trend_strength",
         "range_pct", "return_1", "return_5", "return_20",

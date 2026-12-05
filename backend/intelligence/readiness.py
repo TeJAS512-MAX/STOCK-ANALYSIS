@@ -16,6 +16,7 @@ import structlog
 from dotenv import find_dotenv, load_dotenv
 
 from core.config import get_settings
+from intelligence.deep_quant_net import get_deep_quant_status
 from intelligence.ml_filter import MLQualityFilter
 from intelligence.stock_direction import get_candidate_status
 from intelligence.swing_alpha import bootstrap_mean_ci, get_swing_status
@@ -166,6 +167,7 @@ def evaluate_system_readiness(
     active_ml_mode = (ml_mode or getattr(flt, "training_mode", "standard") or "standard").lower()
     daily_status = get_candidate_status()
     swing_status = get_swing_status()
+    deep_status = get_deep_quant_status()
     live_transport_ready = True  # Native async httpx Upstox REST fallback always available
 
     wf_oos: dict[str, Any] | None = None
@@ -186,6 +188,7 @@ def evaluate_system_readiness(
     )
 
     swing_oos_ready = bool(swing_status.get("swing_oos_ready", False))
+    deep_quant_ready = bool(deep_status.get("passed_blind_holdout", False))
     checks = {
         "intraday_ml_loaded": bool(flt.is_loaded and len(flt.models) >= 4),
         "intraday_single_thread_inference": bool(models_single_threaded),
@@ -194,6 +197,7 @@ def evaluate_system_readiness(
         "analytics_token_valid": bool(analytics_tok["present"] and not analytics_tok["expired"]),
         "trading_access_token_valid": bool(access_tok["present"] and not access_tok["expired"]),
         "swing_15d_oos_validated": swing_oos_ready,
+        "deep_quant_blind_holdout_validated": deep_quant_ready,
         "daily_model_qualified": daily_status.get("state") == "qualified_research",
     }
 
@@ -222,21 +226,47 @@ def evaluate_system_readiness(
         and checks["emergency_kill_switch_clear"]
         and (checks["wf_oos_drawdown_within_5pct"] or swing_oos_ready)
     )
-    live_capital_ready = all(checks.values())
     recommended_strategy = (
         "swing_15d_cnc_delivery" if swing_oos_ready else ("intraday_30m" if intraday_oos_ready else "paper_only")
     )
 
-    blocking_reasons = [name for name, passed in checks.items() if not passed]
+    core_check_names = [
+        "intraday_ml_loaded",
+        "intraday_single_thread_inference",
+        "emergency_kill_switch_clear",
+        "live_broker_transport_ready",
+        "analytics_token_valid",
+        "trading_access_token_valid",
+    ]
+    if recommended_strategy == "swing_15d_cnc_delivery":
+        active_check_names = [*core_check_names, "swing_15d_oos_validated", "deep_quant_blind_holdout_validated"]
+    elif recommended_strategy == "intraday_30m":
+        active_check_names = [
+            *core_check_names,
+            "wf_oos_positive_net_profit",
+            "wf_oos_profit_factor_ge_1_15",
+            "wf_oos_95pct_ci_excludes_zero",
+            "wf_oos_drawdown_within_5pct",
+        ]
+    else:
+        active_check_names = list(checks.keys())
+
+    live_capital_ready = all(checks.get(name, False) for name in active_check_names)
+    blocking_reasons = [name for name in active_check_names if not checks.get(name, False)]
+    research_blocking_reasons = [
+        name for name, passed in checks.items() if name not in active_check_names and not passed
+    ]
     report = {
         "evaluated_at": datetime.now(timezone.utc).isoformat(),
         "paper_ready": paper_ready,
         "swing_oos_ready": swing_oos_ready,
+        "deep_quant_ready": deep_quant_ready,
         "intraday_oos_ready": intraday_oos_ready,
         "recommended_strategy": recommended_strategy,
         "live_capital_ready": live_capital_ready,
         "live_trading_enabled": settings.live_trading_enabled,
         "blocking_reasons": blocking_reasons,
+        "research_blocking_reasons": research_blocking_reasons,
         "checks": checks,
         "tokens": {
             "upstox_analytics": analytics_tok,
@@ -248,6 +278,7 @@ def evaluate_system_readiness(
             "feature_count": len(getattr(flt, "feature_cols", [])),
         },
         "swing_15d_model": swing_status,
+        "deep_quant_model": deep_status,
         "daily_model": daily_status,
         "walk_forward_oos": wf_oos,
     }

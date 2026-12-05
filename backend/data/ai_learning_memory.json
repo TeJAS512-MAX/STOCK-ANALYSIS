@@ -1,102 +1,127 @@
 {
   "schema_version": 1,
   "updated_at": "2026-12-02T17:10:19.554270+00:00",
-  "total_recorded_outcomes": 10,
-  "clean_outcomes_count": 10,
+  "total_recorded_outcomes": 17,
+  "clean_outcomes_count": 17,
   "split_artifacts_quarantined": 0,
   "adaptive_weights": {
-    "swing_ensemble": 0.72,
-    "deep_pytorch": 0.28
+    "swing_ensemble": 0.456,
+    "deep_pytorch": 0.544
   },
   "model_ewma_sq_err": {
-    "swing_ensemble": 4.0,
-    "deep_pytorch": 4.0
+    "swing_ensemble": 6.2014,
+    "deep_pytorch": 5.199
   },
   "regime_stats": {
+    "ranging": {
+      "trades": 2,
+      "wins": 1,
+      "ewma_ret_pct": -0.3596,
+      "ewma_win_rate": 0.5392,
+      "total_pnl": -68.4
+    },
     "trending": {
-      "trades": 10,
-      "wins": 8,
-      "ewma_ret_pct": 3.7354,
-      "ewma_win_rate": 0.8881,
-      "total_pnl": 322.26
+      "trades": 15,
+      "wins": 11,
+      "ewma_ret_pct": 0.2295,
+      "ewma_win_rate": 0.5928,
+      "total_pnl": 562.76
     }
   },
   "sector_stats": {
-    "BANKING_FINANCE": {
+    "ENERGY_POWER": {
+      "trades": 1,
+      "wins": 0,
+      "ewma_ret_pct": -0.7819,
+      "ewma_win_rate": 0.36,
+      "total_pnl": -92.22
+    },
+    "METALS_IND": {
       "trades": 1,
       "wins": 1,
-      "ewma_ret_pct": 0.5931,
+      "ewma_ret_pct": 0.2033,
       "ewma_win_rate": 0.64,
-      "total_pnl": 20.54
+      "total_pnl": 23.82
+    },
+    "IT": {
+      "trades": 4,
+      "wins": 2,
+      "ewma_ret_pct": -1.1668,
+      "ewma_win_rate": 0.384,
+      "total_pnl": -133.04
     },
     "CONSUMER": {
-      "trades": 2,
-      "wins": 2,
-      "ewma_ret_pct": 1.5766,
-      "ewma_win_rate": 0.7408,
-      "total_pnl": 96.65
+      "trades": 4,
+      "wins": 4,
+      "ewma_ret_pct": 1.2468,
+      "ewma_win_rate": 0.8656,
+      "total_pnl": 251.38
     },
     "INDUSTRIALS": {
       "trades": 3,
       "wins": 2,
-      "ewma_ret_pct": 0.5463,
-      "ewma_win_rate": 0.6118,
-      "total_pnl": 14.61
-    },
-    "METALS_IND": {
-      "trades": 1,
-      "wins": 0,
-      "ewma_ret_pct": -0.0804,
-      "ewma_win_rate": 0.36,
-      "total_pnl": -5.48
-    },
-    "ENERGY_POWER": {
-      "trades": 1,
-      "wins": 1,
-      "ewma_ret_pct": 0.2589,
-      "ewma_win_rate": 0.64,
-      "total_pnl": 3.59
-    },
-    "IT": {
-      "trades": 1,
-      "wins": 1,
-      "ewma_ret_pct": 0.9704,
-      "ewma_win_rate": 0.64,
-      "total_pnl": 30.34
+      "ewma_ret_pct": -1.1041,
+      "ewma_win_rate": 0.5334,
+      "total_pnl": -126.65
     },
     "PHARMA": {
+      "trades": 3,
+      "wins": 2,
+      "ewma_ret_pct": 1.7328,
+      "ewma_win_rate": 0.6682,
+      "total_pnl": 464.75
+    },
+    "BANKING_FINANCE": {
       "trades": 1,
       "wins": 1,
-      "ewma_ret_pct": 2.2993,
+      "ewma_ret_pct": 0.9694,
       "ewma_win_rate": 0.64,
-      "total_pnl": 162.01
+      "total_pnl": 106.32
     }
   },
   "symbol_memory": {},
   "linear_residual_weights": [
-    -0.13457,
-    -0.40356,
-    -0.1974,
-    -0.00643,
-    -0.12985,
+    -0.21522,
+    -0.64604,
+    -0.07879,
+    -0.09825,
+    -0.10187,
     0.0,
     0.0,
-    -0.0033
+    -0.04185
   ],
-  "linear_residual_bias": 0.01656,
+  "linear_residual_bias": -0.28093,
   "recent_mistakes": [
     {
-      "timestamp": "2026-12-02T17:10:15.409929+00:00",
-      "symbol": "ADANIPORTS",
+      "timestamp": "2026-12-05T11:04:43.765731+00:00",
+      "symbol": "COALINDIA",
       "strategy": "swing_cnc_arena",
-      "sector": "METALS_IND",
+      "sector": "ENERGY_POWER",
+      "regime": "ranging",
+      "direction": "LONG",
+      "entry_price": 412.8063,
+      "exit_price": 401.6,
+      "realized_pnl": -92.22,
+      "realized_pct": -2.7925,
+      "predicted_swing_pct": 1.747,
+      "predicted_deep_pct": 0.8932,
+      "ml_probability": null,
+      "reason": "HORIZON_15D",
+      "mistake_type": "overconfident_forecast_miss",
+      "quarantined_anomaly": false
+    },
+    {
+      "timestamp": "2026-12-05T11:04:43.848778+00:00",
+      "symbol": "SUNPHARMA",
+      "strategy": "swing_cnc_arena",
+      "sector": "PHARMA",
       "regime": "trending",
       "direction": "LONG",
-      "entry_price": 1907.9535,
-      "exit_price": 1904.0,
-      "realized_pnl": -5.48,
-      "realized_pct": -0.2872,
-      "predicted_swing_pct": 1.8151,
+      "entry_price": 1885.8425,
+      "exit_price": 1872.4,
+      "realized_pnl": -14.94,
+      "realized_pct": -0.7922,
+      "predicted_swing_pct": 1.9053,
       "predicted_deep_pct": null,
       "ml_probability": null,
       "reason": "ARENA_END_MARK",
@@ -104,17 +129,53 @@
       "quarantined_anomaly": false
     },
     {
-      "timestamp": "2026-12-02T17:10:15.409929+00:00",
-      "symbol": "HAVELLS",
+      "timestamp": "2026-12-05T11:04:43.848778+00:00",
+      "symbol": "PIDILITIND",
       "strategy": "swing_cnc_arena",
       "sector": "INDUSTRIALS",
       "regime": "trending",
       "direction": "LONG",
-      "entry_price": 1174.687,
-      "exit_price": 1117.0,
-      "realized_pnl": -58.58,
-      "realized_pct": -4.9869,
-      "predicted_swing_pct": 1.7564,
+      "entry_price": 1620.81,
+      "exit_price": 1556.4,
+      "realized_pnl": -131.31,
+      "realized_pct": -4.0508,
+      "predicted_swing_pct": 1.8031,
+      "predicted_deep_pct": null,
+      "ml_probability": null,
+      "reason": "ARENA_END_MARK",
+      "mistake_type": "overconfident_forecast_miss",
+      "quarantined_anomaly": false
+    },
+    {
+      "timestamp": "2026-12-05T11:04:43.849892+00:00",
+      "symbol": "TECHM",
+      "strategy": "swing_cnc_arena",
+      "sector": "IT",
+      "regime": "trending",
+      "direction": "LONG",
+      "entry_price": 950.9752,
+      "exit_price": 913.9,
+      "realized_pnl": -113.42,
+      "realized_pct": -3.9756,
+      "predicted_swing_pct": 2.3216,
+      "predicted_deep_pct": null,
+      "ml_probability": null,
+      "reason": "ARENA_END_MARK",
+      "mistake_type": "overconfident_forecast_miss",
+      "quarantined_anomaly": false
+    },
+    {
+      "timestamp": "2026-12-05T11:04:43.850965+00:00",
+      "symbol": "TCS",
+      "strategy": "swing_cnc_arena",
+      "sector": "IT",
+      "regime": "trending",
+      "direction": "LONG",
+      "entry_price": 2601.5001,
+      "exit_price": 2546.0,
+      "realized_pnl": -57.54,
+      "realized_pct": -2.2118,
+      "predicted_swing_pct": 2.1785,
       "predicted_deep_pct": null,
       "ml_probability": null,
       "reason": "ARENA_END_MARK",
