@@ -40,11 +40,12 @@ SWING_REBALANCE_STEP = 5  # Weekly staggered tranches (3 concurrent tranches)
 SWING_MAX_POSITIONS = 5
 SWING_MAX_PER_SECTOR = 2
 SWING_TOTAL_ALLOCATION_PCT = 50.0
+SWING_PRODUCTION_ALLOCATION_PCT = 75.0
 SWING_DELIVERY_RT_COST_PCT = 0.32  # Delivery STT + brokerage + stamp/exchange/GST + slippage
 SWING_CONVICTION_ENTRY_PCT = 1.50  # High-conviction gross threshold (raises OOS WR & PF sharply)
 SWING_MAX_ENTRY_RSI = 75.0         # Avoid chasing overbought breakouts
 SWING_MAX_SMA20_DIST_PCT = 10.0    # Avoid chasing >10% extended above 20-SMA
-SWING_RIDGE_ALPHA = 800.0
+SWING_RIDGE_ALPHA = 1200.0
 SWING_TARGET_CLIP_PCT = 25.0
 SWING_PURGE_SESSIONS = 17  # Strictly >= H + 2 so zero target overlap across train/OOS
 SWING_HOLDOUT_SESSIONS = 250
@@ -517,6 +518,7 @@ def _simulate_swing_partition_all_offsets(
     inverse_volatility: bool = False,
     max_entry_rsi: float | None = None,
     max_sma20_dist_pct: float | None = None,
+    total_allocation_pct: float = SWING_TOTAL_ALLOCATION_PCT,
 ) -> dict[str, Any]:
     """Evaluate weekly-staggered 15d CNC delivery across all 5 weekday offsets."""
     n_tranches = SWING_HORIZON_SESSIONS // SWING_REBALANCE_STEP
@@ -570,7 +572,7 @@ def _simulate_swing_partition_all_offsets(
             deployed_pct = (
                 _regime_allocation_pct(mkt_above_sma200, mkt_vol_20)
                 if regime_throttling
-                else SWING_TOTAL_ALLOCATION_PCT
+                else float(total_allocation_pct)
             )
             if deployed_pct <= 0:
                 continue
@@ -675,6 +677,7 @@ def train_and_evaluate_swing_alpha(
     regime_throttling: bool = False,
     inverse_volatility: bool = False,
     model_family: str = "default",
+    total_allocation_pct: float = SWING_TOTAL_ALLOCATION_PCT,
 ) -> dict[str, Any]:
     """Evaluate one 15-day CNC model configuration across purged folds and a blind holdout."""
     if target_mode not in {"absolute_return", "cross_sectional_excess"}:
@@ -744,8 +747,14 @@ def train_and_evaluate_swing_alpha(
             inverse_volatility=inverse_volatility,
             max_entry_rsi=SWING_MAX_ENTRY_RSI,
             max_sma20_dist_pct=SWING_MAX_SMA20_DIST_PCT,
+            total_allocation_pct=total_allocation_pct,
         )
-        bench_res = _simulate_swing_partition_all_offsets(oos, initial_capital=initial_capital, equal_weight_benchmark=True)
+        bench_res = _simulate_swing_partition_all_offsets(
+            oos,
+            initial_capital=initial_capital,
+            equal_weight_benchmark=True,
+            total_allocation_pct=total_allocation_pct,
+        )
         pooled_excess.extend(fold_res.pop("_excess_alpha"))
         pooled_periods.extend(fold_res.pop("_period_pnls"))
         pooled_trades.extend(fold_res.pop("_trade_pnls"))
@@ -771,8 +780,14 @@ def train_and_evaluate_swing_alpha(
         inverse_volatility=inverse_volatility,
         max_entry_rsi=SWING_MAX_ENTRY_RSI,
         max_sma20_dist_pct=SWING_MAX_SMA20_DIST_PCT,
+        total_allocation_pct=total_allocation_pct,
     )
-    holdout_bench = _simulate_swing_partition_all_offsets(ho_test, initial_capital=initial_capital, equal_weight_benchmark=True)
+    holdout_bench = _simulate_swing_partition_all_offsets(
+        ho_test,
+        initial_capital=initial_capital,
+        equal_weight_benchmark=True,
+        total_allocation_pct=total_allocation_pct,
+    )
 
     pooled_excess.extend(holdout_res.pop("_excess_alpha"))
     pooled_periods.extend(holdout_res.pop("_period_pnls"))
@@ -845,11 +860,12 @@ def train_and_evaluate_swing_alpha(
             "target_mode": target_mode,
             "target_column": target_column,
             "ridge_alpha": ridge_alpha,
+            "feature_count": len(SWING_FEATURE_COLUMNS),
             "ensemble": ensemble,
             "model_family": model_family,
-            "ensemble": ensemble,
             "regime_throttling": regime_throttling,
             "inverse_volatility": inverse_volatility,
+            "total_allocation_pct": float(total_allocation_pct),
         },
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "data_through": latest_dt.isoformat() if pd.notna(latest_dt) else None,
@@ -862,7 +878,7 @@ def train_and_evaluate_swing_alpha(
             "rebalance_step_sessions": SWING_REBALANCE_STEP,
             "max_positions_per_tranche": SWING_MAX_POSITIONS,
             "max_per_sector": SWING_MAX_PER_SECTOR,
-            "total_deployed_pct": SWING_TOTAL_ALLOCATION_PCT,
+            "total_deployed_pct": float(total_allocation_pct),
             "delivery_round_trip_cost_pct": SWING_DELIVERY_RT_COST_PCT,
             "regime_throttling": regime_throttling,
             "inverse_volatility_sizing": inverse_volatility,
@@ -923,6 +939,7 @@ def get_swing_status() -> dict[str, Any]:
             "architecture": report.get("architecture"),
             "data_through": report.get("data_through"),
             "symbols_count": report.get("symbols_count"),
+            "model_configuration": report.get("model_configuration"),
             "strategy_rules": report.get("strategy_rules"),
             "summary": report.get("summary"),
             "dev_folds": report.get("dev_folds", []),
@@ -942,6 +959,7 @@ _LATEST_SWING_LOCK = threading.Lock()
 def score_latest_swing_universe(
     historical_data: dict[str, list[dict[str, Any]]] | None = None,
     capital: float = 50_000.0,
+    total_allocation_pct: float = SWING_PRODUCTION_ALLOCATION_PCT,
 ) -> dict[str, Any]:
     """Score the NIFTY-50 universe for today's 15-day CNC swing rebalance tranche."""
     from trading.bot_engine import SYMBOL_SECTORS
@@ -979,6 +997,7 @@ def score_latest_swing_universe(
             str(DAILY_CACHE_PATH),
             DAILY_CACHE_PATH.stat().st_mtime_ns,
             round(float(capital), 2),
+            round(float(total_allocation_pct), 2),
             learner_ts,
             len(deep_map),
         )
@@ -1097,7 +1116,7 @@ def score_latest_swing_universe(
         latest_rows = latest_rows.sort_values("pred_15d", ascending=False).reset_index(drop=True)
 
         n_tranches = SWING_HORIZON_SESSIONS // SWING_REBALANCE_STEP
-        tranche_slot_pct = (SWING_TOTAL_ALLOCATION_PCT / SWING_MAX_POSITIONS) / max(n_tranches, 1)
+        tranche_slot_pct = (float(total_allocation_pct) / SWING_MAX_POSITIONS) / max(n_tranches, 1)
         tranche_budget = capital * (tranche_slot_pct / 100.0)
 
         recommendations: list[dict[str, Any]] = []

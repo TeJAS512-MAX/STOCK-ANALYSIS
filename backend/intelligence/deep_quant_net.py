@@ -421,6 +421,7 @@ def train_and_evaluate_deep_swing_net(
     holdout_sessions: int = 250,
     epochs: int = 18,
     save_artifacts: bool = True,
+    total_allocation_pct: float = 75.0,
 ) -> dict[str, Any]:
     """Train TemporalAlphaPatchNet with purged split conformal calibration and full blind holdout audit."""
     from intelligence.swing_alpha import (
@@ -490,9 +491,15 @@ def train_and_evaluate_deep_swing_net(
         initial_capital=initial_capital,
         target_column="fwd_15d",
         entry_threshold=SWING_DELIVERY_RT_COST_PCT,
+        max_entry_rsi=75.0,
+        max_sma20_dist_pct=10.0,
+        total_allocation_pct=total_allocation_pct,
     )
     bench_res = _simulate_swing_partition_all_offsets(
-        ho_df, initial_capital=initial_capital, equal_weight_benchmark=True
+        ho_df,
+        initial_capital=initial_capital,
+        equal_weight_benchmark=True,
+        total_allocation_pct=total_allocation_pct,
     )
     sim_res.pop("_excess_alpha", None)
     sim_res.pop("_period_pnls", None)
@@ -525,6 +532,7 @@ def train_and_evaluate_deep_swing_net(
         "seq_lookback": SEQ_LOOKBACK,
         "feature_cols": list(SEQ_FEATURE_COLS),
         "symbols_count": int(meta["symbol"].nunique()),
+        "total_allocation_pct": float(total_allocation_pct),
         "total_sequence_samples": int(len(X_seq)),
         "data_through": latest_dt.isoformat() if pd.notna(latest_dt) else None,
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -645,7 +653,7 @@ def predict_deep_swing_for_universe(historical_data: dict[str, list[dict[str, An
                 "conformal_low_90_pct": round(conf_low, 2),
                 "conformal_high_90_pct": round(conf_high, 2),
                 "conformal_width_90_pct": width,
-                "uncertainty_abstain": bool(width > 22.0 or (float(p50) > 0 and conf_high < 1.0)),
+                "uncertainty_abstain": bool(width > 24.0 or (float(p50) > 0 and conf_high < 1.0)),
             }
         if use_disk_cache:
             _CACHED_DEEP_PREDS["key"] = (bundle["mtime"], DAILY_CACHE_PATH.stat().st_mtime_ns)

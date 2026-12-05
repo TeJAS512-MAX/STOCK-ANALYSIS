@@ -42,6 +42,13 @@ def _clear_inference_caches() -> None:
         pass
 
     try:
+        from services.providers.upstox_market_data import clear_market_data_caches
+
+        clear_market_data_caches()
+    except Exception:
+        pass
+
+    try:
         from api.routes import signals as signals_route
 
         signals_route._SIGNALS_CACHE.update({"ts": 0.0, "payload": None})
@@ -105,6 +112,8 @@ async def run_live_training_pipeline(
     from intelligence.swing_alpha import (
         DAILY_CACHE_PATH,
         SWING_HOLDOUT_SESSIONS,
+        SWING_PRODUCTION_ALLOCATION_PCT,
+        SWING_RIDGE_ALPHA,
         refresh_daily_cache_from_upstox,
         score_latest_swing_universe,
         train_and_evaluate_swing_alpha,
@@ -148,11 +157,12 @@ async def run_live_training_pipeline(
                 holdout_sessions=SWING_HOLDOUT_SESSIONS,
                 save_artifacts=True,
                 target_mode="absolute_return",
-                ridge_alpha=400.0 if mode_norm == "aggressive" else 800.0,
+                ridge_alpha=800.0 if mode_norm == "aggressive" else SWING_RIDGE_ALPHA,
                 ensemble=True,
                 regime_throttling=False,
                 inverse_volatility=False,
                 model_family="gpu_ensemble",
+                total_allocation_pct=SWING_PRODUCTION_ALLOCATION_PCT,
             )
             swing_summary = _summarize_swing_report(swing_report)
 
@@ -165,6 +175,7 @@ async def run_live_training_pipeline(
                 holdout_sessions=250,
                 epochs=max(1, int(epochs)),
                 save_artifacts=True,
+                total_allocation_pct=SWING_PRODUCTION_ALLOCATION_PCT,
             )
             deep_summary = _summarize_deep_report(deep_report)
 

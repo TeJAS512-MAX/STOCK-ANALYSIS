@@ -424,10 +424,10 @@ export function CausalMapView() {
           <div>
             <h3 className="text-sm font-semibold text-text-primary flex items-center gap-2">
               <Database size={16} className="text-accent-primary" />
-              Alpha Factor Causal Attribution (Schema v4 · Pruned Orthogonal Features)
+              Alpha Factor Causal Attribution (Schema v{readiness?.swing_15d_model?.schema_version ?? 4} · {readiness?.swing_15d_model?.model_configuration?.feature_count ?? 28} Orthogonal Features)
             </h3>
             <p className="text-xs text-text-muted mt-1">
-              Exact signed standardized Ridge regression weights (`alpha=800`, `1%–99%` winsorizer, collinear `excess_*` features pruned)
+              Exact signed standardized Ridge regression weights (`alpha={readiness?.swing_15d_model?.model_configuration?.ridge_alpha ?? 1200}`, `1%–99%` winsorizer, collinear `excess_*` features pruned)
             </p>
           </div>
           <span className="text-[10px] font-mono px-2 py-1 rounded bg-fin-pos/10 text-fin-pos border border-fin-pos/30">
@@ -782,7 +782,7 @@ export function ModelLabView() {
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="glow-card glow-card-emerald rounded-2xl p-4 font-mono text-xs space-y-1.5">
           <div className="text-accent-primary font-bold">Swing 15d Ridge (Schema v{swing?.schema_version ?? 4})</div>
-          <div className="text-text-muted">Features: 23 orthogonalized · alpha=800 · 1–99% winsorizer</div>
+          <div className="text-text-muted">Features: {swing?.model_configuration?.feature_count ?? 28} orthogonalized · alpha={swing?.model_configuration?.ridge_alpha ?? 1200} · alloc={swing?.strategy_rules?.total_deployed_pct ?? 75}%</div>
           <div className="text-text-primary">Symbols: {swing?.symbols_count ?? 66} · Data through: {swing?.data_through?.slice(0, 10) || '--'}</div>
           <div className="text-fin-pos">Mean Spearman IC: {swing?.summary?.mean_daily_spearman_ic ?? '--'}</div>
         </div>

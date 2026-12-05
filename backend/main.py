@@ -77,7 +77,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     asyncio.to_thread(predict_deep_swing_for_universe),
                     return_exceptions=True,
                 )
-                logger.info("Quant warmup complete (Swing + PyTorch Conformal caches primed for Rs.%.0f)", equity)
+                try:
+                    from api.routes.signals import list_signals
+
+                    await asyncio.wait_for(list_signals(), timeout=12.0)
+                except Exception:
+                    pass
+                logger.info("Quant warmup complete (Swing + PyTorch Conformal + Signals caches primed for Rs.%.0f)", equity)
 
                 if not settings.live_trading_enabled:
                     rt_state = load_bot_runtime_state()
@@ -99,6 +105,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     if warmup_task is not None and not warmup_task.done():
         warmup_task.cancel()
+    try:
+        from services.providers.upstox_market_data import close_shared_http_clients
+
+        await close_shared_http_clients()
+    except Exception:
+        pass
     logger.info("Market Intelligence AI shutting down")
     if MongoDBManager.client:
         MongoDBManager.client.close()

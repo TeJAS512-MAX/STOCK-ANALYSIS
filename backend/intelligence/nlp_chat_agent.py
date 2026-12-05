@@ -813,16 +813,22 @@ class TradingChatAgent:
             "execute_live_paper_trading_cycle, distinguish blind OOS holdout profit from live PaperBroker equity/realized/unrealized PnL, and NEVER promise future profit.\n"
             "- If the user asks about mistakes or why a trade failed, call get_learning_and_mistakes_report and explain transparently."
         )
-        react_res = await ai_debate_engine.run_tool_calling_agent(
-            system_prompt=system_prompt,
-            user_message=message,
-            history=sess["history"],
-            tool_declarations=_AGENT_TOOL_DECLARATIONS,
-            tool_executor=_execute_agent_tool,
-            max_steps=4,
-            temperature=0.15,
-            max_output_tokens=650,
-        )
+        try:
+            react_res = await asyncio.wait_for(
+                ai_debate_engine.run_tool_calling_agent(
+                    system_prompt=system_prompt,
+                    user_message=message,
+                    history=sess["history"],
+                    tool_declarations=_AGENT_TOOL_DECLARATIONS,
+                    tool_executor=_execute_agent_tool,
+                    max_steps=4,
+                    temperature=0.15,
+                    max_output_tokens=650,
+                ),
+                timeout=18.0,
+            )
+        except asyncio.TimeoutError:
+            react_res = None
         if react_res and react_res.get("reply"):
             reply = str(react_res["reply"])
             resolved_syms = (

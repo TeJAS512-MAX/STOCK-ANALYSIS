@@ -13,7 +13,9 @@ Prefers UPSTOX_ANALYTICS_TOKEN, with UPSTOX_ACCESS_TOKEN as a fallback.
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import os
+import time
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -135,6 +137,54 @@ def get_market_data_token() -> str:
     )
 
 
+_HTTP_CLIENTS: Dict[int, httpx.AsyncClient] = {}
+_LIVE_QUOTE_CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
+_CANDLE_CACHE: Dict[tuple[str, str, int], tuple[float, List[Dict[str, Any]]]] = {}
+_QUOTE_TTL_SECONDS = 4.0
+_INTRADAY_CANDLE_TTL_SECONDS = 12.0
+_DAILY_CANDLE_TTL_SECONDS = 45.0
+
+
+def clear_market_data_caches() -> None:
+    """Clear in-memory short-TTL quote and candle caches."""
+    _LIVE_QUOTE_CACHE.clear()
+    _CANDLE_CACHE.clear()
+
+
+@asynccontextmanager
+async def _upstox_client(timeout: float = 10.0):
+    """Yield a pooled per-loop AsyncClient in production, or a fresh client inside tests."""
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            yield client
+        return
+    try:
+        loop_id = id(asyncio.get_running_loop())
+    except RuntimeError:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            yield client
+        return
+    client = _HTTP_CLIENTS.get(loop_id)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            timeout=timeout,
+            limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+        )
+        _HTTP_CLIENTS[loop_id] = client
+    yield client
+
+
+async def close_shared_http_clients() -> None:
+    """Close pooled Upstox HTTP clients gracefully on shutdown."""
+    for loop_id, client in list(_HTTP_CLIENTS.items()):
+        _HTTP_CLIENTS.pop(loop_id, None)
+        if client is not None and not client.is_closed:
+            try:
+                await client.aclose()
+            except Exception:
+                pass
+
+
 def _get_headers() -> Dict[str, str]:
     token = get_market_data_token()
     if not token:
@@ -225,11 +275,19 @@ async def get_candles(
     if from_date > to_date:
         from_date = (datetime.strptime(to_date, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
 
+    use_cache = "PYTEST_CURRENT_TEST" not in os.environ
+    cache_key = (normalized_symbol, upstox_interval, days_back)
+    candle_ttl = _DAILY_CANDLE_TTL_SECONDS if upstox_interval == "day" else _INTRADAY_CANDLE_TTL_SECONDS
+    if use_cache:
+        hit = _CANDLE_CACHE.get(cache_key)
+        if hit is not None and (time.monotonic() - hit[0]) < candle_ttl:
+            return [dict(c) for c in hit[1]]
+
     url = f"{UPSTOX_BASE}/historical-candle/{instrument_key}/{upstox_interval}/{to_date}/{from_date}"
 
     candles_raw = []
     intraday_raw = []
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    async with _upstox_client(timeout=10.0) as client:
         response = await client.get(url, headers=_get_headers())
         try:
             response.raise_for_status()
@@ -269,7 +327,12 @@ async def get_candles(
             "volume":    int(c[5]),
         }
 
-    return [by_ts[ts] for ts in sorted(by_ts.keys())]
+    out = [by_ts[ts] for ts in sorted(by_ts.keys())]
+    if use_cache and out:
+        if len(_CANDLE_CACHE) > 256:
+            _CANDLE_CACHE.clear()
+        _CANDLE_CACHE[cache_key] = (time.monotonic(), [dict(c) for c in out])
+    return out
 
 
 async def get_daily_history_v3(
@@ -343,6 +406,13 @@ async def get_live_quote(symbol: str) -> Dict[str, Any]:
     if not instrument_key:
         raise ValueError(f"Unknown symbol: {symbol}")
 
+    sym_u = symbol.upper()
+    use_cache = "PYTEST_CURRENT_TEST" not in os.environ
+    if use_cache:
+        q_hit = _LIVE_QUOTE_CACHE.get(sym_u)
+        if q_hit is not None and (time.monotonic() - q_hit[0]) < _QUOTE_TTL_SECONDS:
+            return dict(q_hit[1])
+
     url = f"{UPSTOX_BASE}/market-quote/quotes"
     params = {"instrument_key": instrument_key}
     live_token = os.environ.get("UPSTOX_ACCESS_TOKEN", "").strip()
@@ -355,7 +425,7 @@ async def get_live_quote(symbol: str) -> Dict[str, Any]:
     else:
         headers = _get_headers()
 
-    async with httpx.AsyncClient(timeout=8.0) as client:
+    async with _upstox_client(timeout=8.0) as client:
         response = await client.get(url, headers=headers, params=params)
         if response.status_code == 401 and os.environ.get("UPSTOX_ANALYTICS_TOKEN", "").strip():
             fallback_headers = _get_headers()
@@ -367,7 +437,7 @@ async def get_live_quote(symbol: str) -> Dict[str, Any]:
     data_map = data.get("data", {}) or {}
     quote_data = (
         data_map.get(instrument_key)
-        or data_map.get(f"NSE_EQ:{symbol.upper()}")
+        or data_map.get(f"NSE_EQ:{sym_u}")
         or (next((v for v in data_map.values() if isinstance(v, dict)), {}))
     )
     ohlc = quote_data.get("ohlc", {}) or {}
@@ -375,7 +445,7 @@ async def get_live_quote(symbol: str) -> Dict[str, Any]:
     if not ltp_val:
         ltp_val = ohlc.get("close", 0.0)
 
-    return {
+    out = {
         "symbol":         symbol,
         "instrument_key": instrument_key,
         "ltp":            float(ltp_val or 0.0),
@@ -390,6 +460,11 @@ async def get_live_quote(symbol: str) -> Dict[str, Any]:
         "timestamp":      datetime.now(timezone.utc).isoformat(),
         "source":         "Upstox Official API (Real-time NSE)",
     }
+    if use_cache:
+        if len(_LIVE_QUOTE_CACHE) > 256:
+            _LIVE_QUOTE_CACHE.clear()
+        _LIVE_QUOTE_CACHE[sym_u] = (time.monotonic(), dict(out))
+    return out
 
 
 def compute_frac_diff(close: Any, d: float = 0.5, window: int = 10) -> Any:

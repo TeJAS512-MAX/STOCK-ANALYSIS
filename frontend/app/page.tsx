@@ -296,6 +296,25 @@ export default function DashboardPage() {
           </header>
 
           <div key={activePage} className="animate-page-slide space-y-6">
+          {tokenStatus && (!tokenStatus.token_set || tokenStatus.expired) && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900">
+              <div className="flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+                <span>
+                  {tokenStatus.expired
+                    ? 'Daily Upstox Trading Token expired — Paper trading & live NSE quotes remain active; refresh token for live execution.'
+                    : 'No Upstox Trading Token configured — Paper trading active; add token in Token Settings for live order execution.'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActivePage('settings')}
+                className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold transition-colors shrink-0"
+              >
+                Open Token Settings →
+              </button>
+            </div>
+          )}
           {activePage === 'dashboard' && (
             <>
               {/* ── Two Unified Platform AI Agents ── */}

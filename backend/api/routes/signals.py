@@ -20,8 +20,8 @@ _SIGNALS_LOCK = asyncio.Lock()
 _SIGNALS_CACHE: dict[str, object] = {"ts": 0.0, "payload": None}
 _SWING_LOCK = asyncio.Lock()
 _SWING_CACHE: dict[float, tuple[float, dict]] = {}
-_SIGNALS_TTL_SECONDS = 10.0
-_SWING_TTL_SECONDS = 20.0
+_SIGNALS_TTL_SECONDS = 20.0
+_SWING_TTL_SECONDS = 45.0
 
 # Instruments the AI watches — must match upstox_market_data.INSTRUMENT_KEYS
 WATCHLIST = ['RELIANCE', 'INFY', 'TCS', 'SBIN', 'ETERNAL', 'ITC', 'ICICIBANK', 'WIPRO']

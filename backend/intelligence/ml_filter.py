@@ -341,7 +341,8 @@ class MLQualityFilter:
             l_lg = max(4, min(45, n_samples // 40))
             l_rf = max(2, min(25, n_samples // 50))
             tree_jobs = max(2, min(8, cpu_threads))
-            n_forest = 150 if n_samples >= 20_000 else 220
+            n_forest = 120 if n_samples >= 40_000 else 220
+            forest_max_samples = 0.65 if n_samples >= 40_000 else None
             models: dict[str, Any] = {
                 "hgb": HistGradientBoostingClassifier(
                     class_weight=class_weight, max_iter=240, max_depth=5,
@@ -350,15 +351,16 @@ class MLQualityFilter:
                 ),
                 "rf": RandomForestClassifier(
                     class_weight=class_weight, n_estimators=n_forest, max_depth=9,
-                    min_samples_leaf=l_rf, random_state=42, n_jobs=tree_jobs,
+                    min_samples_leaf=l_rf, max_samples=forest_max_samples, random_state=42, n_jobs=tree_jobs,
                 ),
                 "et": ExtraTreesClassifier(
                     class_weight=class_weight, n_estimators=n_forest, max_depth=9,
-                    min_samples_leaf=l_rf, random_state=42, n_jobs=tree_jobs,
+                    min_samples_leaf=l_rf, bootstrap=forest_max_samples is not None, max_samples=forest_max_samples,
+                    random_state=42, n_jobs=tree_jobs,
                 ),
                 "dnn": MLPClassifier(
                     hidden_layer_sizes=(96, 48) if n_samples >= 5000 else (64, 32),
-                    max_iter=55 if n_samples >= 20_000 else 120,
+                    max_iter=45 if n_samples >= 20_000 else 120,
                     n_iter_no_change=5,
                     tol=1e-3,
                     batch_size=max(16, min(1024, n_samples // 8)),
