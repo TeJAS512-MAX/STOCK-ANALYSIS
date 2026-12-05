@@ -772,10 +772,16 @@ export function StrategyLabView() {
 
 export function ModelLabView() {
   const { data: readiness } = useSWR(`${API_BASE}/api/v1/bot/readiness`, fetcher, { refreshInterval: 15000 })
+  const { data: stressRep } = useSWR(`${API_BASE}/api/v1/bot/stress-test`, fetcher, { refreshInterval: 30000 })
+  const { data: metaAudit } = useSWR(`${API_BASE}/api/v1/bot/meta-audit`, fetcher, { refreshInterval: 30000 })
   const swing = readiness?.swing_15d_model
   const daily = readiness?.daily_model
   const intra = readiness?.intraday_model
   const coefs = Object.entries(swing?.top_ridge_coefficients || {})
+  const fullStress = stressRep?.full_oos_1y_stress || {}
+  const hoStress = stressRep?.blind_holdout_1y_stress || {}
+  const drift = metaAudit?.drift_audit || {}
+  const versions: any[] = metaAudit?.version_history || []
 
   return (
     <div className="space-y-4 animate-fade-in">
@@ -797,6 +803,37 @@ export function ModelLabView() {
           <div className="text-text-primary font-bold">Daily Next-Session Ridge</div>
           <div className="text-text-muted">Source: {daily?.data_source || 'Upstox v3'} · Through {daily?.trained_through?.slice(0, 10) || '--'}</div>
           <div className="text-text-primary">Test MAE: {daily?.test_mae_pct ?? '--'}% vs Baseline {daily?.baseline_mae_pct ?? '--'}%</div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="card p-5 font-mono text-xs space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-text-primary font-bold">Block Monte Carlo (10,000 Paths · 1Y Horizon)</span>
+            <span className={stressRep?.stress_gate_passed ? 'text-fin-pos font-bold' : 'text-fin-warn font-bold'}>
+              {stressRep?.stress_gate_passed ? 'APPROVED' : 'PENDING'}
+            </span>
+          </div>
+          <div className="text-text-muted">
+            Full OOS (6-Fold): P(&gt;20% DD) {fullStress.fail_rate_pct ?? '--'}% · Med Return {fullStress.median_terminal_return_pct ?? '--'}% · p95 DD {fullStress.p95_max_drawdown_pct ?? '--'}%
+          </div>
+          <div className="text-fin-pos">
+            Blind Holdout (250d): P(&gt;20% DD) {hoStress.fail_rate_pct ?? '--'}% · Med Return {hoStress.median_terminal_return_pct ?? '--'}% · Win Horizon {hoStress.prob_profitable_horizon_pct ?? '--'}%
+          </div>
+        </div>
+        <div className="card p-5 font-mono text-xs space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-text-primary font-bold">MetaAgent Drift &amp; Backup Registry (18:00 IST)</span>
+            <span className={drift?.needs_retrain ? 'text-fin-warn font-bold' : 'text-fin-pos font-bold'}>
+              {drift?.needs_retrain ? 'RETRAIN FLAGGED' : 'HEALTHY'}
+            </span>
+          </div>
+          <div className="text-text-muted">
+            Latest Backup: {versions[0]?.version_tag || '--'} ({versions[0]?.files_backed_up ?? 0} files) · Checkpoints: {versions.length}
+          </div>
+          <div className="text-text-primary">
+            Live 7d Trades: {drift?.live_7d_performance?.trades_count ?? 0} · Rolling Sharpe: {drift?.live_7d_performance?.rolling_sharpe ?? '--'}
+          </div>
         </div>
       </div>
 

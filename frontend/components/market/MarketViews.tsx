@@ -584,6 +584,7 @@ export function RiskMonitorView() {
   const { data: portfolio } = useSWR(`${API_BASE}/api/v1/portfolio`, fetcher, { refreshInterval: 5000 })
   const { data: posData } = useSWR(`${API_BASE}/api/v1/portfolio/positions`, fetcher, { refreshInterval: 5000 })
   const { data: readiness } = useSWR(`${API_BASE}/api/v1/bot/readiness`, fetcher, { refreshInterval: 10000 })
+  const { data: specialists } = useSWR(`${API_BASE}/api/v1/agents/specialists`, fetcher, { refreshInterval: 15000 })
 
   const equity = Number(portfolio?.total_equity ?? 50000)
   const initialCap = Number(portfolio?.initial_capital ?? 50000)
@@ -601,6 +602,9 @@ export function RiskMonitorView() {
   const maxPosLimit = Number(limits.max_position_size_pct ?? 10.0)
   const holdoutDd = Number(readiness?.swing_15d_model?.blind_holdout?.worst_offset_max_drawdown_pct ?? 0)
   const blockers: string[] = readiness?.blocking_reasons || []
+  const riskTelemetry = specialists?.risk_telemetry || {}
+  const regime = specialists?.market_regime || {}
+  const stress = specialists?.monte_carlo_stress?.blind_holdout_1y_stress || specialists?.monte_carlo_stress?.full_oos_1y_stress || {}
 
   return (
     <div className="animate-fade-in flex flex-col h-full space-y-4">
@@ -649,7 +653,23 @@ export function RiskMonitorView() {
                 {health?.safety_flags?.emergency_kill_switch_active ? 'Emergency Kill Switch Triggered' : 'Hard Risk Manager & Kill-Switch Clear'}
               </div>
               <div className="text-[11px] text-text-muted mt-1 font-mono">
-                Live execution: {health?.safety_flags?.live_trading_enabled ? 'ENABLED' : 'LOCKED (PAPER)'} • Daily loss limit: {limits.max_daily_loss_pct ?? 5}% • Order cap: {limits.max_orders_per_minute ?? 10}/min
+                Live execution: {health?.safety_flags?.live_trading_enabled ? 'ENABLED' : 'LOCKED (PAPER)'} • Daily loss limit: {limits.max_daily_loss_pct ?? 5}% • Order cap: {limits.max_orders_per_minute ?? 10}/min • Loss streak: {riskTelemetry.consecutive_losses ?? 0}/{riskTelemetry.limits?.max_consecutive_losses ?? 3} • 1m Drop Kill: {riskTelemetry.limits?.rapid_1m_drawdown_pct ?? 1}% • ATR&gt;2x / VIX≥{riskTelemetry.limits?.vix_high_stress_threshold ?? 24}: 0.5x
+              </div>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="p-4 rounded-lg bg-terminal-surface/30 border border-terminal-border/50">
+              <div className="text-[12px] font-semibold text-text-primary">Live Options &amp; India VIX Regime ({regime.vix_regime || 'CHECKING'})</div>
+              <div className="text-[11px] text-text-muted mt-1 font-mono">
+                India VIX: {regime.india_vix ?? '--'} • NIFTY PCR: {regime.pcr ?? '--'} • Max Pain: {regime.max_pain_strike ?? '--'} • Expiry: {regime.expiry ?? '--'}
+              </div>
+            </div>
+            <div className="p-4 rounded-lg bg-terminal-surface/30 border border-terminal-border/50">
+              <div className="text-[12px] font-semibold text-text-primary">
+                10k Block Monte Carlo Stress ({specialists?.monte_carlo_stress?.stress_gate_passed ? 'APPROVED' : 'CHECKING'})
+              </div>
+              <div className="text-[11px] text-text-muted mt-1 font-mono">
+                P(&gt;20% DD): {stress.fail_rate_pct ?? '--'}% • 1Y Med Return: {stress.median_terminal_return_pct ?? '--'}% • CVaR(95%): {stress.cvar_95_period_pct ?? '--'}%
               </div>
             </div>
           </div>
@@ -1651,6 +1671,7 @@ export function OpportunitiesView() {
 
 export function PaperValidationView() {
   const { data: readiness } = useSWR(`${API_BASE}/api/v1/bot/readiness`, fetcher, { refreshInterval: 10000 })
+  const { data: specialists } = useSWR(`${API_BASE}/api/v1/agents/specialists`, fetcher, { refreshInterval: 15000 })
   const { data: swing, mutate: mutateSwing } = useSWR(`${API_BASE}/api/v1/signals/swing`, fetcher, { refreshInterval: 15000 })
   const { data: ledgerData, mutate: mutateLedger } = useSWR(`${API_BASE}/api/v1/bot/swing/ledger`, fetcher, { refreshInterval: 15000 })
   const { data: portfolio, mutate: mutatePortfolio } = useSWR(`${API_BASE}/api/v1/portfolio`, fetcher, { refreshInterval: 5000 })
@@ -1790,6 +1811,7 @@ export function PaperValidationView() {
 
 export function RobustnessView() {
   const { data: readiness } = useSWR(`${API_BASE}/api/v1/bot/readiness`, fetcher, { refreshInterval: 10000 })
+  const { data: specialists } = useSWR(`${API_BASE}/api/v1/agents/specialists`, fetcher, { refreshInterval: 15000 })
   const swing = readiness?.swing_15d_model
   const intra = readiness?.walk_forward_oos
   const devFolds: any[] = []

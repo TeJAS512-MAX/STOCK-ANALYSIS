@@ -98,6 +98,8 @@ status.json
 status2.json
 temp_recent_files.txt
 backend/data/historical_candles*.json
+backend/data/model_versions/
+backend/data/meta_agent_audit.json
 backend/data/paper_broker_state.json
 backend/data/swing_paper_ledger.json
 backend/data/finance_state.json

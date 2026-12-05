@@ -57,6 +57,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     MongoDBManager.get_client()
 
     warmup_task = None
+    nightly_scheduler_task = None
     if "PYTEST_CURRENT_TEST" not in os.environ:
         async def _warm_quant_caches() -> None:
             try:
@@ -81,10 +82,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     from api.routes.signals import list_signals
                     from intelligence.options_regime_agent import fetch_live_options_regime
 
-                    await asyncio.wait_for(
+                    _, regime_snap = await asyncio.wait_for(
                         asyncio.gather(list_signals(), fetch_live_options_regime(), return_exceptions=True),
                         timeout=14.0,
                     )
+                    if isinstance(regime_snap, dict) and regime_snap.get("status"):
+                        engine._latest_market_regime = regime_snap
                 except Exception:
                     pass
                 logger.info("Quant warmup complete (Swing + PyTorch Conformal + Signals caches primed for Rs.%.0f)", equity)
@@ -103,12 +106,40 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             except Exception as exc:
                 logger.warning("Background quant warmup skipped: %s", exc)
 
+        async def _nightly_meta_scheduler() -> None:
+            """Check every 5m and run MetaAgent post-market drift check once daily after 18:00 IST on weekdays."""
+            from datetime import datetime
+            import json
+            from intelligence.meta_agent import IST_ZONE, META_AUDIT_REPORT_PATH, run_nightly_meta_check
+
+            while True:
+                try:
+                    now_ist = datetime.now(IST_ZONE)
+                    if now_ist.weekday() < 5 and now_ist.hour >= 18:
+                        today_tag = now_ist.strftime("%Y-%m-%d")
+                        last_date = ""
+                        if META_AUDIT_REPORT_PATH.is_file():
+                            try:
+                                raw = json.loads(META_AUDIT_REPORT_PATH.read_text(encoding="utf-8"))
+                                last_date = str(raw.get("checked_at_ist") or "")[:10]
+                            except Exception:
+                                pass
+                        if last_date != today_tag:
+                            await run_nightly_meta_check(trigger_retrain_if_needed=True, days_back=30)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("Nightly MetaAgent check skipped: %s", exc)
+                await asyncio.sleep(300)
+
         warmup_task = asyncio.create_task(_warm_quant_caches())
+        nightly_scheduler_task = asyncio.create_task(_nightly_meta_scheduler())
 
     yield  # Application is running
 
-    if warmup_task is not None and not warmup_task.done():
-        warmup_task.cancel()
+    for bg_task in (warmup_task, nightly_scheduler_task):
+        if bg_task is not None and not bg_task.done():
+            bg_task.cancel()
     try:
         from services.providers.upstox_market_data import close_shared_http_clients
 

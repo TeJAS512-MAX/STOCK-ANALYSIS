@@ -103,3 +103,21 @@ async def ask_chatbot_agent(payload: ChatbotAskRequest):
         else:
             res.setdefault("delegated_to_agent", None)
     return res
+
+
+@router.get("/specialists", summary="Unified Specialist Signal, Derivatives Regime, Monte Carlo & Risk Breakdown", dependencies=[Depends(require_api_access("read:signals"))])
+async def get_specialists_telemetry():
+    """Return combined telemetry across Swing, PyTorch Conformal, Intraday, Options/VIX, Monte Carlo, MetaAgent & RiskManager."""
+    from intelligence.meta_agent import evaluate_agent_drift
+    from intelligence.monte_carlo_agent import get_cached_stress_report
+    from intelligence.options_regime_agent import fetch_live_options_regime
+    from trading.bot_engine import engine
+
+    regime = await fetch_live_options_regime()
+    return {
+        "market_regime": regime,
+        "monte_carlo_stress": get_cached_stress_report(),
+        "meta_drift": evaluate_agent_drift(),
+        "risk_telemetry": engine.risk_manager.get_metrics_summary(),
+        "bot_performance": engine.get_performance_metrics(),
+    }

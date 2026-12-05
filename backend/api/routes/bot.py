@@ -492,3 +492,30 @@ async def get_train_job_status(job_id: str):
     if job is None:
         raise HTTPException(status_code=404, detail=f"Training job '{job_id}' not found.")
     return {"job_id": job_id, **job}
+
+
+@router.get("/stress-test", dependencies=[Depends(require_api_access("read:signals"))])
+async def get_monte_carlo_stress_test():
+    """Return latest 10,000-simulation block Monte Carlo drawdown and CVaR stress report."""
+    from intelligence.monte_carlo_agent import get_cached_stress_report
+
+    return get_cached_stress_report()
+
+
+@router.get("/meta-audit", dependencies=[Depends(require_api_access("read:signals"))])
+async def get_meta_drift_audit():
+    """Return rolling Sharpe/IC drift audit across all active AI models plus backup version history."""
+    from intelligence.meta_agent import evaluate_agent_drift, read_version_history
+
+    return {
+        "drift_audit": evaluate_agent_drift(),
+        "version_history": read_version_history(limit=10),
+    }
+
+
+@router.post("/meta-check", dependencies=[Depends(require_api_access("paper_trade"))])
+async def trigger_meta_drift_check(auto_retrain: bool = False):
+    """Run MetaAgent drift audit and optionally snapshot & retrain drifted models."""
+    from intelligence.meta_agent import run_nightly_meta_check
+
+    return await run_nightly_meta_check(trigger_retrain_if_needed=auto_retrain)
