@@ -17,7 +17,7 @@ import logging
 from typing import Any, Dict, List, Optional
 import uuid
 
-from services.ingestion import kafka_queue
+import services.ingestion as _ingestion_mod
 
 logger = logging.getLogger("apex.execution_agent")
 
@@ -77,7 +77,7 @@ class ExecutionAgent:
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             }
             self.orders[parent_id] = rec
-            kafka_queue.publish("orders", sym_u, rec)
+            _ingestion_mod.kafka_queue.publish("orders", sym_u, rec)
             return rec
 
         state = {
@@ -93,13 +93,14 @@ class ExecutionAgent:
             "expected_price": float(price),
             "avg_fill_price": 0.0,
             "total_commission": 0.0,
+            "total_dp_charge": 0.0,
             "total_slippage": 0.0,
             "realized_pnl": 0.0,
             "child_orders": [],
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
         self.orders[parent_id] = state
-        kafka_queue.publish("orders", sym_u, {"execution_id": parent_id, "status": "PLACED", "symbol": sym_u, "qty": state["requested_qty"]})
+        _ingestion_mod.kafka_queue.publish("orders", sym_u, {"execution_id": parent_id, "status": "PLACED", "symbol": sym_u, "qty": state["requested_qty"]})
 
         delay = self.default_slice_delay_sec if slice_delay_sec is None else max(0.0, float(slice_delay_sec))
         total_notional = 0.0
@@ -122,6 +123,7 @@ class ExecutionAgent:
                 total_notional += fill_px * chunk_qty
                 state["avg_fill_price"] = round(total_notional / max(1, state["filled_qty"]), 4)
                 state["total_commission"] = round(state["total_commission"] + float(res.get("commission") or 0.0), 2)
+                state["total_dp_charge"] = round(state["total_dp_charge"] + float(res.get("dp_charge") or 0.0), 2)
                 state["total_slippage"] = round(state["total_slippage"] + float(res.get("slippage") or 0.0), 2)
                 state["realized_pnl"] = round(state["realized_pnl"] + float(res.get("realized_pnl") or 0.0), 2)
                 state["child_orders"].append(res)
@@ -133,7 +135,7 @@ class ExecutionAgent:
                 break
 
         state["completed_at"] = datetime.now(timezone.utc).isoformat()
-        kafka_queue.publish("orders", sym_u, {
+        _ingestion_mod.kafka_queue.publish("orders", sym_u, {
             "execution_id": parent_id,
             "symbol": sym_u,
             "side": dir_u,

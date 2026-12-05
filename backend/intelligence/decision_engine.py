@@ -554,7 +554,15 @@ async def answer_stock_question(
 
     # BossAgent + Phase 4A Microstructure + Phase 1 Options Regime unified synthesis
     boss_eval: Dict[str, Any] = {}
-    if "PYTEST_CURRENT_TEST" not in os.environ:
+    _run_full_boss = "PYTEST_CURRENT_TEST" not in os.environ
+    if not _run_full_boss:
+        try:
+            from trading.bot_engine import engine as _eng_ref
+            _run_full_boss = bool(getattr(_eng_ref, "_enable_boss_in_tests", False))
+        except Exception:
+            _run_full_boss = False
+
+    if _run_full_boss:
         try:
             from intelligence.boss_agent import evaluate_symbol_boss
 
@@ -575,18 +583,38 @@ async def answer_stock_question(
     else:
         try:
             from intelligence.boss_agent import fuse_specialist_signals
+            from intelligence.feature_store import live_feature_store
+            from intelligence.microstructure_agent import microstructure_agent
+            from trading.bot_engine import engine as _eng_ref
 
+            m_feat = live_feature_store.get_feature_dict(resolved_sym) or features
+            m_seq = live_feature_store.get_features(resolved_sym)
+            m_out = microstructure_agent.predict(m_feat, sequence_df=m_seq if not m_seq.empty else None)
+            opt_cached = getattr(_eng_ref, "_latest_market_regime", None) or {}
             swing_u = max(-1.0, min(1.0, float(pred_15d_net or 0.0) / 4.0))
             boss_eval = {
                 "fusion": fuse_specialist_signals(
-                    micro_score=0.0,
+                    micro_score=float(m_out.get("micro_score", 0.0)),
                     trend_score=swing_u,
                     news_score=0.0,
-                    options_score=0.0,
+                    options_score=float(opt_cached.get("options_score", 0.0) or 0.0),
                     execution_cost=0.15,
                     confidence=0.72,
                 ),
-                "specialists": {},
+                "specialists": {
+                    "microstructure": {
+                        "score": float(m_out.get("micro_score", 0.0)),
+                        "signal": m_out.get("signal", "HOLD"),
+                        "confidence": float(m_out.get("confidence", 0.0)),
+                        "model_loaded": bool(m_out.get("model_loaded", False)),
+                    },
+                    "options_regime": {
+                        "score": float(opt_cached.get("options_score", 0.0) or 0.0),
+                        "vix_regime": opt_cached.get("vix_regime", "UNKNOWN"),
+                        "india_vix": opt_cached.get("india_vix"),
+                        "pcr": opt_cached.get("pcr"),
+                    } if opt_cached else {},
+                },
             }
         except Exception:
             boss_eval = {}

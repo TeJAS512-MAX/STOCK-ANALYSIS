@@ -1122,7 +1122,7 @@ class AITradingEngine:
                 continue
 
             boss_res: Dict[str, Any] = {}
-            if "PYTEST_CURRENT_TEST" not in os.environ:
+            if "PYTEST_CURRENT_TEST" not in os.environ or getattr(self, "_enable_boss_in_tests", False):
                 try:
                     from intelligence.boss_agent import evaluate_symbol_boss
 
@@ -1154,7 +1154,7 @@ class AITradingEngine:
                 except Exception:
                     boss_res = {}
 
-            if qty > 500 and "PYTEST_CURRENT_TEST" not in os.environ:
+            if "PYTEST_CURRENT_TEST" not in os.environ or getattr(self, "_enable_boss_in_tests", False):
                 from trading.execution_agent import execution_agent
                 execution_agent.attach_broker(broker)
                 exec_res = await execution_agent.execute_order(
@@ -1164,12 +1164,15 @@ class AITradingEngine:
                     price=exec_price,
                     order_type="MARKET",
                     tag="swing_15d_cnc_auto",
+                    slice_delay_sec=0.0,
                 )
                 order_res = {
                     "status": exec_res.get("status", "REJECTED"),
+                    "fill_price": exec_res.get("avg_fill_price", exec_price),
                     "notional": exec_res.get("filled_qty", 0) * exec_res.get("avg_fill_price", exec_price),
                     "commission": exec_res.get("total_commission", 0.0),
-                    "execution_algo": exec_res.get("execution_algo", "VWAP_SLICED"),
+                    "dp_charge": exec_res.get("total_dp_charge", 0.0),
+                    "execution_algo": exec_res.get("execution_algo", "SINGLE_LIMIT"),
                     "vwap_slices": exec_res.get("vwap_slices", 1),
                 }
             else:
@@ -1225,6 +1228,9 @@ class AITradingEngine:
                     "event_source": ev_swing.get("source", "swing_alpha_v3"),
                     "analysis": journal_analysis,
                     "ensemble": swing_consensus,
+                    "boss_consensus": boss_res.get("fusion") if boss_res else None,
+                    "microstructure": (boss_res.get("specialists") or {}).get("microstructure") if boss_res else None,
+                    "execution_algo": order_res.get("execution_algo", "SINGLE_LIMIT"),
                     "final_decision": "TRADE",
                     "decision_price": exec_price,
                     "simulated_fill_price": order_res.get("fill_price", exec_price),
