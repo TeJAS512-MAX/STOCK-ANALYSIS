@@ -103,7 +103,50 @@ export default function DashboardPage() {
   const { data: readiness } = useSWR(`${API_BASE}/api/v1/bot/readiness`, fetcher, { refreshInterval: 15000 })
   const { data: swingData } = useSWR(`${API_BASE}/api/v1/signals/swing`, fetcher, { refreshInterval: 15000 })
   const { data: posData, mutate: mutatePositions } = useSWR(`${API_BASE}/api/v1/portfolio/positions`, fetcher, { refreshInterval: 5000 })
-  const { data: tokenStatus } = useSWR(`${API_BASE}/api/v1/token/status`, fetcher, { refreshInterval: 10000 })
+  const { data: tokenStatus, mutate: mutateTokenStatus } = useSWR(`${API_BASE}/api/v1/token/status`, fetcher, { refreshInterval: 10000 })
+
+  // Auto-capture Upstox OAuth ?code=... callback when redirected back to this app
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const params = new URLSearchParams(window.location.search)
+    const code = params.get('code')?.trim()
+    if (!code) return
+
+    const dedupKey = `upstox_oauth_code:${code}`
+    if (window.sessionStorage.getItem(dedupKey)) return
+    window.sessionStorage.setItem(dedupKey, '1')
+
+    params.delete('code')
+    params.delete('state')
+    const remaining = params.toString()
+    const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}${window.location.hash}`
+    window.history.replaceState({}, '', cleanUrl)
+
+    setActivePage('settings')
+    setToastMsg('Capturing Upstox login code and refreshing token...')
+
+    ;(async () => {
+      try {
+        const res = await fetch(`${API_BASE}/api/v1/token/exchange`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code }),
+        })
+        const payload = await res.json()
+        await Promise.all([
+          mutateTokenStatus(),
+          mutate((key) => typeof key === 'string' && (key.includes('/api/v1/token/') || key.includes('/api/v1/bot/readiness'))),
+        ])
+        if (res.ok && payload?.success) {
+          setToastMsg(payload.message || 'Upstox Access Token refreshed and saved!')
+        } else {
+          setToastMsg(payload?.detail || payload?.message || 'Upstox OAuth exchange failed — check Upstox Keys.')
+        }
+      } catch {
+        setToastMsg('Could not reach backend while exchanging Upstox OAuth code.')
+      }
+    })()
+  }, [mutateTokenStatus])
 
   const handleInspectSymbol = (sym: string) => {
     setSelectedSymbol(sym)

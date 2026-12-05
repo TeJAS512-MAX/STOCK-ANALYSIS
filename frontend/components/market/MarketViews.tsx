@@ -929,18 +929,36 @@ export function TokenSettingsView() {
           </div>
 
           <div>
-            <label className="text-[11px] font-mono text-text-muted uppercase tracking-widest mb-1.5 block">
-              Redirect URL (Must Match Upstox Developer App Exactly)
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <label className="text-[11px] font-mono text-text-muted uppercase tracking-widest">
+                Redirect URL (Must Match Upstox Developer App Exactly)
+              </label>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setRedirectUri('http://localhost:3002')}
+                  className="px-2 py-0.5 rounded border border-accent-primary/30 bg-accent-primary/10 hover:bg-accent-primary/20 text-[10px] font-mono text-accent-primary transition-colors"
+                >
+                  Use http://localhost:3002 (auto-capture)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRedirectUri('https://127.0.0.1')}
+                  className="px-2 py-0.5 rounded border border-terminal-border bg-terminal-bg hover:border-text-muted/40 text-[10px] font-mono text-text-secondary transition-colors"
+                >
+                  Use https://127.0.0.1
+                </button>
+              </div>
+            </div>
             <input
               type="text"
               value={redirectUri}
               onChange={(e) => setRedirectUri(e.target.value)}
-              placeholder={`Current: ${oauthData?.redirect_uri || 'https://127.0.0.1'} (e.g. http://127.0.0.1 or http://localhost:3002)`}
+              placeholder={`Current: ${oauthData?.redirect_uri || 'https://127.0.0.1'} (e.g. http://localhost:3002 or https://127.0.0.1)`}
               className="w-full bg-terminal-bg border border-terminal-border rounded-lg px-3 py-2 font-mono text-xs text-text-primary placeholder:text-text-muted/40 focus:outline-none focus:border-accent-primary/50"
             />
             <p className="text-[10px] text-text-muted mt-1 font-mono">
-              If Upstox shows &quot;Invalid Redirect URL&quot;, copy the exact Redirect URI from My Apps → Edit App in Upstox Developer Portal and save it here.
+              Tip: Set both Upstox Developer Portal and this field to <span className="text-text-primary">http://localhost:3002</span> and click Save Credentials — logging in will then return here and exchange the code automatically.
             </p>
           </div>
 
@@ -976,7 +994,7 @@ export function TokenSettingsView() {
 
       {/* OAuth Redirect Helper */}
       <div className="card p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
               Upstox OAuth Exchange (Redirect URL: <span className="font-mono text-text-primary">{activeRedirectUri}</span>)
@@ -990,7 +1008,7 @@ export function TokenSettingsView() {
               href={oauthData.oauth_url}
               target="_blank"
               rel="noreferrer"
-              className="text-[11px] font-mono text-accent-primary hover:underline"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-primary text-white text-xs font-semibold hover:opacity-90 transition-opacity shrink-0"
             >
               Open Upstox Login →
             </a>
