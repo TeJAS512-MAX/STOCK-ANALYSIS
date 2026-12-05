@@ -199,9 +199,11 @@ class AITradingEngine:
         self._entry_contexts: Dict[str, Dict[str, Any]] = {}
         self._closed_trades: List[Dict[str, Any]] = []
         self._adaptive_size_multiplier: float = 1.0
+        self._latest_market_regime: Dict[str, Any] = {}
         self.manifest = self._load_manifest()
         self.risk_manager = RiskManager()
         self.consecutive_losses = 0
+        self.risk_manager.reset_consecutive_losses()
         self.daily_realised_loss = 0.0
         self.trading_date = None
         self.kill_switches = {
@@ -247,6 +249,11 @@ class AITradingEngine:
         stats["win_rate_pct"] = round(stats["wins"] / stats["trades"] * 100.0, 2)
 
         ret_pct = (realized_pnl / notional * 100.0) if notional > 0 else 0.0
+        if strategy == "swing_cnc":
+            self.risk_manager.record_trade_outcome(realized_pnl)
+            self.consecutive_losses = self.risk_manager.consecutive_losses
+        else:
+            self.risk_manager.consecutive_losses = self.consecutive_losses
         self._closed_trades.append({
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "symbol": symbol,
@@ -348,6 +355,7 @@ class AITradingEngine:
         self._closed_trades.clear()
         self.trade_journal.clear()
         self.consecutive_losses = 0
+        self.risk_manager.reset_consecutive_losses()
         self.daily_realised_loss = 0.0
         self.cycle_count = 0
 
@@ -389,6 +397,8 @@ class AITradingEngine:
                 "total_costs_inr": 0.0,
                 "adaptive_size_multiplier": self._adaptive_size_multiplier,
                 "regime_stats": self.regime_stats,
+                "risk_telemetry": self.risk_manager.get_metrics_summary(),
+                "market_regime": self._latest_market_regime or None,
             }
 
         pnls = [float(t["pnl"]) for t in trades]
@@ -437,6 +447,8 @@ class AITradingEngine:
             "total_costs_inr": total_costs,
             "adaptive_size_multiplier": self._adaptive_size_multiplier,
             "regime_stats": self.regime_stats,
+            "risk_telemetry": self.risk_manager.get_metrics_summary(),
+            "market_regime": self._latest_market_regime or None,
         }
 
     def _load_manifest(self):
@@ -921,6 +933,11 @@ class AITradingEngine:
                 )
                 continue
 
+            vix_val = (
+                float(self._latest_market_regime["india_vix"])
+                if self._latest_market_regime.get("india_vix") is not None
+                else None
+            )
             try:
                 risk_dec = self.risk_manager.evaluate_trade(
                     ticker=sym,
@@ -936,6 +953,7 @@ class AITradingEngine:
                     daily_realised_loss_pct=(abs(self.daily_realised_loss) / equity * 100.0) if equity > 0 else 0.0,
                     price_age_seconds=price_age,
                     is_live=not getattr(broker, "is_paper", False),
+                    india_vix=vix_val,
                 )
             except Exception as risk_exc:
                 self.add_log("ERROR", f"[RISK HALT] {risk_exc}")
@@ -960,9 +978,10 @@ class AITradingEngine:
                         daily_realised_loss_pct=(abs(self.daily_realised_loss) / equity * 100.0) if equity > 0 else 0.0,
                         price_age_seconds=price_age,
                         is_live=not getattr(broker, "is_paper", False),
+                        india_vix=vix_val,
                     )
                     if risk_dec.approved:
-                        qty = reduced_qty
+                        qty = int(risk_dec.approved_quantity)
                 except Exception as risk_exc:
                     self.add_log("ERROR", f"[RISK HALT] {risk_exc}")
                     self.is_running = False
@@ -972,6 +991,7 @@ class AITradingEngine:
             if not risk_dec.approved:
                 self.add_log("WARN", f"[SWING RISK] Skipped {sym}: {', '.join(risk_dec.reasons)}")
                 continue
+            qty = int(risk_dec.approved_quantity or qty)
 
             swing_tech_score = round(min(99.0, 60.0 + float(rec.get("predicted_15d_net_pct", 0)) * 10.0), 1)
 
@@ -1343,6 +1363,11 @@ class AITradingEngine:
                             for p in current_positions
                             if SYMBOL_SECTORS.get(str(p.get("symbol", "")).upper(), "OTHER") == trade_sector
                         )
+                        vix_val = (
+                            float(self._latest_market_regime["india_vix"])
+                            if self._latest_market_regime.get("india_vix") is not None
+                            else None
+                        )
                         risk_decision = self.risk_manager.evaluate_trade(
                             ticker=token,
                             direction="BUY" if direction == "LONG" else "SELL",
@@ -1357,6 +1382,9 @@ class AITradingEngine:
                             daily_realised_loss_pct=abs(self.daily_realised_loss) / total_equity * 100 if total_equity > 0 else 0,
                             price_age_seconds=0.0,
                             is_live=not getattr(broker, "is_paper", False),
+                            current_atr=float(best.get("atr14") or 0.0) or None,
+                            baseline_atr=float(best.get("baseline_atr") or 0.0) or None,
+                            india_vix=vix_val,
                         )
                         if risk_decision.approved and int(risk_decision.approved_quantity) > 0:
                             resp = await broker.place_order(
@@ -1452,10 +1480,21 @@ class AITradingEngine:
             self.trading_date = current_date
             self.daily_realised_loss = 0.0
             self.consecutive_losses = 0
+            self.risk_manager.reset_consecutive_losses()
             self.add_log("INFO", f"[DAY ROLLOVER] Trading date {current_date.isoformat()} initialized.")
 
         self.cycle_count += 1
         self.last_cycle_at = datetime.now(timezone.utc).isoformat()
+        if "PYTEST_CURRENT_TEST" not in os.environ:
+            try:
+                from intelligence.options_regime_agent import fetch_live_options_regime
+
+                self._latest_market_regime = await asyncio.wait_for(
+                    fetch_live_options_regime(),
+                    timeout=5.0,
+                )
+            except Exception:
+                pass
         now_utc_cycle = datetime.now(timezone.utc)
         if (
             self.auto_strategy != "swing_cnc"
@@ -1476,6 +1515,11 @@ class AITradingEngine:
 
         account = await broker.get_account()
         equity = float(account.get("total_equity") or 1.0)
+        if "PYTEST_CURRENT_TEST" not in os.environ:
+            rapid_tripped, rapid_drop = self.risk_manager.check_rapid_drawdown(equity)
+            if rapid_tripped:
+                self.add_log("ERROR", f"[KILL] Rapid 1m equity drop ({rapid_drop:.2f}%) exceeded limit. Emergency kill switch activated.")
+                self.is_running = False
         if hasattr(settings, "max_daily_loss_pct") and (abs(self.daily_realised_loss) / max(1.0, equity) * 100.0) > settings.max_daily_loss_pct:
             self.add_log("ERROR", "[KILL] Daily loss limit exceeded. Halting autonomous engine.")
             self.is_running = False

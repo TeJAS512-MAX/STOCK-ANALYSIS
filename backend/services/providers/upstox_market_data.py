@@ -521,9 +521,11 @@ async def compute_features(symbol: str, interval: str = "5m") -> Dict[str, Any]:
 
     live_ltp: float | None = None
     quote_timestamp: str | None = None
+    ob_imbalance: float = 0.0
     if "PYTEST_CURRENT_TEST" not in os.environ and symbol.upper() not in MARKET_CONTEXT_INSTRUMENT_KEYS:
         try:
             q = await get_live_quote(symbol)
+            ob_imbalance = float(q.get("order_book_imbalance") or 0.0)
             q_ltp = float(q.get("ltp") or 0.0)
             if q_ltp > 0:
                 live_ltp = q_ltp
@@ -575,6 +577,7 @@ async def compute_features(symbol: str, interval: str = "5m") -> Dict[str, Any]:
     tr3 = (low - prev_close).abs()
     tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
     atr14 = tr.rolling(14).mean()
+    baseline_atr = atr14.rolling(20, min_periods=1).median()
 
     # 4. Volume Ratio (current volume / 20-period avg volume)
     avg_vol_20 = volume.rolling(20).mean()
@@ -679,6 +682,8 @@ async def compute_features(symbol: str, interval: str = "5m") -> Dict[str, Any]:
         "ema9_dist_pct":  ((ltp_val - ema9_val) / ltp_val * 100.0) if ltp_val > 0 else 0.0,
         "ema21_dist_pct": ((ltp_val - ema21_val) / ltp_val * 100.0) if ltp_val > 0 else 0.0,
         "atr14":        float(atr14.iloc[idx]),
+        "baseline_atr": float(baseline_atr.iloc[idx]) if pd.notna(baseline_atr.iloc[idx]) else float(atr14.iloc[idx]),
+        "order_book_imbalance": ob_imbalance,
         "vol_ratio":    float(vol_ratio.iloc[idx]),
         "momentum":     float(momentum_10.iloc[idx]),
         "volatility":   float(volatility.iloc[idx]),

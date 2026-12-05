@@ -72,6 +72,51 @@ class RiskManager:
         self._order_timestamps: deque = deque()  # sliding window for frequency check
         self._daily_loss_tracker: Dict[str, float] = {}  # date → realised loss
         self._seen_order_hashes: set = set()  # duplicate detection
+        self.consecutive_losses: int = 0
+        self._equity_snapshots: deque[tuple[float, float]] = deque()
+
+    @staticmethod
+    def _num_setting(name: str, default: float) -> float:
+        """Read numeric threshold safely even when unit tests patch `settings` with a Mock."""
+        val = getattr(settings, name, default)
+        return float(val) if isinstance(val, (int, float)) and not isinstance(val, bool) else float(default)
+
+    def record_trade_outcome(self, realized_pnl: float) -> int:
+        """Update consecutive loss streak after a closed position."""
+        if float(realized_pnl) < 0.0:
+            self.consecutive_losses += 1
+        elif float(realized_pnl) > 0.0:
+            self.consecutive_losses = 0
+        return self.consecutive_losses
+
+    def reset_consecutive_losses(self) -> None:
+        """Reset consecutive loss counter (e.g. session rollover or manual reset)."""
+        self.consecutive_losses = 0
+
+    def check_rapid_drawdown(
+        self,
+        current_equity: float,
+        *,
+        clock_now: Optional[float] = None,
+    ) -> Tuple[bool, float]:
+        """Trigger emergency kill switch when trailing 1-minute equity drop exceeds limit."""
+        now = time.monotonic() if clock_now is None else clock_now
+        eq = float(current_equity)
+        self._equity_snapshots.append((now, eq))
+        while self._equity_snapshots and (now - self._equity_snapshots[0][0]) > 60.0:
+            self._equity_snapshots.popleft()
+        peak_eq = max((val for _, val in self._equity_snapshots), default=eq)
+        if peak_eq <= 0.0:
+            return False, 0.0
+        drop_pct = ((peak_eq - eq) / peak_eq) * 100.0
+        rapid_limit = self._num_setting("rapid_1m_drawdown_pct", 1.0)
+        if drop_pct > rapid_limit:
+            self.trigger_emergency_kill_switch(
+                f"Rapid 1-minute equity drop {drop_pct:.2f}% exceeded {rapid_limit:.2f}% limit",
+                triggered_by="risk_manager_1m_monitor",
+            )
+            return True, round(drop_pct, 4)
+        return False, round(max(0.0, drop_pct), 4)
 
     # ── Primary evaluation ────────────────────────────────
 
@@ -93,6 +138,10 @@ class RiskManager:
         is_live: bool = False,
         order_hash: Optional[str] = None,
         clock_now: Optional[float] = None,
+        current_atr: Optional[float] = None,
+        baseline_atr: Optional[float] = None,
+        india_vix: Optional[float] = None,
+        is_exit: bool = False,
     ) -> RiskDecision:
         """
         Evaluate whether a proposed trade passes all risk checks.
@@ -197,6 +246,44 @@ class RiskManager:
             self._log_risk_event("EXCESSIVE_LOSSES", reasons[-1], ticker)
             return RiskDecision(False, reasons, metrics)
 
+        # ── CHECK 11: Consecutive-loss cooldown ──────────
+        max_consec = int(self._num_setting("max_consecutive_losses", 3.0))
+        metrics["consecutive_losses"] = float(self.consecutive_losses)
+        if not is_exit and self.consecutive_losses >= max_consec:
+            reasons.append(
+                f"CONSECUTIVE_LOSS_PAUSE: {self.consecutive_losses} losses in a row "
+                f"(limit: {max_consec})"
+            )
+            self._log_risk_event("CONSECUTIVE_LOSS_PAUSE", reasons[-1], ticker)
+            return RiskDecision(False, reasons, metrics)
+
+        # ── CHECK 12: ATR spike & India VIX position scaling ──
+        vol_scale = 1.0
+        atr_mult = self._num_setting("atr_spike_multiplier", 2.0)
+        if not is_exit and current_atr is not None and baseline_atr is not None and baseline_atr > 0:
+            atr_ratio = float(current_atr) / float(baseline_atr)
+            metrics["atr_ratio"] = round(atr_ratio, 3)
+            if atr_ratio > atr_mult:
+                vol_scale = min(vol_scale, 0.5)
+
+        vix_high = self._num_setting("vix_high_stress_threshold", 24.0)
+        if not is_exit and india_vix is not None and india_vix > 0:
+            metrics["india_vix"] = round(float(india_vix), 2)
+            if float(india_vix) >= vix_high:
+                vol_scale = min(vol_scale, 0.5)
+
+        metrics["volatility_scale"] = vol_scale
+        final_qty = float(quantity)
+        if vol_scale < 1.0:
+            scaled_int = int(final_qty * vol_scale)
+            if scaled_int <= 0:
+                reasons.append(
+                    f"VOLATILITY_SCALED_ZERO: {vol_scale:.2f}x risk haircut reduced qty {quantity} below 1"
+                )
+                self._log_risk_event("VOLATILITY_SCALED_ZERO", reasons[-1], ticker)
+                return RiskDecision(False, reasons, metrics, approved_quantity=0.0)
+            final_qty = float(scaled_int)
+
         # ── All checks passed ─────────────────────────────
         if order_hash:
             self._seen_order_hashes.add(order_hash)
@@ -205,11 +292,11 @@ class RiskManager:
             "Risk check PASSED",
             ticker=ticker,
             direction=direction,
-            quantity=quantity,
-            notional=notional,
+            quantity=final_qty,
+            notional=final_qty * price,
             position_pct=position_pct,
         )
-        return RiskDecision(True, [], metrics, approved_quantity=quantity)
+        return RiskDecision(True, [], metrics, approved_quantity=final_qty)
 
     # ── Circuit breaker ────────────────────────────────────
 
@@ -256,6 +343,8 @@ class RiskManager:
         return {
             "orders_per_minute": len(self._order_timestamps),
             "known_order_hashes": len(self._seen_order_hashes),
+            "consecutive_losses": self.consecutive_losses,
+            "consecutive_loss_paused": self.consecutive_losses >= int(self._num_setting("max_consecutive_losses", 3.0)),
             "emergency_kill_switch": settings.emergency_kill_switch_active,
             "live_trading_enabled": settings.live_trading_enabled,
             "limits": {
@@ -264,5 +353,9 @@ class RiskManager:
                 "max_daily_loss_pct": settings.max_daily_loss_pct,
                 "max_drawdown_pct": settings.max_drawdown_pct,
                 "max_orders_per_minute": settings.max_orders_per_minute,
+                "max_consecutive_losses": int(self._num_setting("max_consecutive_losses", 3.0)),
+                "atr_spike_multiplier": self._num_setting("atr_spike_multiplier", 2.0),
+                "rapid_1m_drawdown_pct": self._num_setting("rapid_1m_drawdown_pct", 1.0),
+                "vix_high_stress_threshold": self._num_setting("vix_high_stress_threshold", 24.0),
             },
         }

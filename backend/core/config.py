@@ -109,6 +109,10 @@ class Settings(BaseSettings):
     max_orders_per_minute: int = Field(default=10, ge=1, le=100)
     min_signal_confidence: int = Field(default=40, ge=0, le=100)
     max_correlation_new_position: float = Field(default=0.7, ge=0.0, le=1.0)
+    max_consecutive_losses: int = Field(default=3, ge=1, le=10)
+    atr_spike_multiplier: float = Field(default=2.0, ge=1.2, le=5.0)
+    rapid_1m_drawdown_pct: float = Field(default=1.0, ge=0.2, le=10.0)
+    vix_high_stress_threshold: float = Field(default=24.0, ge=15.0, le=50.0)
 
     # ── Emergency Kill Switch ─────────────────────────────────
     emergency_kill_switch_active: bool = False
