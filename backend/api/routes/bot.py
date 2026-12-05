@@ -519,3 +519,11 @@ async def trigger_meta_drift_check(auto_retrain: bool = False):
     from intelligence.meta_agent import run_nightly_meta_check
 
     return await run_nightly_meta_check(trigger_retrain_if_needed=auto_retrain)
+
+
+@router.get("/feed-status", dependencies=[Depends(require_api_access("read:signals"))])
+async def get_ingestion_feed_status():
+    """Return LiveFeed connection state, Redis/FakeRedis backend, FeatureStore buffers, and Kafka queue stats."""
+    from services.ingestion import live_feed
+
+    return live_feed.get_status()

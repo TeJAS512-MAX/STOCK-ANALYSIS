@@ -518,6 +518,11 @@ class AITradingEngine:
                 "INFO",
                 f"[PAPER] Paper trading active. Capital: Rs.{settings.paper_trading_initial_capital:,.2f}",
             )
+        try:
+            from trading.execution_agent import execution_agent
+            execution_agent.attach_broker(self.broker)
+        except Exception:
+            pass
         return self.broker
 
     def start(self, market_mode: str = "stocks", auto_strategy: AutoStrategyMode | None = None):
@@ -1033,10 +1038,13 @@ class AITradingEngine:
 
                     live_f = await compute_features(sym, interval="30m")
                     sym_features = {**live_f, **sym_features}
-                    live_feature_store.update({
+                    from services.ingestion import live_feed
+                    live_feed.on_tick({
                         "symbol": sym,
                         "timestamp": str(q.get("timestamp") or now_dt.isoformat()),
                         "ltp": exec_price,
+                        "bid": float(q.get("best_bid") or exec_price),
+                        "ask": float(q.get("best_ask") or exec_price),
                         "bid_qty": float(q.get("bid_qty") or 0.0),
                         "ask_qty": float(q.get("ask_qty") or 0.0),
                         "order_book_imbalance": float(q.get("order_book_imbalance") or 0.0),
@@ -1146,14 +1154,33 @@ class AITradingEngine:
                 except Exception:
                     boss_res = {}
 
-            order_res = await broker.place_order(
-                ticker=sym,
-                direction="BUY",
-                quantity=qty,
-                order_type="MARKET",
-                price=exec_price,
-                tag="swing_15d_cnc_auto",
-            )
+            if qty > 500 and "PYTEST_CURRENT_TEST" not in os.environ:
+                from trading.execution_agent import execution_agent
+                execution_agent.attach_broker(broker)
+                exec_res = await execution_agent.execute_order(
+                    symbol=sym,
+                    side="BUY",
+                    qty=qty,
+                    price=exec_price,
+                    order_type="MARKET",
+                    tag="swing_15d_cnc_auto",
+                )
+                order_res = {
+                    "status": exec_res.get("status", "REJECTED"),
+                    "notional": exec_res.get("filled_qty", 0) * exec_res.get("avg_fill_price", exec_price),
+                    "commission": exec_res.get("total_commission", 0.0),
+                    "execution_algo": exec_res.get("execution_algo", "VWAP_SLICED"),
+                    "vwap_slices": exec_res.get("vwap_slices", 1),
+                }
+            else:
+                order_res = await broker.place_order(
+                    ticker=sym,
+                    direction="BUY",
+                    quantity=qty,
+                    order_type="MARKET",
+                    price=exec_price,
+                    tag="swing_15d_cnc_auto",
+                )
             if order_res.get("status") in ("FILLED", "COMPLETE", "EXCHANGE_PENDING"):
                 cash -= float(order_res.get("notional", exec_price * qty)) + float(order_res.get("commission", 0.0))
                 existing_syms.add(sym)

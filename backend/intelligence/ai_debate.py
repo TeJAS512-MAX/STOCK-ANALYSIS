@@ -869,6 +869,20 @@ class AIDebateEngine:
 
         clean_sym = symbol.strip().upper()
         max_n = max(1, min(limit, 8))
+
+        # Check Redis / FakeRedis 5-minute TTL news cache before external HTTP requests
+        r_client = None if os.environ.get("PYTEST_CURRENT_TEST") else self._get_cache_client()
+        cache_key_r = f"apex:news_rss:{clean_sym}:{max_n}"
+        if r_client is not None:
+            try:
+                cached = r_client.get(cache_key_r)
+                if cached:
+                    parsed_items = json.loads(cached)
+                    if isinstance(parsed_items, list):
+                        return parsed_items
+            except Exception:
+                pass
+
         seen: set[str] = set()
         out: List[Dict[str, str]] = []
 
@@ -913,43 +927,52 @@ class AIDebateEngine:
                         "published_at": pub_iso,
                     })
                     if len(out) >= max_n:
-                        return out
+                        break
         except Exception:
             pass
 
-        # 2. Fallback to Yahoo RSS + Google News India RSS using NSE company name
-        search_name = aliases[0] if aliases else ("NIFTY 50 India" if clean_sym in ("NIFTY50", "NIFTY") else f"{clean_sym} NSE stock")
-        rss_urls = [
-            ("YahooFinanceRSS", f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={'%5ENSEI' if clean_sym in ('NIFTY50', 'NIFTY') else clean_sym + '.NS'}"),
-            ("GoogleNewsIndia", f"https://news.google.com/rss/search?q={quote_plus(search_name + ' NSE')}&hl=en-IN&gl=IN&ceid=IN:en"),
-        ]
-        for src_label, rss_url in rss_urls:
+        # 2. Fallback to Yahoo RSS + Google News India RSS (Moneycontrol / Economic Times India coverage)
+        if len(out) < max_n:
+            search_name = aliases[0] if aliases else ("NIFTY 50 India" if clean_sym in ("NIFTY50", "NIFTY") else f"{clean_sym} NSE stock")
+            rss_urls = [
+                ("YahooFinanceRSS", f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={'%5ENSEI' if clean_sym in ('NIFTY50', 'NIFTY') else clean_sym + '.NS'}"),
+                ("GoogleNewsIndia", f"https://news.google.com/rss/search?q={quote_plus(search_name + ' NSE Moneycontrol OR Economic Times')}&hl=en-IN&gl=IN&ceid=IN:en"),
+            ]
+            for src_label, rss_url in rss_urls:
+                if len(out) >= max_n:
+                    break
+                try:
+                    req = urllib.request.Request(rss_url, headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(req, timeout=4.0) as resp:
+                        root = ET.fromstring(resp.read())
+                    for item in root.findall(".//item"):
+                        title = str(item.findtext("title", default="") or "").strip()
+                        if not title or title in seen or not _relevant(title):
+                            continue
+                        seen.add(title)
+                        pub_raw = str(item.findtext("pubDate", default="") or "").strip()
+                        pub_iso = ""
+                        if pub_raw:
+                            try:
+                                pub_iso = email.utils.parsedate_to_datetime(pub_raw).isoformat()
+                            except Exception:
+                                pub_iso = pub_raw
+                        source_el = item.findtext("source", default="") or src_label
+                        out.append({
+                            "headline": title,
+                            "source": str(source_el),
+                            "published_at": pub_iso,
+                        })
+                        if len(out) >= max_n:
+                            break
+                except Exception:
+                    continue
+
+        if r_client is not None and out:
             try:
-                req = urllib.request.Request(rss_url, headers={"User-Agent": "Mozilla/5.0"})
-                with urllib.request.urlopen(req, timeout=4.0) as resp:
-                    root = ET.fromstring(resp.read())
-                for item in root.findall(".//item"):
-                    title = str(item.findtext("title", default="") or "").strip()
-                    if not title or title in seen or not _relevant(title):
-                        continue
-                    seen.add(title)
-                    pub_raw = str(item.findtext("pubDate", default="") or "").strip()
-                    pub_iso = ""
-                    if pub_raw:
-                        try:
-                            pub_iso = email.utils.parsedate_to_datetime(pub_raw).isoformat()
-                        except Exception:
-                            pub_iso = pub_raw
-                    source_el = item.findtext("source", default="") or src_label
-                    out.append({
-                        "headline": title,
-                        "source": str(source_el),
-                        "published_at": pub_iso,
-                    })
-                    if len(out) >= max_n:
-                        return out
+                r_client.set(cache_key_r, json.dumps(out), ex=300)
             except Exception:
-                continue
+                pass
         return out
 
     def fetch_live_news(self, symbol: str) -> str:
@@ -966,15 +989,48 @@ class AIDebateEngine:
             self._live_news_ts[symbol] = now
         return headline
 
+    def _get_cache_client(self) -> Any:
+        try:
+            from services.ingestion import get_redis_client
+            return get_redis_client()
+        except Exception:
+            return None
+
     def score_headlines_sentiment(
         self,
         headlines: List[Dict[str, Any]],
         symbol: str = "",
     ) -> Dict[str, Any]:
-        """Aggregate multi-headline catalyst sentiment in [-1.0, +1.0] without NEUTRAL bias."""
+        """Aggregate multi-headline catalyst sentiment [-1, +1] plus 7-day rolling surprise score."""
+        sym_u = str(symbol or "").strip().upper() or "MARKET"
+        r_client = self._get_cache_client()
+
+        def _surprise(current: float) -> tuple[float, float]:
+            key = f"apex:news_hist:{sym_u}"
+            history: list[float] = []
+            if r_client is not None:
+                try:
+                    raw = r_client.get(key)
+                    if raw:
+                        history = [float(x) for x in json.loads(raw)]
+                except Exception:
+                    history = []
+            baseline = float(sum(history) / len(history)) if history else 0.0
+            surprise = round(max(-2.0, min(2.0, current - baseline)), 4)
+            updated = (history + [round(current, 4)])[-42:]
+            if r_client is not None and not os.environ.get("PYTEST_CURRENT_TEST"):
+                try:
+                    r_client.set(key, json.dumps(updated), ex=7 * 86400)
+                except Exception:
+                    pass
+            return round(baseline, 4), surprise
+
         if not headlines:
+            base_s, surp = _surprise(0.0)
             return {
                 "score": 0.0,
+                "baseline_7d": base_s,
+                "surprise_score": surp,
                 "sentiment": "NEUTRAL",
                 "impact_score": 0.0,
                 "headline": "No recent RSS catalyst",
@@ -1016,8 +1072,11 @@ class AIDebateEngine:
             scores.append(max(-1.0, min(1.0, s)))
 
         if not scores:
+            base_s, surp = _surprise(0.0)
             return {
                 "score": 0.0,
+                "baseline_7d": base_s,
+                "surprise_score": surp,
                 "sentiment": "NEUTRAL",
                 "impact_score": 0.0,
                 "headline": "No recent RSS catalyst",
@@ -1026,13 +1085,15 @@ class AIDebateEngine:
                 "hard_veto": False,
             }
 
-        # Weight recent & material headlines cleanly without letting generic neutral titles drag a strong catalyst to 0
         mat_scores = [x for x in scores if abs(x) > 1e-6]
         mean_score = float(sum(mat_scores) / len(mat_scores)) if mat_scores else 0.0
         mean_score = round(max(-1.0, min(1.0, mean_score)), 4)
+        base_s, surp = _surprise(mean_score)
         label = "POSITIVE" if mean_score >= 0.15 else ("NEGATIVE" if mean_score <= -0.15 else "NEUTRAL")
         return {
             "score": mean_score,
+            "baseline_7d": base_s,
+            "surprise_score": surp,
             "sentiment": label,
             "impact_score": round(abs(mean_score), 4),
             "headline": top_headline,

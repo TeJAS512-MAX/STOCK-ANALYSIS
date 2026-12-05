@@ -549,6 +549,9 @@ def run_backtest(
             })
             
     
+    from backtesting.metrics import calmar_ratio, max_drawdown_pct, sharpe_ratio, sortino_ratio
+
+    perf_eq = broker.equity_curve if len(broker.equity_curve) >= 2 else [broker.initial_capital, broker.cash]
     strategy_name = "v1 Baseline (RSI+Fixed)"
     if use_phase1:
         strategy_name = "Phase-2A (Ranker + ML)" if use_ml_filter else "Phase-1 (ATR+Ranker)"
@@ -560,7 +563,11 @@ def run_backtest(
         "net_profit": round(total_pnl, 2),
         "final_capital": round(broker.cash, 2),
         "max_drawdown": round(max_drawdown, 2),
+        "max_drawdown_pct": max_drawdown_pct(perf_eq),
         "profit_factor": profit_factor,
+        "sharpe_ratio": sharpe_ratio(perf_eq),
+        "sortino_ratio": sortino_ratio(perf_eq),
+        "calmar_ratio": calmar_ratio(perf_eq),
         "avg_win": round(np.mean([t["net_pnl"] for t in win_trades]), 2) if win_trades else 0,
         "avg_loss": round(np.mean([t["net_pnl"] for t in loss_trades]), 2) if loss_trades else 0,
         "trade_pnls": [t["net_pnl"] for t in trades],

@@ -33,8 +33,11 @@ async def list_orders():
                 "time": f.get("filled_at", "")[:19].replace("T", " ") if f.get("filled_at") else "--",
                 "notional": f.get("notional", 0),
                 "commission": f.get("commission", 0),
+                "execution_algo": f.get("execution_algo", "SINGLE_LIMIT"),
+                "vwap_slices": f.get("vwap_slices", 1),
             })
-        return {"orders": orders, "mode": "Paper"}
+        from trading.execution_agent import execution_agent
+        return {"orders": orders, "mode": "Paper", "execution_tickets": execution_agent.get_history(15)}
 
     # LiveBroker exposes get_orders() when real trading is active
     if hasattr(broker, "get_orders"):

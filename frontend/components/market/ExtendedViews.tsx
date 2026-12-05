@@ -646,10 +646,20 @@ export function BacktestingView() {
       </div>
 
       <div className="card p-5">
-        <h3 className="text-sm font-semibold text-text-primary mb-3 flex items-center gap-2">
-          <BarChart3 size={16} className="text-accent-primary" />
-          Purged Chronological Folds + Blind Holdout (Strategy vs Equal-Weight NIFTY50 Benchmark)
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <h3 className="text-sm font-semibold text-text-primary flex items-center gap-2">
+            <BarChart3 size={16} className="text-accent-primary" />
+            Purged Chronological Folds + Blind Holdout (Strategy vs Equal-Weight NIFTY50 Benchmark)
+          </h3>
+          <a
+            href={`${API_BASE}/api/v1/signals/backtest-report`}
+            target="_blank"
+            rel="noreferrer"
+            className="text-xs font-mono px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 transition"
+          >
+            Open HTML Tear-Sheet ↗
+          </a>
+        </div>
         <div className="h-[240px] mb-5">
           {folds.length > 0 && (
             <ResponsiveContainer width="100%" height="100%">
@@ -774,9 +784,11 @@ export function ModelLabView() {
   const { data: readiness } = useSWR(`${API_BASE}/api/v1/bot/readiness`, fetcher, { refreshInterval: 15000 })
   const { data: stressRep } = useSWR(`${API_BASE}/api/v1/bot/stress-test`, fetcher, { refreshInterval: 30000 })
   const { data: metaAudit } = useSWR(`${API_BASE}/api/v1/bot/meta-audit`, fetcher, { refreshInterval: 30000 })
+  const { data: feedStatus } = useSWR(`${API_BASE}/api/v1/bot/feed-status`, fetcher, { refreshInterval: 15000 })
   const swing = readiness?.swing_15d_model
   const daily = readiness?.daily_model
   const intra = readiness?.intraday_model
+  const micro = readiness?.microstructure_model
   const coefs = Object.entries(swing?.top_ridge_coefficients || {})
   const fullStress = stressRep?.full_oos_1y_stress || {}
   const hoStress = stressRep?.blind_holdout_1y_stress || {}
@@ -803,6 +815,42 @@ export function ModelLabView() {
           <div className="text-text-primary font-bold">Daily Next-Session Ridge</div>
           <div className="text-text-muted">Source: {daily?.data_source || 'Upstox v3'} · Through {daily?.trained_through?.slice(0, 10) || '--'}</div>
           <div className="text-text-primary">Test MAE: {daily?.test_mae_pct ?? '--'}% vs Baseline {daily?.baseline_mae_pct ?? '--'}%</div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="card p-5 font-mono text-xs space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-text-primary font-bold">Microstructure 30m Hybrid (LGBM + XGB + LSTM)</span>
+            <span className={micro?.trained ? 'text-fin-pos font-bold' : 'text-fin-warn font-bold'}>
+              {micro?.trained ? 'TRAINED' : 'PENDING'}
+            </span>
+          </div>
+          <div className="text-text-muted">
+            Features: {micro?.feature_count ?? 29} · Val Acc {micro?.validation_metrics?.accuracy ?? '--'} · ROC-AUC {micro?.validation_metrics?.roc_auc_ovr ?? '--'} (Dir WR {micro?.validation_metrics?.confident_dir_win_rate_pct ?? '--'}%)
+          </div>
+          <div className="text-text-primary">
+            Holdout ROC-AUC: {micro?.holdout_test_metrics?.roc_auc_ovr ?? '--'} · LiveFeed Redis: {feedStatus?.redis_backend ?? 'FakeRedis'} · Kafka Offsets: {JSON.stringify(feedStatus?.queue?.total_offsets || {})}
+          </div>
+        </div>
+        <div className="card p-5 font-mono text-xs space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-text-primary font-bold">Pipeline Execution &amp; Tear-Sheet Export</span>
+            <a
+              href={`${API_BASE}/api/v1/signals/backtest-report`}
+              target="_blank"
+              rel="noreferrer"
+              className="text-blue-600 hover:underline font-bold"
+            >
+              View Backtest HTML ↗
+            </a>
+          </div>
+          <div className="text-text-muted">
+            Ingestion Mode: {feedStatus?.mode ?? 'upstox_live'} · Ticks: {feedStatus?.ticks_ingested ?? 0} · Tracked Symbols: {(feedStatus?.tracked_symbols || []).length}
+          </div>
+          <div className="text-text-primary">
+            ExecutionAlgo: VWAP Slicer (&gt;500 qty) + logs/trades.log JSON Audit
+          </div>
         </div>
       </div>
 

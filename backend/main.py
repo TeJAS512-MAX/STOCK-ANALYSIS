@@ -63,14 +63,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             try:
                 from trading.paper_broker import PaperBroker, default_paper_state_path
                 from trading.bot_engine import engine, load_bot_runtime_state
+                from trading.execution_agent import execution_agent
+                from services.ingestion import live_feed
                 from intelligence.swing_alpha import score_latest_swing_universe
                 from intelligence.deep_quant_net import predict_deep_swing_for_universe
 
+                live_feed.connect()
                 if engine.broker is None:
                     engine.broker = PaperBroker(
                         initial_capital=settings.paper_trading_initial_capital,
                         state_path=default_paper_state_path(),
                     )
+                execution_agent.attach_broker(engine.broker)
                 acct = await engine.broker.get_account()
                 equity = float(acct.get("total_equity") or settings.paper_trading_initial_capital)
                 await asyncio.gather(

@@ -437,6 +437,16 @@ async def get_market_regime():
     return await fetch_live_options_regime()
 
 
+@router.get("/backtest-report", summary="Download or inspect HTML Multi-Agent Backtest & Stress Tear-Sheet", dependencies=[Depends(require_api_access("read:signals"))])
+async def get_backtest_html_report():
+    """Generate and serve self-contained HTML performance report across all AI phases."""
+    from fastapi.responses import HTMLResponse
+    from backtesting.metrics import generate_backtest_html_report
+
+    html = generate_backtest_html_report()
+    return HTMLResponse(content=html, status_code=200)
+
+
 @router.get("/{thesis_id}", summary="Get trade thesis detail", dependencies=[Depends(require_api_access("read:signals"))])
 async def get_thesis(thesis_id: str):
     """Return full journal thesis matches plus live multi-model AI thesis if thesis_id maps to an NSE ticker."""
