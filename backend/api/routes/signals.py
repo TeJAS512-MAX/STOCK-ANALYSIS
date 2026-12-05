@@ -429,6 +429,14 @@ async def get_deep_quant_signals():
     }
 
 
+@router.get("/market-regime", summary="Live India VIX and NIFTY Option Chain Regime Telemetry", dependencies=[Depends(require_api_access("read:signals"))])
+async def get_market_regime():
+    """Return live India VIX, NIFTY PCR, Max Pain, and ATM OI buildup from Upstox V2."""
+    from intelligence.options_regime_agent import fetch_live_options_regime
+
+    return await fetch_live_options_regime()
+
+
 @router.get("/{thesis_id}", summary="Get trade thesis detail", dependencies=[Depends(require_api_access("read:signals"))])
 async def get_thesis(thesis_id: str):
     """Return full journal thesis matches plus live multi-model AI thesis if thesis_id maps to an NSE ticker."""

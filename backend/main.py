@@ -79,8 +79,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 )
                 try:
                     from api.routes.signals import list_signals
+                    from intelligence.options_regime_agent import fetch_live_options_regime
 
-                    await asyncio.wait_for(list_signals(), timeout=12.0)
+                    await asyncio.wait_for(
+                        asyncio.gather(list_signals(), fetch_live_options_regime(), return_exceptions=True),
+                        timeout=14.0,
+                    )
                 except Exception:
                     pass
                 logger.info("Quant warmup complete (Swing + PyTorch Conformal + Signals caches primed for Rs.%.0f)", equity)

@@ -1574,6 +1574,13 @@ async def refresh_daily_cache_from_upstox(days_back: int = 60, full_refresh: boo
         tmp = DAILY_CACHE_PATH.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(cache), encoding="utf-8")
         tmp.replace(DAILY_CACHE_PATH)
+        if "PYTEST_CURRENT_TEST" not in os.environ:
+            try:
+                from services.parquet_store import save_universe_parquet
+
+                save_universe_parquet(cache, interval="daily")
+            except Exception:
+                pass
 
     return {
         "status": "ok" if updated_symbols > 0 else "no_updates",

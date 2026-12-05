@@ -149,6 +149,12 @@ def clear_market_data_caches() -> None:
     """Clear in-memory short-TTL quote and candle caches."""
     _LIVE_QUOTE_CACHE.clear()
     _CANDLE_CACHE.clear()
+    try:
+        from intelligence.options_regime_agent import _OPTIONS_CACHE
+
+        _OPTIONS_CACHE.clear()
+    except Exception:
+        pass
 
 
 @asynccontextmanager
@@ -445,20 +451,37 @@ async def get_live_quote(symbol: str) -> Dict[str, Any]:
     if not ltp_val:
         ltp_val = ohlc.get("close", 0.0)
 
+    depth = quote_data.get("depth") or {}
+    buy_levels = depth.get("buy") or []
+    sell_levels = depth.get("sell") or []
+    depth_bid_qty = sum(float(lvl.get("quantity") or 0.0) for lvl in buy_levels if isinstance(lvl, dict))
+    depth_ask_qty = sum(float(lvl.get("quantity") or 0.0) for lvl in sell_levels if isinstance(lvl, dict))
+    bid_qty = depth_bid_qty if depth_bid_qty > 0 else float(quote_data.get("total_buy_quantity") or 0.0)
+    ask_qty = depth_ask_qty if depth_ask_qty > 0 else float(quote_data.get("total_sell_quantity") or 0.0)
+    best_bid = float(buy_levels[0].get("price") or 0.0) if (buy_levels and isinstance(buy_levels[0], dict)) else 0.0
+    best_ask = float(sell_levels[0].get("price") or 0.0) if (sell_levels and isinstance(sell_levels[0], dict)) else 0.0
+    imb_total = bid_qty + ask_qty
+    ob_imbalance = round(max(-1.0, min(1.0, (bid_qty - ask_qty) / imb_total)), 6) if imb_total > 0 else 0.0
+
     out = {
-        "symbol":         symbol,
-        "instrument_key": instrument_key,
-        "ltp":            float(ltp_val or 0.0),
-        "open":           ohlc.get("open", 0.0),
-        "high":           ohlc.get("high", 0.0),
-        "low":            ohlc.get("low", 0.0),
-        "close":          ohlc.get("close", 0.0),
-        "volume":         quote_data.get("volume", 0),
-        "avg_price":      quote_data.get("average_price", 0.0),
-        "upper_circuit":  quote_data.get("upper_circuit_limit", 0.0),
-        "lower_circuit":  quote_data.get("lower_circuit_limit", 0.0),
-        "timestamp":      datetime.now(timezone.utc).isoformat(),
-        "source":         "Upstox Official API (Real-time NSE)",
+        "symbol":               symbol,
+        "instrument_key":       instrument_key,
+        "ltp":                  float(ltp_val or 0.0),
+        "open":                 ohlc.get("open", 0.0),
+        "high":                 ohlc.get("high", 0.0),
+        "low":                  ohlc.get("low", 0.0),
+        "close":                ohlc.get("close", 0.0),
+        "volume":               quote_data.get("volume", 0),
+        "avg_price":            quote_data.get("average_price", 0.0),
+        "best_bid":             best_bid,
+        "best_ask":             best_ask,
+        "bid_qty":              bid_qty,
+        "ask_qty":              ask_qty,
+        "order_book_imbalance": ob_imbalance,
+        "upper_circuit":        quote_data.get("upper_circuit_limit", 0.0),
+        "lower_circuit":        quote_data.get("lower_circuit_limit", 0.0),
+        "timestamp":            datetime.now(timezone.utc).isoformat(),
+        "source":               "Upstox Official API (Real-time NSE)",
     }
     if use_cache:
         if len(_LIVE_QUOTE_CACHE) > 256:
