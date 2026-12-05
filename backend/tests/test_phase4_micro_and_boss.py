@@ -204,3 +204,37 @@ def test_meta_agent_snapshots_microstructure_artifacts(tmp_path) -> None:
     assert micro_info["healthy"] is True
     assert micro_info["holdout_confident_dir_win_rate_pct"] == 60.0
 
+
+def test_news_sentiment_neutral_and_linking_into_readiness_and_oracle() -> None:
+    from intelligence.ai_debate import AIDebateEngine
+    from intelligence.readiness import get_readiness_snapshot
+
+    eng = AIDebateEngine()
+    # Unrecognized generic SEO title must NOT falsely become -1.0 BEARISH in sentiment aggregation
+    generic = eng.score_headlines_sentiment([
+        {"headline": "Reliance Industries Stock Forecast & Analyst Predictions - Simply Wall St"},
+    ])
+    assert generic["sentiment"] == "NEUTRAL"
+    assert generic["score"] == 0.0
+    assert generic["hard_veto"] is False
+
+    # Material positive catalyst + mixed headline must aggregate positively
+    bull = eng.score_headlines_sentiment([
+        {"headline": "Company beats estimates as profit jumps on order win"},
+        {"headline": "Weekly market outlook commentary"},
+    ])
+    assert bull["sentiment"] == "POSITIVE"
+    assert bull["score"] > 0.30
+
+    # Hard risk veto headline must score strongly negative and set hard_veto=True
+    veto = eng.score_headlines_sentiment([
+        {"headline": "SEBI opens investigation into accounting fraud"},
+    ])
+    assert veto["sentiment"] == "NEGATIVE"
+    assert veto["hard_veto"] is True
+    assert veto["score"] < -0.5
+
+    snap = get_readiness_snapshot()
+    assert "microstructure_model_trained" in snap["checks"]
+    assert "monte_carlo_stress_passed" in snap["checks"]
+

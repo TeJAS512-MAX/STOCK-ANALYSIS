@@ -771,7 +771,19 @@ class AITradingEngine:
                 )
                 return summary
 
-        # ── Step B: Score Universe & Allocate Scheduled Tranche ──────────────────
+        # ── Step B: Stress Gate + Score Universe & Allocate Scheduled Tranche ─────
+        if "PYTEST_CURRENT_TEST" not in os.environ:
+            try:
+                stress_rep_p = Path(__file__).parent.parent / "data" / "monte_carlo_stress_report.json"
+                if stress_rep_p.is_file():
+                    stress_rep = json.loads(stress_rep_p.read_text(encoding="utf-8"))
+                    if stress_rep.get("stress_gate_passed") is False:
+                        summary["skipped_reason"] = "monte_carlo_stress_gate_failed"
+                        self.add_log("WARN", "[STRESS GATE VETO] 10k Monte Carlo P(>20% DD) failed; halting new Swing allocations.")
+                        return summary
+            except Exception:
+                pass
+
         scored = await asyncio.to_thread(score_latest_swing_universe, capital=equity)
         if scored.get("status") != "ok":
             summary["skipped_reason"] = f"score_status={scored.get('status')}"
@@ -1015,11 +1027,21 @@ class AITradingEngine:
             if "PYTEST_CURRENT_TEST" not in os.environ:
                 try:
                     import pandas as pd
+                    from intelligence.feature_store import live_feature_store
                     from intelligence.ml_filter import ml_filter
                     from services.providers.upstox_market_data import compute_features
 
                     live_f = await compute_features(sym, interval="30m")
                     sym_features = {**live_f, **sym_features}
+                    live_feature_store.update({
+                        "symbol": sym,
+                        "timestamp": str(q.get("timestamp") or now_dt.isoformat()),
+                        "ltp": exec_price,
+                        "bid_qty": float(q.get("bid_qty") or 0.0),
+                        "ask_qty": float(q.get("ask_qty") or 0.0),
+                        "order_book_imbalance": float(q.get("order_book_imbalance") or 0.0),
+                        "volume": float(q.get("volume") or 0.0),
+                    })
                     if getattr(ml_filter, "is_loaded", False):
                         probs = ml_filter.predict_batch(pd.DataFrame([{**live_f, "direction": 1.0}]))
                         if len(probs):
@@ -1091,6 +1113,39 @@ class AITradingEngine:
                 self.add_log("INFO", f"[SWING ENSEMBLE/LLM] Skipped {sym}: {'; '.join(swing_consensus['reasons']) or 'NO_TRADE'}")
                 continue
 
+            boss_res: Dict[str, Any] = {}
+            if "PYTEST_CURRENT_TEST" not in os.environ:
+                try:
+                    from intelligence.boss_agent import evaluate_symbol_boss
+
+                    boss_res = await asyncio.wait_for(
+                        evaluate_symbol_boss(
+                            sym,
+                            capital=equity,
+                            preloaded={
+                                "quote": q,
+                                "swing_data": scored,
+                                "options_data": self._latest_market_regime,
+                            },
+                        ),
+                        timeout=6.0,
+                    )
+                    b_news = (boss_res.get("specialists") or {}).get("news_sentiment") or {}
+                    b_micro = (boss_res.get("specialists") or {}).get("microstructure") or {}
+                    b_fusion = boss_res.get("fusion") or {}
+                    if b_news.get("hard_veto"):
+                        summary["skipped_veto"].append(sym)
+                        self.add_log("WARN", f"[BOSS NEWS VETO] Skipped {sym}: adverse news catalyst flagged.")
+                        continue
+                    if b_fusion.get("disagreement_detected") and b_micro.get("signal") == "SELL" and qty > 1:
+                        qty = max(1, qty // 2)
+                        self.add_log(
+                            "INFO",
+                            f"[BOSS CONFLICT GUARD] {sym}: Micro30m SELL disagrees with Swing LONG; halved qty to {qty}.",
+                        )
+                except Exception:
+                    boss_res = {}
+
             order_res = await broker.place_order(
                 ticker=sym,
                 direction="BUY",
@@ -1108,6 +1163,8 @@ class AITradingEngine:
                     "suggested_qty": qty,
                     "suggested_budget_inr": round(float(order_res.get("notional") or exec_price * qty), 2),
                     "ml_probability": real_ml_prob,
+                    "boss_fusion": boss_res.get("fusion") if boss_res else None,
+                    "microstructure": (boss_res.get("specialists") or {}).get("microstructure") if boss_res else None,
                 }
                 self._entry_contexts[sym] = {
                     "predicted_swing_pct": rec.get("predicted_15d_net_pct"),
@@ -1306,13 +1363,60 @@ class AITradingEngine:
                 decision_price = best.get("ltp", 0)
                 simulated_fill_price = decision_price * (1.0005 if best["candidate_direction"] == "LONG" else 0.9995)
 
+                # Phase 1 FeatureStore + Phase 4A Microstructure + Phase 4B BossAgent intraday cross-check
+                intraday_boss: Dict[str, Any] = {}
+                try:
+                    from intelligence.boss_agent import fuse_specialist_signals
+                    from intelligence.feature_store import live_feature_store
+                    from intelligence.microstructure_agent import microstructure_agent
+
+                    sym_i = best["symbol"]
+                    if "PYTEST_CURRENT_TEST" not in os.environ:
+                        live_feature_store.update({
+                            "symbol": sym_i,
+                            "timestamp": processing_end_time.isoformat(),
+                            "ltp": float(decision_price or 0.0),
+                            "volume": float(best.get("volume") or 0.0),
+                        })
+                    micro_feat_i = live_feature_store.get_feature_dict(sym_i) or best
+                    seq_df_i = live_feature_store.get_features(sym_i)
+                    micro_i = microstructure_agent.predict(micro_feat_i, sequence_df=seq_df_i if not seq_df_i.empty else None)
+                    t_sign = 1.0 if best["candidate_direction"] == "LONG" else -1.0
+                    opt_s = float((self._latest_market_regime or {}).get("options_score") or 0.0)
+                    news_s = float(analysis.get("impact_score") or 0.0) * (1.0 if analysis.get("sentiment_label") == "POSITIVE" else (-1.0 if analysis.get("sentiment_label") == "NEGATIVE" else 0.0))
+                    intraday_boss = {
+                        "microstructure": micro_i,
+                        "fusion": fuse_specialist_signals(
+                            micro_score=float(micro_i.get("micro_score", 0.0)),
+                            trend_score=t_sign * min(1.0, float(best.get("opportunity_score", 50.0)) / 100.0),
+                            news_score=news_s,
+                            options_score=opt_s,
+                            execution_cost=0.15,
+                            confidence=max(0.5, float(prob)),
+                        ),
+                    }
+                except Exception:
+                    intraday_boss = {}
+
                 effective_decision = analysis["final_decision"] if consensus["approved"] else "NO_TRADE"
+                if (
+                    effective_decision != "NO_TRADE"
+                    and intraday_boss
+                    and best["candidate_direction"] == "LONG"
+                    and intraday_boss["microstructure"].get("signal") == "SELL"
+                    and float(intraday_boss["microstructure"].get("confidence", 0.0)) >= 0.56
+                ):
+                    effective_decision = "NO_TRADE"
+                    self.add_log("WARN", f"[INTRADAY MICRO VETO] {best['symbol']} LONG vetoed by Microstructure SELL.")
+
                 self.trade_journal.insert(0, {
                     "timestamp": processing_end_time.isoformat(),
                     "market_mode": self.market_mode,
                     "symbol": best["symbol"],
                     "technical_score": best.get("opportunity_score", 0),
                     "ml_probability": prob,
+                    "boss_consensus": intraday_boss.get("fusion") if intraday_boss else None,
+                    "microstructure": intraday_boss.get("microstructure") if intraday_boss else None,
                     "event_headline": ev_to_analyze.get("headline", "NO_CATALYST"),
                     "event_source": ev_to_analyze.get("source", "NONE"),
                     "analysis": analysis,

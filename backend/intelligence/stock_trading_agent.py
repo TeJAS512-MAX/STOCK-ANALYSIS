@@ -187,9 +187,13 @@ class StockTradingAgent:
         deep_map = await asyncio.to_thread(predict_deep_swing_for_universe)
         dq = deep_map.get(oracle["symbol"])
         cf = self.compute_counterfactual(oracle, dq)
+        models = oracle.get("models") or {}
         return {
             "oracle": oracle,
             "deep_quant_pytorch": dq,
+            "microstructure_30m": models.get("microstructure_30m"),
+            "options_regime": models.get("options_regime"),
+            "boss_consensus": models.get("boss_consensus"),
             "counterfactual": cf,
         }
 

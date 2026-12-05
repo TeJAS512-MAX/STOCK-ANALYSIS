@@ -138,14 +138,23 @@ def fuse_specialist_signals(
     }
 
 
-async def evaluate_symbol_boss(symbol: str, capital: float = 50_000.0) -> Dict[str, Any]:
+async def evaluate_symbol_boss(
+    symbol: str,
+    capital: float = 50_000.0,
+    *,
+    preloaded: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """
     Gather live outputs from all specialized agents for `symbol` and compute
-    the BossAgent consensus telemetry payload.
+    the BossAgent consensus telemetry payload. Accepts optional `preloaded`
+    dict (`quote`, `candles_30m`, `swing_data`, `deep_map`, `options_data`)
+    so BotEngine & Chatbot can invoke BossAgent with zero duplicate network I/O.
     """
     from trading.bot_engine import engine
     from intelligence.ai_debate import ai_debate_engine
     from intelligence.deep_quant_net import predict_deep_swing_for_universe
+    from intelligence.event_radar import event_radar
+    from intelligence.feature_store import live_feature_store
     from intelligence.microstructure_agent import build_microstructure_frame, microstructure_agent
     from intelligence.options_regime_agent import fetch_live_options_regime
     from intelligence.swing_alpha import score_latest_swing_universe
@@ -163,9 +172,13 @@ async def evaluate_symbol_boss(symbol: str, capital: float = 50_000.0) -> Dict[s
     if not sym:
         raise ValueError("symbol must not be empty")
 
+    pre = preloaded or {}
+
     async def _fetch_quote_and_candles():
-        quote_task = get_live_quote(sym)
-        candles_task = get_candles(sym, interval="30m", days_back=15)
+        if "quote" in pre and "candles_30m" in pre:
+            return pre["quote"], pre["candles_30m"]
+        quote_task = asyncio.sleep(0, result=pre["quote"]) if "quote" in pre else get_live_quote(sym)
+        candles_task = asyncio.sleep(0, result=pre["candles_30m"]) if "candles_30m" in pre else get_candles(sym, interval="30m", days_back=15)
         quote_res, candles_res = await asyncio.gather(quote_task, candles_task, return_exceptions=True)
         return (
             quote_res if not isinstance(quote_res, Exception) else {"ltp": 0.0, "order_book_imbalance": 0.0, "error": str(quote_res)},
@@ -173,17 +186,17 @@ async def evaluate_symbol_boss(symbol: str, capital: float = 50_000.0) -> Dict[s
         )
 
     async def _fetch_swing_and_deep():
-        swing_res, deep_res = await asyncio.gather(
-            asyncio.to_thread(score_latest_swing_universe, capital=capital),
-            asyncio.to_thread(predict_deep_swing_for_universe),
-            return_exceptions=True,
-        )
+        swing_task = asyncio.sleep(0, result=pre["swing_data"]) if "swing_data" in pre else asyncio.to_thread(score_latest_swing_universe, capital=capital)
+        deep_task = asyncio.sleep(0, result=pre["deep_map"]) if "deep_map" in pre else asyncio.to_thread(predict_deep_swing_for_universe)
+        swing_res, deep_res = await asyncio.gather(swing_task, deep_task, return_exceptions=True)
         return (
             swing_res if not isinstance(swing_res, Exception) else {"status": "error", "error": str(swing_res), "all_ranked": []},
             deep_res if not isinstance(deep_res, Exception) else {},
         )
 
     async def _fetch_options():
+        if "options_data" in pre:
+            return pre["options_data"]
         try:
             return await fetch_live_options_regime()
         except Exception as exc:
@@ -191,34 +204,19 @@ async def evaluate_symbol_boss(symbol: str, capital: float = 50_000.0) -> Dict[s
 
     async def _fetch_news():
         try:
-            items = await asyncio.to_thread(ai_debate_engine.fetch_live_headlines, sym, 3)
-            if not items:
-                return {"score": 0.0, "sentiment": "NEUTRAL", "headline": "No recent RSS catalyst", "headlines_count": 0}
-            top = items[0]
-            headline = str(top.get("title") or top.get("headline") or "").strip()
-            analysis = await asyncio.to_thread(
-                ai_debate_engine.analyze_event,
-                {"headline": headline, "symbol": sym, "source": top.get("source", "RSS")},
-                {"symbol": sym},
+            rss_items, radar_events = await asyncio.gather(
+                asyncio.to_thread(ai_debate_engine.fetch_live_headlines, sym, 6),
+                asyncio.to_thread(event_radar.fetch_recent_events, sym, False),
+                return_exceptions=True,
             )
-            sent_label = str(analysis.get("sentiment_label") or "NEUTRAL").upper()
-            impact = float(analysis.get("impact_score") or 5.0)
-            mag = min(1.0, max(0.15, impact / 10.0))
-            if "BULL" in sent_label or "POS" in sent_label:
-                n_score = mag
-            elif "BEAR" in sent_label or "NEG" in sent_label:
-                n_score = -mag
-            else:
-                n_score = 0.0
-            return {
-                "score": round(n_score, 4),
-                "sentiment": sent_label,
-                "impact_score": impact,
-                "headline": headline,
-                "headlines_count": len(items),
-            }
+            combined: list[dict[str, Any]] = []
+            if not isinstance(radar_events, Exception) and radar_events:
+                combined.extend(radar_events[:3])
+            if not isinstance(rss_items, Exception) and rss_items:
+                combined.extend(rss_items[:6])
+            return ai_debate_engine.score_headlines_sentiment(combined, symbol=sym)
         except Exception as exc:
-            return {"score": 0.0, "sentiment": "NEUTRAL", "headline": f"RSS fallback ({exc})", "headlines_count": 0}
+            return {"score": 0.0, "sentiment": "NEUTRAL", "headline": f"RSS fallback ({exc})", "headlines_count": 0, "material_count": 0, "hard_veto": False}
 
     (quote, candles_30m), (swing_data, deep_map), options_data, news_data = await asyncio.gather(
         _fetch_quote_and_candles(),
@@ -234,7 +232,7 @@ async def evaluate_symbol_boss(symbol: str, capital: float = 50_000.0) -> Dict[s
         except Exception as exc:
             logger.debug("Parquet 30m fallback skipped for %s: %s", sym, exc)
 
-    # 1. Microstructure inference
+    # 1. Sync Phase 1 FeatureStore & run Phase 4A Microstructure inference
     micro_out = {
         "prob_down": 0.3333,
         "prob_neutral": 0.3334,
@@ -245,7 +243,29 @@ async def evaluate_symbol_boss(symbol: str, capital: float = 50_000.0) -> Dict[s
         "model_loaded": False,
     }
     if candles_30m:
-        frame = build_microstructure_frame(candles_30m, include_targets=False)
+        if "PYTEST_CURRENT_TEST" not in os.environ:
+            try:
+                live_feature_store.load_candles(sym, candles_30m)
+                if float(quote.get("ltp") or 0.0) > 0:
+                    live_feature_store.update({
+                        "symbol": sym,
+                        "timestamp": quote.get("timestamp") or candles_30m[-1].get("timestamp", ""),
+                        "ltp": float(quote.get("ltp") or 0.0),
+                        "bid_qty": float(quote.get("bid_qty") or 0.0),
+                        "ask_qty": float(quote.get("ask_qty") or 0.0),
+                        "order_book_imbalance": float(quote.get("order_book_imbalance") or 0.0),
+                        "volume": float(candles_30m[-1].get("volume") or 0.0),
+                    })
+            except Exception as fs_exc:
+                logger.debug("FeatureStore sync skipped for %s: %s", sym, fs_exc)
+
+        mkt_1, mkt_5 = live_feature_store._market_return_snapshot(sym)
+        frame = build_microstructure_frame(
+            candles_30m,
+            include_targets=False,
+            market_ret_1=mkt_1,
+            market_ret_5=mkt_5,
+        )
         if not frame.empty:
             latest_feat = frame.iloc[-1].to_dict()
             if "order_book_imbalance" in quote and quote.get("order_book_imbalance") is not None:

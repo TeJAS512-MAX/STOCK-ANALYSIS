@@ -552,15 +552,71 @@ async def answer_stock_question(
         "holding_horizon": holding_horizon,
     }
 
+    # BossAgent + Phase 4A Microstructure + Phase 1 Options Regime unified synthesis
+    boss_eval: Dict[str, Any] = {}
+    if "PYTEST_CURRENT_TEST" not in os.environ:
+        try:
+            from intelligence.boss_agent import evaluate_symbol_boss
+
+            boss_eval = await asyncio.wait_for(
+                evaluate_symbol_boss(
+                    resolved_sym,
+                    capital=capital,
+                    preloaded={
+                        "quote": quote,
+                        "swing_data": swing_scored,
+                        "deep_map": deep_all,
+                    },
+                ),
+                timeout=6.0,
+            )
+        except Exception:
+            boss_eval = {}
+    else:
+        try:
+            from intelligence.boss_agent import fuse_specialist_signals
+
+            swing_u = max(-1.0, min(1.0, float(pred_15d_net or 0.0) / 4.0))
+            boss_eval = {
+                "fusion": fuse_specialist_signals(
+                    micro_score=0.0,
+                    trend_score=swing_u,
+                    news_score=0.0,
+                    options_score=0.0,
+                    execution_cost=0.15,
+                    confidence=0.72,
+                ),
+                "specialists": {},
+            }
+        except Exception:
+            boss_eval = {}
+
+    boss_fusion = boss_eval.get("fusion") or {}
+    boss_specialists = boss_eval.get("specialists") or {}
+
     swing_str = f"+{pred_15d_net:.2f}% net (#{swing_rank}/{len(all_ranked)})" if swing_entry else "unranked"
     ml_str = f"{raw_ml_prob * 100:.1f}% (threshold {ml_threshold * 100:.0f}%)" if raw_ml_prob is not None else "N/A"
+    boss_micro = boss_specialists.get("microstructure") or {}
+    boss_opt = boss_specialists.get("options_regime") or {}
+    boss_line = ""
+    if boss_fusion:
+        boss_line = (
+            f" | BossAgent: {boss_fusion.get('decision', 'HOLD')} "
+            f"(score {float(boss_fusion.get('final_score', 0.0)):+.3f}, conf {float(boss_fusion.get('confidence', 0.0))*100:.0f}%)"
+        )
+        if boss_micro:
+            boss_line += f" | Micro30m: {boss_micro.get('signal', 'HOLD')} ({float(boss_micro.get('score', 0.0)):+.2f})"
+        if boss_opt.get("india_vix") is not None:
+            boss_line += f" | VIX {float(boss_opt['india_vix']):.2f} ({boss_opt.get('vix_regime', 'NORMAL')})"
+
     deterministic_answer = (
         f"Verdict for {resolved_sym} ({ex_u}): {action} via {strategy_label}. "
         f"Reference Price Rs.{ltp:.2f} | Entry Rs.{levels['entry_price_inr']:.2f} | "
         f"Stop-Loss Rs.{levels['stop_loss_inr']:.2f} | Target Rs.{levels['target_price_inr']:.2f} "
         f"(R:R {rr_ratio:.2f}x, Qty {qty}, Est Capital Rs.{levels['suggested_capital_inr']:.2f}). "
         f"15d Swing Forecast: {swing_str} | Intraday ML Tribunal: {ml_str} | "
-        f"RSI14={float(features.get('rsi', 50)):.1f}, MACD Hist={float(features.get('macd_hist', 0)):+.2f}, BB %B={float(features.get('bb_pct_b', 0.5)):.2f}."
+        f"RSI14={float(features.get('rsi', 50)):.1f}, MACD Hist={float(features.get('macd_hist', 0)):+.2f}, BB %B={float(features.get('bb_pct_b', 0.5)):.2f}"
+        f"{boss_line}."
     )
     if auto_selected and top_picks:
         deterministic_answer = f"[Top Swing Pick Selected] {deterministic_answer}"
@@ -581,6 +637,9 @@ async def answer_stock_question(
         "bb_pct_b": round(float(features.get("bb_pct_b", 0.5)), 3),
         "nifty_above_sma200": swing_scored.get("nifty_above_sma200"),
         "deep_quant_pytorch": deep_entry or None,
+        "microstructure_30m": boss_micro or None,
+        "options_regime": boss_opt or None,
+        "boss_consensus": boss_fusion or None,
         "online_learning": online_adj,
         "ensemble": consensus,
         "news_headline": ev.get("headline", "NO_CATALYST"),
@@ -648,6 +707,9 @@ async def answer_stock_question(
             },
             "daily_direction": daily_status,
             "deep_quant_pytorch": deep_entry or None,
+            "microstructure_30m": boss_micro or None,
+            "options_regime": boss_opt or None,
+            "boss_consensus": boss_fusion or None,
             "online_learning": online_adj,
             "news_debate": {
                 "headline": ev.get("headline", "NO_CATALYST"),

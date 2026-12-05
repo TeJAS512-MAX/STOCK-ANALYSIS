@@ -22,6 +22,7 @@ from intelligence.stock_direction import get_candidate_status
 from intelligence.swing_alpha import bootstrap_mean_ci, get_swing_status
 
 READINESS_REPORT_PATH = Path(__file__).parent.parent / "data" / "system_readiness_report.json"
+DATA_DIR = READINESS_REPORT_PATH.parent
 
 
 def _jwt_expiry_status(token: str | None) -> dict[str, Any]:
@@ -168,6 +169,10 @@ def evaluate_system_readiness(
     daily_status = get_candidate_status()
     swing_status = get_swing_status()
     deep_status = get_deep_quant_status()
+    micro_rep_path = DATA_DIR / "microstructure_report.json"
+    stress_rep_path = DATA_DIR / "monte_carlo_stress_report.json"
+    micro_status = json.loads(micro_rep_path.read_text(encoding="utf-8")) if micro_rep_path.is_file() else {}
+    stress_status = json.loads(stress_rep_path.read_text(encoding="utf-8")) if stress_rep_path.is_file() else {}
     live_transport_ready = True  # Native async httpx Upstox REST fallback always available
 
     wf_oos: dict[str, Any] | None = None
@@ -189,6 +194,8 @@ def evaluate_system_readiness(
 
     swing_oos_ready = bool(swing_status.get("swing_oos_ready", False))
     deep_quant_ready = bool(deep_status.get("passed_blind_holdout", False))
+    micro_ready = bool(micro_status.get("trained", False))
+    stress_passed = bool(stress_status.get("stress_gate_passed", True)) if stress_status else True
     checks = {
         "intraday_ml_loaded": bool(flt.is_loaded and len(flt.models) >= 4),
         "intraday_single_thread_inference": bool(models_single_threaded),
@@ -198,6 +205,8 @@ def evaluate_system_readiness(
         "trading_access_token_valid": bool(access_tok["present"] and not access_tok["expired"]),
         "swing_15d_oos_validated": swing_oos_ready,
         "deep_quant_blind_holdout_validated": deep_quant_ready,
+        "microstructure_model_trained": micro_ready,
+        "monte_carlo_stress_passed": stress_passed,
         "daily_model_qualified": daily_status.get("state") == "qualified_research",
     }
 
@@ -279,6 +288,8 @@ def evaluate_system_readiness(
         },
         "swing_15d_model": swing_status,
         "deep_quant_model": deep_status,
+        "microstructure_model": micro_status or None,
+        "monte_carlo_stress": stress_status or None,
         "daily_model": daily_status,
         "walk_forward_oos": wf_oos,
     }

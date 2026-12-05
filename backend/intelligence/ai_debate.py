@@ -33,14 +33,27 @@ POSITIVE_CATALYST_TERMS = (
     ("strong q", 0.25),
     ("net profit rises", 0.30),
     ("profit jumps", 0.30),
+    ("profit rises", 0.28),
+    ("revenue rises", 0.25),
+    ("revenue jumps", 0.25),
+    ("surges", 0.25),
+    ("rallies", 0.22),
+    ("bagged", 0.25),
+    ("wins order", 0.30),
+    ("record high", 0.25),
+    ("target raised", 0.25),
+    ("outperform", 0.22),
 )
 
 NEGATIVE_CATALYST_TERMS = (
     ("misses estimates", -0.40),
     ("missed estimates", -0.40),
     ("profit drops", -0.35),
+    ("profit falls", -0.35),
+    ("loss widens", -0.40),
     ("net loss", -0.40),
     ("margin contraction", -0.30),
+    ("margin pressure", -0.28),
     ("nim contracts", -0.30),
     ("sebi penalty", -0.45),
     ("rbi ban", -0.50),
@@ -49,6 +62,9 @@ NEGATIVE_CATALYST_TERMS = (
     ("default", -0.50),
     ("downgrade", -0.30),
     ("downgraded", -0.30),
+    ("target cut", -0.28),
+    ("slumps", -0.30),
+    ("plunges", -0.35),
     ("promoter pledge", -0.28),
     ("warning letter", -0.40),
     ("recall", -0.30),
@@ -753,7 +769,21 @@ class AIDebateEngine:
                 matched_neg.append(phrase)
 
         if not matched_pos and not matched_neg:
-            return self._no_trade_result("No supported catalyst classification matched the headline.")
+            return {
+                "what_changed": "No material directional catalyst matched the headline.",
+                "is_material": False,
+                "expectation_gap": "LOW",
+                "priced_in": "UNKNOWN",
+                "bull_case": "No adverse catalyst flagged; rely on quantitative trend & risk filters.",
+                "bear_case": "No verified fundamental catalyst supporting directional re-rating.",
+                "invalidation_risk": "Unclassified headline fails deterministic catalyst gate.",
+                "meta_confidence": 0.0,
+                "quant_alignment": "NEUTRAL",
+                "sentiment_label": "NEUTRAL",
+                "impact_score": 0.0,
+                "edge_exceeds_costs": False,
+                "final_decision": "NO_TRADE",
+            }
 
         score = max(-1.0, min(1.0, score))
         sentiment = "POSITIVE" if score >= 0.15 else ("NEGATIVE" if score <= -0.15 else "NEUTRAL")
@@ -935,6 +965,81 @@ class AIDebateEngine:
         if hasattr(self, "_live_news_ts"):
             self._live_news_ts[symbol] = now
         return headline
+
+    def score_headlines_sentiment(
+        self,
+        headlines: List[Dict[str, Any]],
+        symbol: str = "",
+    ) -> Dict[str, Any]:
+        """Aggregate multi-headline catalyst sentiment in [-1.0, +1.0] without NEUTRAL bias."""
+        if not headlines:
+            return {
+                "score": 0.0,
+                "sentiment": "NEUTRAL",
+                "impact_score": 0.0,
+                "headline": "No recent RSS catalyst",
+                "headlines_count": 0,
+                "material_count": 0,
+                "hard_veto": False,
+            }
+
+        scores: list[float] = []
+        veto_hit = False
+        top_headline = ""
+        material_hits = 0
+
+        for item in headlines[:8]:
+            hl = str(item.get("headline") or item.get("title") or "").strip()
+            if not hl:
+                continue
+            if not top_headline:
+                top_headline = hl
+            if self._hard_veto_reason(hl):
+                veto_hit = True
+                scores.append(-0.85)
+                material_hits += 1
+                continue
+
+            low = hl.lower()
+            s = 0.0
+            matched = False
+            for phrase, weight in POSITIVE_CATALYST_TERMS:
+                if phrase in low:
+                    s += weight
+                    matched = True
+            for phrase, weight in NEGATIVE_CATALYST_TERMS:
+                if phrase in low:
+                    s += weight
+                    matched = True
+            if matched:
+                material_hits += 1
+            scores.append(max(-1.0, min(1.0, s)))
+
+        if not scores:
+            return {
+                "score": 0.0,
+                "sentiment": "NEUTRAL",
+                "impact_score": 0.0,
+                "headline": "No recent RSS catalyst",
+                "headlines_count": 0,
+                "material_count": 0,
+                "hard_veto": False,
+            }
+
+        # Weight recent & material headlines cleanly without letting generic neutral titles drag a strong catalyst to 0
+        mat_scores = [x for x in scores if abs(x) > 1e-6]
+        mean_score = float(sum(mat_scores) / len(mat_scores)) if mat_scores else 0.0
+        mean_score = round(max(-1.0, min(1.0, mean_score)), 4)
+        label = "POSITIVE" if mean_score >= 0.15 else ("NEGATIVE" if mean_score <= -0.15 else "NEUTRAL")
+        return {
+            "score": mean_score,
+            "sentiment": label,
+            "impact_score": round(abs(mean_score), 4),
+            "headline": top_headline,
+            "headlines_count": len(scores),
+            "material_count": material_hits,
+            "hard_veto": veto_hit,
+        }
 
     def analyze_event(
         self,

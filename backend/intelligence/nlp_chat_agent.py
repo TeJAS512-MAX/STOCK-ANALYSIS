@@ -237,6 +237,16 @@ def _compose_deterministic_chat_reply(
                 f"**90% Conformal Band:** `[{dq['conformal_low_90_pct']:+.2f}%, {dq['conformal_high_90_pct']:+.2f}%]` "
                 f"(width {dq['conformal_width_90_pct']}%, abstain={dq['uncertainty_abstain']})"
             )
+        boss_c = (o.get("models") or {}).get("boss_consensus") or {}
+        micro_c = (o.get("models") or {}).get("microstructure_30m") or {}
+        opt_c = (o.get("models") or {}).get("options_regime") or {}
+        if boss_c:
+            lines.append(
+                f"- **BossAgent Multi-Specialist Fusion:** `{boss_c.get('decision', 'HOLD')}` (score `{float(boss_c.get('final_score', 0.0)):+.3f}`, "
+                f"conf {float(boss_c.get('confidence', 0.0))*100:.0f}%) | "
+                f"**Microstructure 30m:** `{micro_c.get('signal', 'HOLD')}` ({float(micro_c.get('score', 0.0)):+.2f})"
+                + (f" | **Options/VIX:** `{opt_c.get('india_vix')}` ({opt_c.get('vix_regime')}, PCR `{opt_c.get('pcr')}`)" if opt_c.get("india_vix") is not None else "")
+            )
 
     if "counterfactual" in results:
         cf = results["counterfactual"]
@@ -588,6 +598,9 @@ class TradingChatAgent:
                     "ensemble": oracle["ensemble"],
                     "swing_15d": oracle["models"]["swing_15d"],
                     "intraday_ml": oracle["models"]["intraday_ml"],
+                    "microstructure_30m": oracle["models"].get("microstructure_30m"),
+                    "options_regime": oracle["models"].get("options_regime"),
+                    "boss_consensus": oracle["models"].get("boss_consensus"),
                 }
                 cards["counterfactual"] = cf
                 results["counterfactual"] = cf
@@ -602,6 +615,9 @@ class TradingChatAgent:
                     "technicals": oracle["technicals"],
                     "swing_15d": oracle["models"]["swing_15d"],
                     "intraday_ml": oracle["models"]["intraday_ml"],
+                    "microstructure_30m": oracle["models"].get("microstructure_30m"),
+                    "options_regime": oracle["models"].get("options_regime"),
+                    "boss_consensus": oracle["models"].get("boss_consensus"),
                     "ensemble": oracle["ensemble"],
                     "deep_quant_pytorch": dq,
                     "counterfactual": cf,
@@ -801,7 +817,8 @@ class TradingChatAgent:
             "comparisons, and guidance, and you delegate all live stock analysis, quotes, model retraining, mistake "
             "auditing, and paper-trading execution to the Financial Stock & Trading AI Agent (Agent 1) via your backend tools: "
             "live Upstox quotes & real-time intraday bars, PyTorch TemporalAlphaPatchNet + 90% Conformal Uncertainty Intervals, "
-            "an 8/8 OOS-validated 15d CNC Swing Ensemble, a 7-model Intraday ML Tribunal, live Yahoo/EventRadar news, "
+            "an 8/8 OOS-validated 15d CNC Swing Ensemble, a 7-model Intraday ML Tribunal, Phase 4A 30m MicrostructureAgent (LGBM+XGB+LSTM), "
+            "Phase 1 live Options/VIX Regime Agent, hierarchical BossAgent consensus fusion, live RSS/EventRadar news, "
             "PaperBroker portfolio state, Fast Online Mistake Learner (get_learning_and_mistakes_report), OOS readiness gates, "
             "live Upstox model retraining (train_models_with_live_upstox_data), paper capital reset (reset_paper_portfolio), "
             "and autonomous live paper trading execution (execute_live_paper_trading_cycle).\n"
@@ -929,6 +946,9 @@ class TradingChatAgent:
                 "ensemble": oracle["ensemble"],
                 "swing_15d": oracle["models"]["swing_15d"],
                 "intraday_ml": oracle["models"]["intraday_ml"],
+                "microstructure_30m": oracle["models"].get("microstructure_30m"),
+                "options_regime": oracle["models"].get("options_regime"),
+                "boss_consensus": oracle["models"].get("boss_consensus"),
             }
             if oracle.get("top_recommendations"):
                 results["top_picks"] = oracle["top_recommendations"]
