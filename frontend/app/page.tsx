@@ -31,6 +31,7 @@ import {
 import {
   LiquidStarBackdrop, HeroSlidesCarousel, MarketTickerTape, Sparkline, QuickOrderModal, CommandPaletteModal
 } from '@/components/market/HeroSlidesCarousel'
+import SpecialistsTelemetryStrip from '@/components/market/SpecialistsTelemetryStrip'
 
 const QUICK_NAV_ITEMS = [
   { id: 'bot', label: 'Agent 1 · Financial Stock & Trading AI' },
@@ -382,6 +383,11 @@ export default function DashboardPage() {
                   </div>
                 </div>
               </section>
+
+              <SpecialistsTelemetryStrip
+                selectedSymbol={selectedSymbol}
+                onQuickTrade={(sym) => setQuickTradeSymbol(sym)}
+              />
 
               <HeroSlidesCarousel
                 equity={portfolio.equity}

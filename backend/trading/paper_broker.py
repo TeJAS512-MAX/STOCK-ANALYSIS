@@ -32,6 +32,37 @@ settings = get_settings()
 
 IST_ZONE = zoneinfo.ZoneInfo("Asia/Kolkata")
 PAPER_STATE_PATH = Path(__file__).parent.parent / "data" / "paper_broker_state.json"
+TRADE_LOG_PATH: Optional[Path] = Path(__file__).parent.parent / "logs" / "trades.log"
+
+
+def _append_trade_log(order_record: Dict[str, Any]) -> None:
+    """Persist structured paper fill audit lines to logs/trades.log."""
+    target = TRADE_LOG_PATH
+    if target is None:
+        return
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "timestamp": order_record.get("filled_at") or datetime.now(timezone.utc).isoformat(),
+            "order_id": order_record.get("order_id"),
+            "symbol": order_record.get("ticker"),
+            "side": order_record.get("direction"),
+            "qty": order_record.get("quantity"),
+            "expected_price": order_record.get("requested_price"),
+            "fill_price": order_record.get("fill_price"),
+            "slippage_inr": order_record.get("slippage"),
+            "commission_inr": order_record.get("commission"),
+            "notional_inr": order_record.get("notional"),
+            "realized_pnl_inr": order_record.get("realized_pnl"),
+            "execution_algo": order_record.get("execution_algo"),
+            "vwap_slices": order_record.get("vwap_slices"),
+            "vwap_slice_qty": order_record.get("vwap_slice_qty"),
+            "delivery_cnc": order_record.get("delivery_cnc"),
+        }
+        with target.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, default=str) + "\n")
+    except OSError:
+        pass
 
 
 def default_paper_state_path() -> Optional[Path]:
@@ -384,6 +415,10 @@ class PaperBroker(BrokerProvider):
         else:
             self._total_brokerage += commission
 
+        vwap_slices = max(1, (int(quantity) + 499) // 500)
+        execution_algo = "VWAP_SLICED" if float(quantity) > 500.0 else "SINGLE_LIMIT"
+        vwap_slice_qty = round(float(quantity) / vwap_slices, 4) if vwap_slices > 1 else quantity
+
         order_record = {
             "order_id": order_id,
             "ticker": ticker,
@@ -399,6 +434,9 @@ class PaperBroker(BrokerProvider):
             "notional": round(notional, 2),
             "realized_pnl": round(realized_pnl, 2),
             "status": "FILLED",
+            "execution_algo": execution_algo,
+            "vwap_slices": vwap_slices,
+            "vwap_slice_qty": vwap_slice_qty,
             "submitted_at": now.isoformat(),
             "filled_at": now.isoformat(),
             "is_paper": True,
@@ -409,6 +447,7 @@ class PaperBroker(BrokerProvider):
         self._orders[order_id] = order_record
         self._fills.append(order_record)
         self._save_state()
+        _append_trade_log(order_record)
 
         audit(
             "PAPER_ORDER_FILLED",

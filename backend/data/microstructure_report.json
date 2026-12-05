@@ -1,0 +1,27 @@
+{
+  "status": "ok",
+  "trained": true,
+  "generated_at": "2026-12-05T14:03:08.353032+00:00",
+  "architecture": "70% LightGBM (3-class) + 30% PyTorch LSTM (30-bar causal window)",
+  "horizon_bars": 10,
+  "barrier_pct": 0.3,
+  "min_confidence": 0.6,
+  "total_samples": 180000,
+  "train_samples": 125999,
+  "validation_metrics": {
+    "samples": 26601,
+    "accuracy": 0.3394,
+    "macro_f1": 0.3397,
+    "log_loss": 1.0979,
+    "confident_signals": 7,
+    "confident_dir_win_rate_pct": 71.43
+  },
+  "holdout_test_metrics": {
+    "samples": 26600,
+    "accuracy": 0.3453,
+    "macro_f1": 0.3367,
+    "log_loss": 1.0968,
+    "confident_signals": 15,
+    "confident_dir_win_rate_pct": 60.0
+  }
+}

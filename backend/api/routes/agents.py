@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from api.deps import require_api_access
@@ -121,3 +121,24 @@ async def get_specialists_telemetry():
         "risk_telemetry": engine.risk_manager.get_metrics_summary(),
         "bot_performance": engine.get_performance_metrics(),
     }
+
+
+@router.get("/boss/{symbol}", summary="Evaluate Hierarchical BossAgent Signal Fusion for a Symbol", dependencies=[Depends(require_api_access("read:signals"))])
+async def get_boss_symbol_evaluation(symbol: str):
+    """Run live multi-specialist signal fusion (Microstructure + Swing + DeepQuant + Options + News + Cost)."""
+    from core.config import get_settings
+    from trading.bot_engine import engine
+    from intelligence.boss_agent import evaluate_symbol_boss
+
+    cap = float(getattr(get_settings(), "paper_trading_initial_capital", 50_000.0) or 50_000.0)
+    if getattr(engine, "broker", None) is not None:
+        try:
+            acct = await engine.broker.get_account()
+            cap = float(acct.get("equity") or acct.get("cash") or cap)
+        except Exception:
+            pass
+    try:
+        return await evaluate_symbol_boss(symbol=symbol, capital=cap)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+

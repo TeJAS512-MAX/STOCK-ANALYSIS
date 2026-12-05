@@ -109,6 +109,9 @@ def snapshot_model_artifacts(
         "swing_15d_report.json",
         "deep_quant_swing.pt",
         "deep_quant_swing_report.json",
+        "microstructure_lgbm.joblib",
+        "microstructure_lstm.pt",
+        "microstructure_report.json",
         "ml_model_ensemble_upstox_scaler.joblib",
         "ml_model_ensemble_upstox_meta.json",
     ]
@@ -131,7 +134,7 @@ def snapshot_model_artifacts(
 
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     write_header = not csv_path.is_file()
-    row_agents = ",".join(agents or ["swing_15d", "pytorch_deep_quant", "intraday_tribunal"])
+    row_agents = ",".join(agents or ["swing_15d", "pytorch_deep_quant", "microstructure_30m", "intraday_tribunal"])
     m_json = json.dumps(metrics or {}, sort_keys=True)
     with csv_path.open("a", encoding="utf-8", newline="") as fh:
         writer = csv.writer(fh)
@@ -164,6 +167,7 @@ def evaluate_agent_drift(
     root = data_dir or DATA_DIR
     swing_rep = _load_json_safe(root / "swing_15d_report.json")
     deep_rep = _load_json_safe(root / "deep_quant_swing_report.json")
+    micro_rep = _load_json_safe(root / "microstructure_report.json")
     intra_meta = _load_json_safe(root / "ml_model_ensemble_upstox_meta.json")
     readiness = _load_json_safe(root / "system_readiness_report.json")
     stress_rep = _load_json_safe(root / "monte_carlo_stress_report.json")
@@ -232,6 +236,13 @@ def evaluate_agent_drift(
                 "approval_threshold": intra_meta.get("approval_threshold"),
                 "validation_selected_win_rate": intra_meta.get("validation_selected_win_rate"),
                 "oos_profit_factor": (readiness.get("walk_forward_oos") or {}).get("combined_profit_factor"),
+            },
+            "microstructure_30m_agent": {
+                "healthy": bool(micro_rep.get("trained")),
+                "total_samples": micro_rep.get("total_samples"),
+                "holdout_accuracy": (micro_rep.get("holdout_test_metrics") or {}).get("accuracy"),
+                "holdout_macro_f1": (micro_rep.get("holdout_test_metrics") or {}).get("macro_f1"),
+                "holdout_confident_dir_win_rate_pct": (micro_rep.get("holdout_test_metrics") or {}).get("confident_dir_win_rate_pct"),
             },
         },
     }
