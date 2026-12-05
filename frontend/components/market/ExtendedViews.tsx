@@ -14,6 +14,7 @@ import clsx from 'clsx'
 import useSWR from 'swr'
 import { API_BASE } from '@/lib/config'
 import { fetcher, formatTokenExpiry, pnlBg, pnlColor, StatCard, StatusDot } from './MarketViews'
+import { formatSignedInr } from '../../lib/format'
 import { Sparkline } from './HeroSlidesCarousel'
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -396,7 +397,7 @@ export function CompanyIntelView({
             </div>
           ) : (
             <p className="text-xs font-mono text-text-muted">
-              {selected} is mapped in the 67-stock Upstox Instrument Master (`INSTRUMENT_KEYS`) with live quotes enabled. Core 37 NIFTY-50 symbols carry validated Schema v3 rankings.
+              {selected} is mapped in the Upstox Instrument Master (`INSTRUMENT_KEYS`) with live quotes enabled and Schema v4 walk-forward rankings.
             </p>
           )}
         </div>
@@ -423,10 +424,10 @@ export function CausalMapView() {
           <div>
             <h3 className="text-sm font-semibold text-text-primary flex items-center gap-2">
               <Database size={16} className="text-accent-primary" />
-              Alpha Factor Causal Attribution (Schema v3 · 28 Orthogonal Features)
+              Alpha Factor Causal Attribution (Schema v4 · Pruned Orthogonal Features)
             </h3>
             <p className="text-xs text-text-muted mt-1">
-              Exact signed standardized Ridge regression weights (`alpha=500`, `1%–99%` winsorizer, collinear `excess_*` features pruned)
+              Exact signed standardized Ridge regression weights (`alpha=800`, `1%–99%` winsorizer, collinear `excess_*` features pruned)
             </p>
           </div>
           <span className="text-[10px] font-mono px-2 py-1 rounded bg-fin-pos/10 text-fin-pos border border-fin-pos/30">
@@ -630,16 +631,16 @@ export function BacktestingView() {
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <StatCard
           label="Swing 6-Fold Net OOS"
-          value={`+₹${(swing?.summary?.combined_net_profit ?? 0).toLocaleString('en-IN')}`}
-          sub={`Outperformance +₹${(swing?.summary?.combined_outperformance_vs_benchmark ?? 0).toLocaleString('en-IN')}`}
-          trend={1}
+          value={formatSignedInr(swing?.summary?.combined_net_profit ?? 0)}
+          sub={`Outperformance ${formatSignedInr(swing?.summary?.combined_outperformance_vs_benchmark ?? 0)}`}
+          trend={(swing?.summary?.combined_net_profit ?? 0) >= 0 ? 1 : -1}
         />
         <StatCard label="Profit Factor" value={`${swing?.summary?.combined_profit_factor ?? '--'}`} sub="ALL TRADES NET OF 0.32% COST" trend={1} />
         <StatCard
           label="Blind Holdout (250d)"
-          value={`+₹${(swing?.blind_holdout?.mean_net_profit ?? 0).toFixed(2)}`}
-          sub={`Benchmark: ₹${(swing?.blind_holdout?.benchmark_equal_weight_profit ?? 0).toFixed(2)}`}
-          trend={1}
+          value={formatSignedInr(swing?.blind_holdout?.mean_net_profit ?? 0, 2, 2)}
+          sub={`Benchmark: ${formatSignedInr(swing?.blind_holdout?.benchmark_equal_weight_profit ?? 0, 2, 2)}`}
+          trend={(swing?.blind_holdout?.mean_net_profit ?? 0) >= 0 ? 1 : -1}
         />
         <StatCard label="Validation Gates" value={swing?.swing_oos_ready ? '8 / 8 PASS' : 'BLOCKED'} sub={`Max Holdout DD: ${swing?.blind_holdout?.worst_offset_max_drawdown_pct ?? '--'}%`} trend={swing?.swing_oos_ready ? 1 : -1} />
       </div>
@@ -700,7 +701,7 @@ export function BacktestingView() {
       {intraFolds.length > 0 && (
         <div className="card p-5">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-text-secondary mb-2">
-            Track B: 30m Intraday Walk-Forward Audit (Research-Only · Withheld From Live Capital)
+            Track B: 30m Intraday Walk-Forward Audit (Gap-Aware 3-Fold OOS)
           </h4>
           <p className="text-xs font-mono text-text-muted">
             Combined Net: ₹{readiness?.walk_forward_oos?.combined_net_profit} · PF {readiness?.walk_forward_oos?.combined_profit_factor} · Trades {readiness?.walk_forward_oos?.combined_trades}
@@ -749,10 +750,14 @@ export function StrategyLabView() {
             <div className="text-text-muted mt-1">Status: {readiness?.swing_oos_ready ? 'ACTIVE / PAPER VALIDATED' : 'RESEARCH'}</div>
             <div className="text-text-primary mt-2">PF {readiness?.swing_15d_model?.summary?.combined_profit_factor} · Blind Holdout +₹{readiness?.swing_15d_model?.blind_holdout?.mean_net_profit}</div>
           </div>
-          <div className="border border-fin-warn/40 bg-fin-warn/5 rounded p-4">
-            <div className="text-fin-warn font-bold">2. 30m Intraday Tribunal</div>
-            <div className="text-text-muted mt-1">Status: RESEARCH ONLY (BLOCKED)</div>
-            <div className="text-text-primary mt-2">OOS Net ₹{readiness?.walk_forward_oos?.combined_net_profit ?? '--'} · PF {readiness?.walk_forward_oos?.combined_profit_factor ?? '--'}</div>
+          <div className={`border rounded p-4 ${readiness?.intraday_oos_ready ? 'border-fin-pos/40 bg-fin-pos/5' : 'border-fin-warn/40 bg-fin-warn/5'}`}>
+            <div className={readiness?.intraday_oos_ready ? 'text-fin-pos font-bold' : 'text-fin-warn font-bold'}>2. 30m Intraday Tribunal</div>
+            <div className="text-text-muted mt-1">
+              Status: {readiness?.intraday_oos_ready ? 'OOS VALIDATED (PAPER READY)' : 'RESEARCH ONLY (BLOCKED)'}
+            </div>
+            <div className="text-text-primary mt-2">
+              OOS Net {formatSignedInr(readiness?.walk_forward_oos?.combined_net_profit)} · PF {readiness?.walk_forward_oos?.combined_profit_factor ?? '--'}
+            </div>
           </div>
           <div className="border border-terminal-border bg-terminal-surface/30 rounded p-4">
             <div className="text-text-secondary font-bold">3. Next-Session Open-to-Close</div>
@@ -776,15 +781,17 @@ export function ModelLabView() {
     <div className="space-y-4 animate-fade-in">
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="glow-card glow-card-emerald rounded-2xl p-4 font-mono text-xs space-y-1.5">
-          <div className="text-accent-primary font-bold">Swing 15d Ridge (Schema v{swing?.schema_version ?? 3})</div>
-          <div className="text-text-muted">Features: 28 orthogonalized · alpha=500 · 1–99% winsorizer</div>
-          <div className="text-text-primary">Symbols: {swing?.symbols_count ?? 37} · Data through: {swing?.data_through?.slice(0, 10) || '--'}</div>
+          <div className="text-accent-primary font-bold">Swing 15d Ridge (Schema v{swing?.schema_version ?? 4})</div>
+          <div className="text-text-muted">Features: 23 orthogonalized · alpha=800 · 1–99% winsorizer</div>
+          <div className="text-text-primary">Symbols: {swing?.symbols_count ?? 66} · Data through: {swing?.data_through?.slice(0, 10) || '--'}</div>
           <div className="text-fin-pos">Mean Spearman IC: {swing?.summary?.mean_daily_spearman_ic ?? '--'}</div>
         </div>
         <div className="glow-card glow-card-amber rounded-2xl p-4 font-mono text-xs space-y-1.5">
           <div className="text-text-primary font-bold">Intraday 30m Meta-Label Tribunal</div>
           <div className="text-text-muted">Features: {intra?.feature_count ?? 18} · Approval threshold: {intra?.approval_threshold ?? 0.58}</div>
-          <div className="text-fin-warn">OOS Status: Research Only (-₹{Math.abs(readiness?.walk_forward_oos?.combined_net_profit ?? 0)})</div>
+          <div className={readiness?.intraday_oos_ready ? 'text-fin-pos' : 'text-fin-warn'}>
+            OOS Status: {readiness?.intraday_oos_ready ? 'OOS Validated' : 'Research Only'} ({formatSignedInr(readiness?.walk_forward_oos?.combined_net_profit)} · PF {readiness?.walk_forward_oos?.combined_profit_factor ?? '--'})
+          </div>
         </div>
         <div className="glow-card glow-card-blue rounded-2xl p-4 font-mono text-xs space-y-1.5">
           <div className="text-text-primary font-bold">Daily Next-Session Ridge</div>
@@ -850,7 +857,9 @@ export function TradeJournalView() {
                 <div key={p.symbol} className="border border-terminal-border/60 rounded p-2 bg-terminal-surface/30">
                   <div className="font-bold text-text-primary">{p.symbol} ({p.suggested_qty} sh)</div>
                   <div className="text-text-muted">Entry: ₹{p.entry_close}</div>
-                  <div className="text-fin-pos">Est 15d: +{p.predicted_15d_pct}%</div>
+                  <div className={Number(p.predicted_15d_pct ?? 0) >= 0 ? 'text-fin-pos' : 'text-fin-neg'}>
+                    Est 15d: {Number(p.predicted_15d_pct ?? 0) >= 0 ? '+' : ''}{p.predicted_15d_pct}%
+                  </div>
                 </div>
               ))}
             </div>
@@ -958,7 +967,7 @@ export function SystemHealthView() {
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <StatCard label="API Status" value={String(health?.status || 'UNKNOWN').toUpperCase()} sub={`Env: ${health?.env || '--'} · v${health?.version || '1.0'}`} trend={1} />
         <StatCard label="Uptime" value={`${health?.uptime_seconds ?? '--'}s`} sub="LIVE SERVER PROCESS" />
-        <StatCard label="Live Trading" value={health?.safety_flags?.live_trading_enabled ? 'ENABLED' : 'LOCKED (PAPER)'} sub={`Paper Base: ₹${health?.safety_flags?.paper_trading_initial_capital ?? 50000}`} />
+        <StatCard label="Live Trading" value={health?.safety_flags?.live_trading_enabled ? 'ENABLED' : 'LOCKED (PAPER)'} sub={`Env Default Base: ₹${(health?.safety_flags?.paper_trading_initial_capital ?? 50000).toLocaleString('en-IN')}`} />
         <StatCard label="B2B Auth Mode" value={features.api_auth_enabled ? 'ENFORCED' : 'OPEN (DEV)'} sub={`SME Finance: ${features.sme_finance ? 'ON' : 'HIDDEN'}`} />
       </div>
 

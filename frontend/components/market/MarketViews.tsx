@@ -1,6 +1,7 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { formatSignedInr } from '../../lib/format'
 import {
   Activity, AlertTriangle, BookOpen, BrainCircuit,
   ChevronRight, Clock, Database, FileText, Info,
@@ -1137,17 +1138,42 @@ export function TradingBotView() {
   const cryptoReady = data?.crypto_ready === true
   const protectedCount = (data?.protected_swing_symbols || []).length
 
+  useEffect(() => {
+    if (!isRunning && data) {
+      if (data.market_mode === 'stocks' || data.market_mode === 'crypto') {
+        setMarketMode(data.market_mode)
+      }
+      if (
+        data.auto_strategy === 'swing_cnc' ||
+        data.auto_strategy === 'hybrid' ||
+        data.auto_strategy === 'intraday'
+      ) {
+        setAutoStrategy(data.auto_strategy)
+      }
+    }
+  }, [isRunning, data?.market_mode, data?.auto_strategy])
+
   const toggleBot = async () => {
     if (!isRunning && marketMode === 'crypto' && !cryptoReady) return
     setStarting(true)
+    setCycleNote(null)
     const endpoint = isRunning ? 'stop' : 'start'
-    await fetch(`${API_BASE}/api/v1/bot/${endpoint}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: endpoint === 'start' ? JSON.stringify({ market_mode: marketMode, auto_strategy: autoStrategy }) : undefined,
-    })
-    await mutate()
-    setStarting(false)
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/bot/${endpoint}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: endpoint === 'start' ? JSON.stringify({ market_mode: marketMode, auto_strategy: autoStrategy }) : undefined,
+      })
+      if (!res.ok) {
+        const errPayload = await res.json().catch(() => ({}))
+        setCycleNote(`Bot ${endpoint} failed (${res.status}): ${errPayload?.detail || res.statusText}`)
+      }
+      await mutate()
+    } catch (err) {
+      setCycleNote(`Bot ${endpoint} request failed: ${err instanceof Error ? err.message : 'Network error'}`)
+    } finally {
+      setStarting(false)
+    }
   }
 
   const runSingleCycle = async () => {
@@ -1706,8 +1732,8 @@ export function PaperValidationView() {
           </div>
           <div className="glow-card glow-card-amber rounded-xl p-4">
             <p className="text-[10px] text-text-secondary uppercase tracking-widest">Blind Holdout (250d)</p>
-            <p className={clsx("text-xl font-mono font-bold mt-1", (holdout?.mean_net_profit ?? 0) > 0 ? 'text-fin-pos' : 'text-fin-neg')}>
-              {holdout ? `+₹${holdout.mean_net_profit.toFixed(2)}` : '—'}
+            <p className={clsx("text-xl font-mono font-bold mt-1", (holdout?.mean_net_profit ?? 0) >= 0 ? 'text-fin-pos' : 'text-fin-neg')}>
+              {holdout ? formatSignedInr(holdout.mean_net_profit, 2, 2) : '—'}
             </p>
           </div>
         </div>
@@ -1803,7 +1829,9 @@ export function RobustnessView() {
               </div>
               <div className="glow-card glow-card-blue rounded-xl p-3.5">
                 <p className="text-[10px] text-text-muted uppercase">vs Equal-Wt NIFTY50</p>
-                <p className="text-sm font-bold text-fin-pos mt-1">+₹{swingSummary.combined_outperformance_vs_benchmark?.toLocaleString('en-IN')}</p>
+                <p className={clsx("text-sm font-bold mt-1", pnlColor(swingSummary?.combined_outperformance_vs_benchmark ?? 0))}>
+                  {formatSignedInr(swingSummary?.combined_outperformance_vs_benchmark)}
+                </p>
               </div>
               <div className="glow-card glow-card-amber rounded-xl p-3.5">
                 <p className="text-[10px] text-text-muted uppercase">Holdout Excess Alpha CI</p>
@@ -1825,7 +1853,7 @@ export function RobustnessView() {
 
         <section>
           <h4 className="text-xs font-semibold text-text-secondary uppercase tracking-widest mb-3">
-            2. Track B: 30m Intraday Auto-Bot (Gap-Aware 3-Fold OOS — Currently Research Only)
+            2. Track B: 30m Intraday Auto-Bot (Gap-Aware 3-Fold Walk-Forward OOS)
           </h4>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs font-mono">

@@ -83,7 +83,9 @@ async def get_performance():
         **engine.get_performance_metrics(),
         "swing_oos_ready": readiness.get("swing_oos_ready", False),
         "intraday_oos_ready": readiness.get("intraday_oos_ready", False),
+        "deep_quant_ready": readiness.get("deep_quant_ready", False),
         "recommended_strategy": readiness.get("recommended_strategy"),
+        "research_blocking_reasons": list(readiness.get("research_blocking_reasons") or []),
         "online_learning": online_learner.get_summary(),
     }
 

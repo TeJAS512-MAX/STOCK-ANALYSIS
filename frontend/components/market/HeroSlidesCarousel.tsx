@@ -1,5 +1,7 @@
 'use client'
 
+import { formatSignedInr } from '../../lib/format'
+
 import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowUpRight, CheckCircle, ChevronLeft, ChevronRight,
@@ -449,10 +451,10 @@ export function HeroSlidesCarousel({
                   <TrendingUp size={13} /> 8 of 8 Validation Gates Passed
                 </div>
                 <h2 className="text-2xl font-bold text-slate-900 tabular-nums">
-                  Purged Walk-Forward Alpha: +₹{(swingSummary?.combined_net_profit ?? 34760).toLocaleString('en-IN')}
+                  Purged Walk-Forward Alpha: {formatSignedInr(swingSummary?.combined_net_profit)}
                 </h2>
                 <p className="text-[13px] text-slate-600 leading-relaxed">
-                  Schema v3 ranks NIFTY-50 delivery opportunities net of 0.32% round-trip friction across 10 years of NSE daily data, outperforming equal-weight holdings in blind holdout (+₹{holdout?.mean_net_profit ?? 900} vs -₹735).
+                  Schema v{readiness?.swing_15d_model?.schema_version ?? 4} ranks NSE delivery opportunities ({readiness?.swing_15d_model?.symbols_count ?? 66} symbols) net of 0.32% round-trip friction across 10 years of daily data, comparing against equal-weight holdings in blind holdout ({formatSignedInr(holdout?.mean_net_profit)} vs {formatSignedInr(holdout?.benchmark_equal_weight_profit)}).
                 </p>
                 <button
                   type="button"
@@ -466,17 +468,19 @@ export function HeroSlidesCarousel({
               <div className="lg:col-span-6 grid grid-cols-2 gap-3">
                 <div className="glow-card glow-card-amber rounded-2xl p-4">
                   <div className="text-xs text-amber-700 font-medium">Profit Factor</div>
-                  <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">{swingSummary?.combined_profit_factor ?? '1.54'}</div>
+                  <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">{swingSummary?.combined_profit_factor ?? '—'}</div>
                   <div className="text-xs text-slate-500 mt-1">Net of 0.32% CNC costs</div>
                 </div>
                 <div className="glow-card glow-card-emerald rounded-2xl p-4">
                   <div className="text-xs text-emerald-700 font-medium">Benchmark Alpha</div>
-                  <div className="text-2xl font-bold text-emerald-600 mt-1 tabular-nums">+₹{(swingSummary?.combined_outperformance_vs_benchmark ?? 12478).toLocaleString('en-IN')}</div>
+                  <div className={`text-2xl font-bold mt-1 tabular-nums ${(swingSummary?.combined_outperformance_vs_benchmark ?? 0) >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                    {formatSignedInr(swingSummary?.combined_outperformance_vs_benchmark)}
+                  </div>
                   <div className="text-xs text-slate-500 mt-1">Across Dev &amp; Blind Holdout</div>
                 </div>
                 <div className="glow-card rounded-2xl px-4 py-3.5 col-span-2 flex justify-between items-center text-xs">
-                  <span className="text-slate-600">Holdout Min Offset: <strong className="text-emerald-600 tabular-nums">+₹{holdout?.min_offset_net_profit ?? 327.8}</strong></span>
-                  <span className="text-slate-600">Max Holdout DD: <strong className="text-slate-900 tabular-nums">{holdout?.worst_offset_max_drawdown_pct ?? 7.21}%</strong></span>
+                  <span className="text-slate-600">Holdout Min Offset: <strong className={`tabular-nums ${(holdout?.min_offset_net_profit ?? 0) >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>{formatSignedInr(holdout?.min_offset_net_profit)}</strong></span>
+                  <span className="text-slate-600">Max Holdout DD: <strong className="text-slate-900 tabular-nums">{holdout?.worst_offset_max_drawdown_pct ?? '—'}%</strong></span>
                 </div>
               </div>
             </div>
