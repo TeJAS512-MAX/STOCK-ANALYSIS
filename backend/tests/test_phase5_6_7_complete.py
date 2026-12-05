@@ -122,3 +122,95 @@ def test_parallel_cli_orchestrator_mock_cycle() -> None:
     assert out["results"][0]["symbol"] == "RELIANCE"
     assert -1.0 <= out["results"][0]["fusion"]["final_score"] <= 1.0
     assert out["feed_status"]["ticks_ingested"] >= 1
+
+
+async def test_unified_training_pipeline_wires_microstructure_stress_html_and_meta(tmp_path, monkeypatch) -> None:
+    import json
+    import backtesting.historical_fetcher as hf_mod
+    import backtesting.metrics as bm_mod
+    import intelligence.meta_agent as meta_mod
+    import intelligence.monte_carlo_agent as mc_mod
+    import intelligence.readiness as ready_mod
+    import intelligence.swing_alpha as sa_mod
+    import intelligence.training_pipeline as tp_mod
+    import services.parquet_store as pq_mod
+
+    fake_candles = {
+        "RELIANCE": [
+            {"timestamp": "2026-12-01T00:00:00+05:30", "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 1000},
+            {"timestamp": "2026-12-02T00:00:00+05:30", "open": 100.5, "high": 102.0, "low": 100.0, "close": 101.5, "volume": 1200},
+        ]
+    }
+    cache_file = tmp_path / "daily_cache.json"
+    cache_file.write_text(json.dumps(fake_candles), encoding="utf-8")
+    calls: dict[str, int] = {"parquet": 0, "micro": 0, "stress": 0, "readiness": 0, "html": 0, "meta": 0}
+
+    async def _fake_refresh(**kwargs):
+        return {"status": "ok", "updated_symbols": 1, "repaired_split_symbols": []}
+
+    async def _fake_fetch_30m(**kwargs):
+        return fake_candles
+
+    def _fake_parquet(data, *, interval="daily", parquet_root=None):
+        calls["parquet"] += 1
+        return len(data)
+
+    def _fake_micro(data):
+        calls["micro"] += 1
+        return {"status": "ok", "trained": True, "validation_metrics": {"roc_auc": 0.62}}
+
+    def _fake_stress(**kwargs):
+        calls["stress"] += 1
+        return {"stress_gate_passed": True, "full_oos_1y_stress": {"fail_rate_pct": 1.0}}
+
+    def _fake_readiness(**kwargs):
+        calls["readiness"] += 1
+        return {
+            "paper_ready": True,
+            "swing_oos_ready": True,
+            "deep_quant_ready": True,
+            "intraday_oos_ready": True,
+            "live_capital_ready": False,
+            "live_trading_enabled": False,
+            "recommended_strategy": "swing_15d_cnc_delivery",
+        }
+
+    def _fake_html(**kwargs):
+        calls["html"] += 1
+        return "<html>ok</html>"
+
+    def _fake_meta(**kwargs):
+        calls["meta"] += 1
+        return {"version_tag": "test-snap", "files_backed_up": 1}
+
+    monkeypatch.setattr(sa_mod, "refresh_daily_cache_from_upstox", _fake_refresh)
+    monkeypatch.setattr(sa_mod, "DAILY_CACHE_PATH", cache_file)
+    monkeypatch.setattr(sa_mod, "score_latest_swing_universe", lambda capital=50000.0: {"recommendations": []})
+    monkeypatch.setattr(hf_mod, "fetch_historical_data", _fake_fetch_30m)
+    monkeypatch.setattr(pq_mod, "save_universe_parquet", _fake_parquet)
+    monkeypatch.setattr(tp_mod, "_train_microstructure_bundle", _fake_micro)
+    monkeypatch.setattr(mc_mod, "evaluate_live_swing_stress", _fake_stress)
+    monkeypatch.setattr(ready_mod, "evaluate_system_readiness", _fake_readiness)
+    monkeypatch.setattr(bm_mod, "generate_backtest_html_report", _fake_html)
+    monkeypatch.setattr(meta_mod, "snapshot_model_artifacts", _fake_meta)
+
+    res = await tp_mod.run_live_training_pipeline(
+        days_back=30,
+        full_refresh=False,
+        include_swing=False,
+        include_pytorch=False,
+        include_microstructure=True,
+        include_stress=True,
+        sync_parquet=True,
+        refresh_intraday_readiness=False,
+    )
+    assert res["status"] == "ok"
+    assert calls["parquet"] == 2
+    assert calls["micro"] == 1
+    assert calls["stress"] == 1
+    assert calls["readiness"] == 1
+    assert calls["html"] == 1
+    assert calls["meta"] == 1
+    assert res["microstructure_model"]["trained"] is True
+    assert res["monte_carlo_stress"]["stress_gate_passed"] is True
+    assert res["meta_snapshot"]["version_tag"] == "test-snap"

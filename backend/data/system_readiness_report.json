@@ -1,5 +1,5 @@
 {
-  "evaluated_at": "2026-12-05T15:32:33.718386+00:00",
+  "evaluated_at": "2026-12-05T16:52:07.330261+00:00",
   "paper_ready": true,
   "swing_oos_ready": true,
   "deep_quant_ready": true,
@@ -310,7 +310,7 @@
     "total_allocation_pct": 75.0,
     "total_sequence_samples": 146231,
     "data_through": "2026-11-12T00:00:00+05:30",
-    "generated_at": "2026-12-05T12:47:11.272399+00:00",
+    "generated_at": "2026-12-05T16:47:27.588456+00:00",
     "conformal_calibration": {
       "target_coverage_pct": 90.0,
       "holdout_conformal_q90_pct": 2.542,
@@ -371,7 +371,7 @@
   "microstructure_model": {
     "status": "ok",
     "trained": true,
-    "generated_at": "2026-12-05T14:37:14.368063+00:00",
+    "generated_at": "2026-12-05T16:51:17.933363+00:00",
     "architecture": "60% LightGBM + 10% XGBoost + 30% Residual PyTorch LSTM (30-bar causal window)",
     "ensemble_weights": {
       "lgbm": 0.6,
@@ -406,7 +406,7 @@
     }
   },
   "monte_carlo_stress": {
-    "generated_at": "2026-12-05T13:48:06.388124+00:00",
+    "generated_at": "2026-12-05T16:52:06.473695+00:00",
     "strategy": "swing_15d_cnc_delivery",
     "allocation_pct": 75.0,
     "ridge_alpha": 1200.0,

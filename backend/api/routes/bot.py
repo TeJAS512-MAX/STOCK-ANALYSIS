@@ -379,6 +379,9 @@ class TrainRequest(BaseModel):
     full_refresh: bool = False
     include_swing: bool = True
     include_pytorch: bool = True
+    include_microstructure: bool = True
+    include_stress: bool = True
+    sync_parquet: bool = True
     epochs: int = Field(default=12, ge=1, le=50)
     refresh_intraday_readiness: bool = False
     training_mode: Literal["standard", "aggressive"] = "standard"
@@ -416,6 +419,9 @@ def _run_training_job(job_id: str, req_dict: dict) -> None:
                 full_refresh=req_dict["full_refresh"],
                 include_swing=req_dict["include_swing"],
                 include_pytorch=req_dict["include_pytorch"],
+                include_microstructure=req_dict.get("include_microstructure", True),
+                include_stress=req_dict.get("include_stress", True),
+                sync_parquet=req_dict.get("sync_parquet", True),
                 epochs=req_dict["epochs"],
                 refresh_intraday_readiness=req_dict["refresh_intraday_readiness"],
                 training_mode=req_dict.get("training_mode", "standard"),
@@ -467,6 +473,9 @@ async def train_models_live(payload: TrainRequest | None = None, background_task
         full_refresh=req.full_refresh,
         include_swing=req.include_swing,
         include_pytorch=req.include_pytorch,
+        include_microstructure=req.include_microstructure,
+        include_stress=req.include_stress,
+        sync_parquet=req.sync_parquet,
         epochs=req.epochs,
         refresh_intraday_readiness=req.refresh_intraday_readiness,
         training_mode=req.training_mode,

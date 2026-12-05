@@ -96,12 +96,33 @@ def _summarize_deep_report(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _train_microstructure_bundle(intraday_data: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+    """Train MicrostructureAgent (LGBM+XGB+LSTM) in an isolated instance and hot-reload singleton."""
+    from intelligence.microstructure_agent import microstructure_agent
+
+    prod_micro = type(microstructure_agent)()
+    micro_res = prod_micro.train(
+        intraday_data,
+        horizon_bars=2,
+        barrier_pct=0.25,
+        lstm_epochs=6,
+        max_rows=200_000,
+        save_artifacts=True,
+    )
+    if micro_res.get("trained"):
+        microstructure_agent._load_if_exists()
+    return micro_res
+
+
 async def run_live_training_pipeline(
     *,
     days_back: int = 60,
     full_refresh: bool = False,
     include_swing: bool = True,
     include_pytorch: bool = True,
+    include_microstructure: bool = True,
+    include_stress: bool = True,
+    sync_parquet: bool = True,
     epochs: int = 18,
     refresh_intraday_readiness: bool = False,
     training_mode: Literal["standard", "aggressive"] = "standard",
@@ -181,13 +202,57 @@ async def run_live_training_pipeline(
 
         _clear_inference_caches()
 
+        parquet_sync: dict[str, Any] = {"daily_symbols": 0, "intraday_30m_symbols": 0}
+        if sync_parquet and historical_data:
+            try:
+                from services.parquet_store import save_universe_parquet
+
+                parquet_sync["daily_symbols"] = await asyncio.to_thread(
+                    save_universe_parquet,
+                    historical_data,
+                    interval="daily",
+                )
+            except Exception as exc:
+                parquet_sync["daily_error"] = str(exc)
+
+        intraday_data: dict[str, list[dict[str, Any]]] | None = None
+        if include_microstructure or refresh_intraday_readiness or mode_norm == "aggressive":
+            try:
+                from backtesting.historical_fetcher import fetch_historical_data
+
+                intraday_data = await fetch_historical_data(
+                    days_back=max(365, days_back),
+                    force_refresh=full_refresh,
+                )
+                if sync_parquet and intraday_data:
+                    from services.parquet_store import save_universe_parquet
+
+                    parquet_sync["intraday_30m_symbols"] = await asyncio.to_thread(
+                        save_universe_parquet,
+                        intraday_data,
+                        interval="30m",
+                    )
+            except Exception as exc:
+                parquet_sync["intraday_fetch_error"] = str(exc)
+
+        microstructure_summary: dict[str, Any] | None = None
+        if include_microstructure:
+            try:
+                if intraday_data:
+                    microstructure_summary = await asyncio.to_thread(
+                        _train_microstructure_bundle,
+                        intraday_data,
+                    )
+                else:
+                    microstructure_summary = {"status": "skipped", "reason": "no_intraday_data"}
+            except Exception as exc:
+                microstructure_summary = {"status": "error", "error": str(exc)}
+
         daily_direction_summary: dict[str, Any] | None = None
         if refresh_intraday_readiness or mode_norm == "aggressive":
-            from backtesting.historical_fetcher import fetch_historical_data
             from backtesting.train_ml import build_triple_barrier_dataset
             from intelligence.ml_filter import ml_filter
 
-            intraday_data = await fetch_historical_data(days_back=max(180, days_back), force_refresh=full_refresh)
             if intraday_data:
                 tb_df = await asyncio.to_thread(build_triple_barrier_dataset, intraday_data)
                 if tb_df is not None and len(tb_df) >= 2000:
@@ -240,14 +305,64 @@ async def run_live_training_pipeline(
             except Exception as exc:
                 daily_direction_summary = {"error": str(exc)}
 
-            readiness = await asyncio.to_thread(
-                evaluate_system_readiness,
-                historical_data=intraday_data or historical_data,
-                save_report=True,
-                ml_mode=mode_norm,
+        monte_carlo_summary: dict[str, Any] | None = None
+        if include_stress and historical_data:
+            try:
+                from intelligence.monte_carlo_agent import evaluate_live_swing_stress
+
+                monte_carlo_summary = await asyncio.to_thread(
+                    evaluate_live_swing_stress,
+                    historical_data=historical_data,
+                    n_simulations=10_000,
+                    save_report=True,
+                )
+            except Exception as exc:
+                monte_carlo_summary = {"status": "error", "stress_gate_passed": False, "error": str(exc)}
+
+        wf_source = (
+            (intraday_data or historical_data)
+            if (refresh_intraday_readiness or mode_norm == "aggressive")
+            else None
+        )
+        readiness = await asyncio.to_thread(
+            evaluate_system_readiness,
+            historical_data=wf_source,
+            save_report=True,
+            ml_mode=mode_norm,
+        )
+
+        backtest_report_path: str | None = None
+        try:
+            from backtesting.metrics import BACKTEST_HTML_PATH, generate_backtest_html_report
+
+            await asyncio.to_thread(
+                generate_backtest_html_report,
+                swing_report=None,
+                stress_report=monte_carlo_summary,
+                micro_report=microstructure_summary,
+                readiness_report=readiness,
             )
-        else:
-            readiness = await asyncio.to_thread(get_readiness_snapshot)
+            backtest_report_path = str(BACKTEST_HTML_PATH)
+        except Exception as exc:
+            backtest_report_path = f"error:{exc}"
+
+        meta_snapshot: dict[str, Any] | None = None
+        try:
+            from intelligence.meta_agent import snapshot_model_artifacts
+
+            meta_snapshot = await asyncio.to_thread(
+                snapshot_model_artifacts,
+                reason="live_training_pipeline",
+                metrics={
+                    "training_mode": mode_norm,
+                    "swing_net_cagr_pct": (swing_summary or {}).get("net_cagr_pct"),
+                    "pytorch_net_cagr_pct": (deep_summary or {}).get("net_cagr_pct"),
+                    "microstructure_val_auc": ((microstructure_summary or {}).get("validation_metrics") or {}).get("roc_auc"),
+                    "stress_gate_passed": (monte_carlo_summary or {}).get("stress_gate_passed"),
+                },
+            )
+        except Exception as exc:
+            meta_snapshot = {"status": "error", "error": str(exc)}
 
         active_capital = 50_000.0
         try:
@@ -298,7 +413,12 @@ async def run_live_training_pipeline(
             "cache_refresh": cache_refresh,
             "swing_model": swing_summary,
             "pytorch_model": deep_summary,
+            "microstructure_model": microstructure_summary,
+            "monte_carlo_stress": monte_carlo_summary,
             "daily_direction_model": daily_direction_summary,
+            "parquet_sync": parquet_sync,
+            "backtest_report_path": backtest_report_path,
+            "meta_snapshot": meta_snapshot,
             "readiness": {
                 "paper_ready": readiness.get("paper_ready"),
                 "swing_oos_ready": readiness.get("swing_oos_ready"),

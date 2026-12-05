@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 import os
+from pathlib import Path
 import time
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import quote
@@ -22,6 +23,15 @@ from zoneinfo import ZoneInfo
 from typing import Any, Dict, List, Optional
 
 import httpx
+
+if "PYTEST_CURRENT_TEST" not in os.environ:
+    from dotenv import find_dotenv, load_dotenv
+
+    _ROOT_ENV = Path(__file__).resolve().parent.parent.parent.parent / ".env"
+    if _ROOT_ENV.is_file():
+        load_dotenv(_ROOT_ENV, override=False)
+    else:
+        load_dotenv(find_dotenv(), override=False)
 
 # ── Upstox API v2 base URL ──────────────────────────────────────────────────
 UPSTOX_BASE = "https://api.upstox.com/v2"

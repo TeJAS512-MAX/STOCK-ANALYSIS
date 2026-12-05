@@ -404,9 +404,14 @@ def test_bot_train_endpoint_and_react_agent_training_tools(tmp_path, monkeypatch
     from core import config as cfg_mod
     from intelligence import ai_debate as ad_mod
     from intelligence import deep_quant_net as dq_mod
+    from intelligence import meta_agent as meta_mod
+    from intelligence import monte_carlo_agent as mc_mod
     from intelligence import readiness as r_mod
     from intelligence import swing_alpha as sa_mod
     from intelligence import training_pipeline as tp_mod
+    from backtesting import historical_fetcher as hf_mod
+    from backtesting import metrics as bm_mod
+    from services import parquet_store as pq_mod
     from trading import bot_engine as be_mod
     from trading.paper_broker import PaperBroker
 
@@ -473,6 +478,17 @@ def test_bot_train_endpoint_and_react_agent_training_tools(tmp_path, monkeypatch
             ]
         },
     )
+
+    async def fake_fetch_30m(**kwargs):
+        return {"RELIANCE": [{"timestamp": "2026-11-30T00:00:00+05:30", "open": 1400.0, "high": 1410.0, "low": 1390.0, "close": 1400.0, "volume": 1000}]}
+
+    monkeypatch.setattr(hf_mod, "fetch_historical_data", fake_fetch_30m)
+    monkeypatch.setattr(pq_mod, "save_universe_parquet", lambda *args, **kwargs: 1)
+    monkeypatch.setattr(tp_mod, "_train_microstructure_bundle", lambda data: {"status": "ok", "trained": True, "validation_metrics": {"roc_auc": 0.62}})
+    monkeypatch.setattr(mc_mod, "evaluate_live_swing_stress", lambda **kwargs: {"stress_gate_passed": True})
+    monkeypatch.setattr(r_mod, "evaluate_system_readiness", lambda **kwargs: r_mod.get_readiness_snapshot())
+    monkeypatch.setattr(bm_mod, "generate_backtest_html_report", lambda **kwargs: "<html>mock</html>")
+    monkeypatch.setattr(meta_mod, "snapshot_model_artifacts", lambda **kwargs: {"version_tag": "mock-test", "files_backed_up": 0})
 
     paper = PaperBroker(initial_capital=50_000.0, state_path=None)
 
