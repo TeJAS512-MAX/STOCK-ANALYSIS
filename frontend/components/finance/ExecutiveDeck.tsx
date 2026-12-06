@@ -397,7 +397,11 @@ export default function ExecutiveDeck({ user, onLogout, onBackToMarket }: Execut
     : "Live Ledger";
 
   // Financial aggregates
-  const totalReceivables = state?.invoices?.reduce((sum, i) => sum + (i.unpaid_cash || 0), 0) || 0;
+  const invoiceReceivables = state?.invoices?.reduce(
+    (sum, i) => sum + (i.unpaid_cash ?? Math.max(0, (i.total_amount || 0) - (i.cash_collected || 0))),
+    0
+  );
+  const totalReceivables = state?.physics_state?.pending_receivables ?? invoiceReceivables ?? 0;
   const totalPayables = state?.obligations?.reduce((sum, o) => sum + (o.amount || 0), 0) || 0;
   const bankCash = state?.physics_state?.bank_cash || 0;
   const taxDue = state?.gst_snapshot?.net_gst_cash_payable || 0;
@@ -591,18 +595,21 @@ export default function ExecutiveDeck({ user, onLogout, onBackToMarket }: Execut
               Update Bank Balance
             </button>
             <button
+              type="button"
               onClick={() => handleSendMessage("How is my money?")}
               className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 whitespace-nowrap transition"
             >
               How is my money?
             </button>
             <button
+              type="button"
               onClick={() => handleSendMessage("Who owes me money?")}
               className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 whitespace-nowrap transition"
             >
               Who owes me?
             </button>
             <button
+              type="button"
               onClick={() => handleSendMessage("What GST do I owe this month?")}
               className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 whitespace-nowrap transition"
             >
