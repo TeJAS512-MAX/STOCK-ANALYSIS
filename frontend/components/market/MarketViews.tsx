@@ -1928,6 +1928,98 @@ export function RobustnessView() {
   )
 }
 
+function renderCodeSpans(text: string, isDark = false) {
+  const parts: React.ReactNode[] = []
+  const codeRegex = /(`[^`]+`)/g
+  let last = 0
+  let match: RegExpExecArray | null
+  let key = 0
+  while ((match = codeRegex.exec(text)) !== null) {
+    if (match.index > last) {
+      parts.push(text.slice(last, match.index))
+    }
+    const tok = match[0]
+    parts.push(
+      <code
+        key={`c-${key++}`}
+        className={clsx(
+          'px-1 py-0.5 rounded font-mono text-[11px]',
+          isDark ? 'bg-white/15 text-white' : 'bg-slate-100 text-slate-800 border border-slate-200/80'
+        )}
+      >
+        {tok.slice(1, -1)}
+      </code>
+    )
+    last = codeRegex.lastIndex
+  }
+  if (last < text.length) {
+    parts.push(text.slice(last))
+  }
+  return parts
+}
+
+function renderInlineMarkdown(text: string, isDark = false) {
+  const parts: React.ReactNode[] = []
+  const tokenRegex = /(\*\*[^*]+\*\*|`[^`]+`)/g
+  let lastIndex = 0
+  let match: RegExpExecArray | null
+  let key = 0
+  while ((match = tokenRegex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(text.slice(lastIndex, match.index))
+    }
+    const token = match[0]
+    if (token.startsWith('**') && token.endsWith('**')) {
+      parts.push(
+        <strong key={`b-${key++}`} className="font-semibold">
+          {renderCodeSpans(token.slice(2, -2), isDark)}
+        </strong>
+      )
+    } else if (token.startsWith('`') && token.endsWith('`')) {
+      parts.push(
+        <code
+          key={`c-${key++}`}
+          className={clsx(
+            'px-1 py-0.5 rounded font-mono text-[11px]',
+            isDark ? 'bg-white/15 text-white' : 'bg-slate-100 text-slate-800 border border-slate-200/80'
+          )}
+        >
+          {token.slice(1, -1)}
+        </code>
+      )
+    }
+    lastIndex = tokenRegex.lastIndex
+  }
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex))
+  }
+  return parts
+}
+
+function FormattedChatText({ text, isDark = false }: { text: string; isDark?: boolean }) {
+  const lines = String(text || '').split('\n')
+  return (
+    <div className="text-xs leading-relaxed space-y-1">
+      {lines.map((line, idx) => {
+        const trimmed = line.trim()
+        if (!trimmed) return <div key={idx} className="h-1" />
+        const bulletMatch = trimmed.match(/^([•\-*]|\d+\.)\s+(.*)$/)
+        if (bulletMatch) {
+          return (
+            <div key={idx} className="flex items-start gap-1.5 pl-1">
+              <span className={clsx('shrink-0 font-mono', isDark ? 'text-blue-100' : 'text-slate-400')}>
+                {bulletMatch[1] === '-' || bulletMatch[1] === '*' ? '•' : bulletMatch[1]}
+              </span>
+              <span>{renderInlineMarkdown(bulletMatch[2], isDark)}</span>
+            </div>
+          )
+        }
+        return <p key={idx}>{renderInlineMarkdown(line, isDark)}</p>
+      })}
+    </div>
+  )
+}
+
 export function AskAiOraclePanel({ onQuickTrade }: { onQuickTrade?: (symbol: string) => void }) {
   const [question, setQuestion] = useState('')
   const [loading, setLoading] = useState(false)
@@ -2041,7 +2133,7 @@ export function AskAiOraclePanel({ onQuickTrade }: { onQuickTrade?: (symbol: str
             )}
           </div>
 
-          <p className="text-xs text-slate-800 whitespace-pre-line leading-relaxed">{answer.exact_answer}</p>
+          <FormattedChatText text={answer.exact_answer} />
 
           <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 pt-1 text-xs">
             <div className="rounded-lg bg-slate-50 px-2.5 py-1.5 border border-slate-100">
@@ -2231,7 +2323,7 @@ export function AIQuantChatView({ onQuickTrade }: { onQuickTrade?: (symbol: stri
                     </span>
                   )}
                 </div>
-                <p className="text-xs whitespace-pre-line leading-relaxed">{m.text}</p>
+                <FormattedChatText text={m.text} isDark={m.role === 'user'} />
 
                 {m.cards?.comparison_table?.length > 0 && (
                   <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">

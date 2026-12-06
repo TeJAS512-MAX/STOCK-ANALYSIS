@@ -19,12 +19,12 @@
 </head>
 <body>
   <h1>Apex Alpha — Multi-Agent Validation &amp; Stress Tear-Sheet</h1>
-  <div class="sub">Generated 2026-12-05 17:04 UTC · Primary Production Strategy: swing_15d_cnc_delivery</div>
+  <div class="sub">Generated 2026-12-06 07:28 UTC · Primary Production Strategy: swing_15d_cnc_delivery</div>
 
   <div class="grid">
-    <div class="card"><div class="k">6-Fold OOS Net Profit</div><div class="v pos">₹32,712.42</div></div>
-    <div class="card"><div class="k">1Y Blind Holdout Profit</div><div class="v pos">₹6,293.04</div></div>
-    <div class="card"><div class="k">Holdout Profit Factor / Max DD</div><div class="v">2.15 / 2.88%</div></div>
+    <div class="card"><div class="k">6-Fold OOS Net Profit</div><div class="v pos">₹32,308.01</div></div>
+    <div class="card"><div class="k">1Y Blind Holdout Profit</div><div class="v pos">₹5,983.25</div></div>
+    <div class="card"><div class="k">Holdout Profit Factor / Max DD</div><div class="v">2.05 / 3.28%</div></div>
     <div class="card"><div class="k">10k Monte Carlo P(&gt;20% DD)</div><div class="v pos">0.00%</div></div>
   </div>
 
@@ -34,19 +34,19 @@
       <tr>
         <td><b>Swing 15d CNC Ensemble</b></td>
         <td>6 Walk-Forward Folds + 250d Blind Holdout</td>
-        <td>6-Fold PF 1.66 · Holdout Win Rate 55.77% · Mean IC 0.0327</td>
+        <td>6-Fold PF 1.65 · Holdout Win Rate 54.73% · Mean IC 0.0320</td>
         <td>PASSED (8/8)</td>
       </tr>
       <tr>
         <td><b>Microstructure 30m (LGBM+XGB+LSTM)</b></td>
         <td>200,000 samples (29 causal features)</td>
-        <td>Val Acc 0.5157 (AUC 0.6247, Dir WR 75.38%) · Holdout AUC 0.6</td>
+        <td>Val Acc 0.5135 (AUC 0.6246, Dir WR 78.67%) · Holdout AUC 0.6001</td>
         <td>TRAINED</td>
       </tr>
       <tr>
         <td><b>Intraday 30m Tribunal</b></td>
         <td>3 Expanding Walk-Forward Folds</td>
-        <td>Combined PF 4.63 · Net PnL ₹179.33 · Capital Preserved vs Baseline ₹15637.22</td>
+        <td>Combined PF 37.15 · Net PnL ₹135.21 · Capital Preserved vs Baseline ₹15593.1</td>
         <td>READY</td>
       </tr>
       <tr>

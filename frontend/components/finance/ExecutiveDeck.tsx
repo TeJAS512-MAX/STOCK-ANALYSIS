@@ -56,6 +56,20 @@ import {
 } from "@/lib/finance/types";
 import { playUiSound } from "./AudioController";
 
+function renderBoldMarkdown(text: string): React.ReactNode {
+  return String(text || "")
+    .split(/(\*\*[^*]+\*\*)/g)
+    .map((part, idx) =>
+      part.startsWith("**") && part.endsWith("**") ? (
+        <strong key={idx} className="font-semibold text-white">
+          {part.slice(2, -2)}
+        </strong>
+      ) : (
+        <React.Fragment key={idx}>{part}</React.Fragment>
+      )
+    );
+}
+
 // Helper for Indian Currency formatting
 function fmtInr(num: number | undefined | null): string {
   if (num === undefined || num === null || isNaN(num)) return "₹0.00";
@@ -87,6 +101,8 @@ export default function ExecutiveDeck({ user, onLogout, onBackToMarket }: Execut
   const state = useAetherStore((s) => s.state);
   const singularity = useAetherStore((s) => s.singularity);
   const candidates = useAetherStore((s) => s.candidates);
+  const nodes = useAetherStore((s) => s.nodes);
+  const edges = useAetherStore((s) => s.edges);
   const messages = useAetherStore((s) => s.messages);
   const isThinking = useAetherStore((s) => s.isThinking);
 
@@ -108,7 +124,7 @@ export default function ExecutiveDeck({ user, onLogout, onBackToMarket }: Execut
 
   // Mobile view toggle (between Chat and Tools on small screens)
   const [mobileTab, setMobileTab] = useState<"chat" | "tools">("chat");
-  const [activeTab, setActiveTab] = useState<"forecast" | "gst" | "ledger" | "profit">("forecast");
+  const [activeTab, setActiveTab] = useState<"forecast" | "gst" | "ledger" | "profit" | "genome">("forecast");
 
   // Chat input
   const [inputText, setInputText] = useState("");
@@ -472,6 +488,15 @@ export default function ExecutiveDeck({ user, onLogout, onBackToMarket }: Execut
               <span className="text-slate-400 text-[10px] block uppercase">Runway</span>
               <span className="text-brand-400 font-bold">{runwayDays.toFixed(1)}d</span>
             </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab("genome")}
+              className="px-3 py-1 rounded-lg bg-black/40 hover:bg-slate-800/80 border border-brand-500/40 text-left transition"
+              title="Inspect Money Health Genome & Causal Graph"
+            >
+              <span className="text-slate-400 text-[10px] block uppercase">Genome</span>
+              <span className="text-brand-400 font-bold">{state?.genome?.overall_score ?? 0}/100</span>
+            </button>
           </div>
 
           {/* Mobile Screen Toggle (Chat vs Tools) */}
@@ -682,7 +707,7 @@ export default function ExecutiveDeck({ user, onLogout, onBackToMarket }: Execut
                   >
                     {/* Main text content */}
                     <div className="whitespace-pre-line space-y-2">
-                      {m.text}
+                      {renderBoldMarkdown(m.text)}
                     </div>
 
                     {/* Rich Structured Cards */}
@@ -970,6 +995,7 @@ export default function ExecutiveDeck({ user, onLogout, onBackToMarket }: Execut
                 <span>Who Owes Me / Who I Owe</span>
               </button>
               <button
+                type="button"
                 onClick={() => setActiveTab("profit")}
                 className={`px-3 py-1.5 rounded-lg font-medium transition flex items-center gap-1.5 ${
                   activeTab === "profit" ? "bg-slate-800 text-white font-semibold border border-slate-700" : "text-slate-400 hover:text-white"
@@ -977,6 +1003,16 @@ export default function ExecutiveDeck({ user, onLogout, onBackToMarket }: Execut
               >
                 <Calculator className="w-3.5 h-3.5 text-warningamber" />
                 <span>Profit & EMI</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("genome")}
+                className={`px-3 py-1.5 rounded-lg font-medium transition flex items-center gap-1.5 ${
+                  activeTab === "genome" ? "bg-slate-800 text-white font-semibold border border-slate-700" : "text-slate-400 hover:text-white"
+                }`}
+              >
+                <Activity className="w-3.5 h-3.5 text-brand-400" />
+                <span>Causal & Genome</span>
               </button>
             </div>
             <div className="text-[11px] text-slate-400 font-mono hidden xl:block">
@@ -1490,6 +1526,128 @@ export default function ExecutiveDeck({ user, onLogout, onBackToMarket }: Execut
                             {emiResult.verdict.text}
                           </div>
                         )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {activeTab === "genome" && (
+                <div className="space-y-4">
+                  {/* Money Health Genome */}
+                  <div className="p-3.5 rounded-xl bg-black/40 border border-slate-800 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <span className="text-[10px] uppercase text-slate-400 block">Money Health Genome</span>
+                        <span className="text-base font-bold text-white">Overall Score: {state?.genome?.overall_score ?? 0} / 100</span>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-mono bg-brand-500/15 text-brand-300 border border-brand-500/30">
+                        {(state?.genome as any)?.trajectory || "STABLE"}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {[
+                        { label: "Liquidity Vitality", val: state?.genome?.liquidity_vitality ?? 0 },
+                        { label: "GST Accrual Shield", val: state?.genome?.gst_accrual_shield ?? state?.genome?.tax_compliance_shield ?? 0 },
+                        { label: "Customer Payment Velocity", val: state?.genome?.customer_payment_velocity ?? state?.genome?.customer_delay_resilience ?? 0 },
+                        { label: "Debt Gravity Balance", val: state?.genome?.debt_gravity_balance ?? state?.genome?.debt_service_health ?? 0 },
+                      ].map((metric) => (
+                        <div key={metric.label} className="p-2 rounded-lg bg-slate-950/80 border border-slate-800/80 space-y-1">
+                          <div className="flex justify-between text-[11px]">
+                            <span className="text-slate-300">{metric.label}</span>
+                            <span className="font-mono text-accentcyan font-semibold">{Number(metric.val).toFixed(0)}</span>
+                          </div>
+                          <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full bg-gradient-to-r from-brand-500 to-accentcyan rounded-full"
+                              style={{ width: `${Math.max(0, Math.min(100, Number(metric.val)))}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* GST Singularity & Liquidity Wormholes */}
+                  <div className="p-3.5 rounded-xl bg-black/40 border border-slate-800 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-200 flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 text-warningamber" />
+                        <span>GST Horizon &amp; Liquidity Wormholes</span>
+                      </span>
+                      {singularity && (
+                        <span className={`px-2 py-0.5 rounded font-mono text-[10px] border ${
+                          singularity.severity === "CRITICAL" || singularity.severity === "TERMINAL"
+                            ? "bg-rose-500/15 text-rose-300 border-rose-500/30"
+                            : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                        }`}>
+                          {singularity.severity} · {singularity.days_to_event_horizon}d to Horizon
+                        </span>
+                      )}
+                    </div>
+                    {singularity && (
+                      <div className="grid grid-cols-3 gap-2 text-[11px] font-mono">
+                        <div className="p-2 rounded bg-slate-950/70 border border-slate-800">
+                          <span className="text-[10px] text-slate-400 block">Tax Demand</span>
+                          <span className="text-white font-bold">{fmtInr(singularity.statutory_tax_demand)}</span>
+                        </div>
+                        <div className="p-2 rounded bg-slate-950/70 border border-slate-800">
+                          <span className="text-[10px] text-slate-400 block">Vault Deficit</span>
+                          <span className="text-warningamber font-bold">{fmtInr(singularity.tax_vault_deficit)}</span>
+                        </div>
+                        <div className="p-2 rounded bg-slate-950/70 border border-slate-800">
+                          <span className="text-[10px] text-slate-400 block">Singularity Depth</span>
+                          <span className="text-rose-300 font-bold">{fmtInr(singularity.singularity_depth)}</span>
+                        </div>
+                      </div>
+                    )}
+                    {candidates && candidates.length > 0 ? (
+                      <div className="space-y-2 pt-1">
+                        {candidates.map((w, idx) => (
+                          <div key={w.id || idx} className="p-2.5 rounded-lg bg-slate-950/90 border border-slate-800 flex items-center justify-between gap-2">
+                            <div className="space-y-0.5">
+                              <div className="font-semibold text-white">{w.title}</div>
+                              <div className="text-[11px] text-slate-400 font-mono">
+                                Liquidity +{fmtCompact(w.gross_liquidity_created)} · Runway +{w.runway_days_restored}d · APR {Number(w.effective_apr_annualized || 0).toFixed(1)}%
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={handleLiquidityBridge}
+                              className="px-2.5 py-1 rounded-lg bg-brand-600 hover:bg-brand-500 text-white text-[11px] font-semibold shrink-0"
+                            >
+                              Bridge Cash
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-400">No active tax deficit wormhole needed on the current horizon.</p>
+                    )}
+                  </div>
+
+                  {/* Causal Spacetime Graph Nodes & Edges */}
+                  <div className="p-3.5 rounded-xl bg-black/40 border border-slate-800 space-y-2.5">
+                    <span className="font-semibold text-slate-200 block">Causal Spacetime Graph ({nodes.length} nodes · {edges.length} links)</span>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {nodes.map((n) => (
+                        <div key={n.id} className="p-2 rounded-lg bg-slate-950/80 border border-slate-800 flex items-center justify-between">
+                          <div>
+                            <div className="font-semibold text-slate-100">{n.label}</div>
+                            <div className="text-[10px] text-slate-400 font-mono">{n.sublabel || n.type}</div>
+                          </div>
+                          <span className="font-mono text-xs font-bold text-accentcyan">{n.value}</span>
+                        </div>
+                      ))}
+                    </div>
+                    {edges.length > 0 && (
+                      <div className="space-y-1 pt-1">
+                        {edges.map((e) => (
+                          <div key={e.id} className="text-[11px] font-mono text-slate-300 flex items-center justify-between px-2 py-1 rounded bg-slate-950/50 border border-slate-800/60">
+                            <span>{e.relation}</span>
+                            <span className={e.isDrain ? "text-rose-400" : "text-emerald-400"}>{e.isDrain ? "OUTFLOW / TAX DRAIN" : "LIQUIDITY INFLOW"}</span>
+                          </div>
+                        ))}
                       </div>
                     )}
                   </div>

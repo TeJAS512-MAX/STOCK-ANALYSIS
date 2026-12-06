@@ -1,7 +1,7 @@
 {
   "status": "ok",
   "trained": true,
-  "generated_at": "2026-12-05T16:51:17.933363+00:00",
+  "generated_at": "2026-12-06T06:43:57.383114+00:00",
   "architecture": "60% LightGBM + 10% XGBoost + 30% Residual PyTorch LSTM (30-bar causal window)",
   "ensemble_weights": {
     "lgbm": 0.6,
@@ -16,22 +16,22 @@
   "train_samples": 140000,
   "validation_metrics": {
     "samples": 29860,
-    "accuracy": 0.5157,
-    "macro_f1": 0.3692,
-    "log_loss": 1.0073,
-    "roc_auc_ovr": 0.6247,
-    "confident_signals": 130,
-    "confident_exact_win_rate_pct": 68.46,
-    "confident_dir_win_rate_pct": 75.38
+    "accuracy": 0.5135,
+    "macro_f1": 0.3689,
+    "log_loss": 1.0079,
+    "roc_auc_ovr": 0.6246,
+    "confident_signals": 75,
+    "confident_exact_win_rate_pct": 74.67,
+    "confident_dir_win_rate_pct": 78.67
   },
   "holdout_test_metrics": {
     "samples": 29860,
     "accuracy": 0.4531,
-    "macro_f1": 0.3475,
-    "log_loss": 1.055,
-    "roc_auc_ovr": 0.6,
-    "confident_signals": 47,
-    "confident_exact_win_rate_pct": 42.55,
-    "confident_dir_win_rate_pct": 53.19
+    "macro_f1": 0.3509,
+    "log_loss": 1.0544,
+    "roc_auc_ovr": 0.6001,
+    "confident_signals": 58,
+    "confident_exact_win_rate_pct": 50.0,
+    "confident_dir_win_rate_pct": 58.62
   }
 }

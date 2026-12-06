@@ -36,22 +36,22 @@
     "pytorch_resnet"
   ],
   "model_weights": {
-    "hgb": 0.1435,
-    "rf": 0.1438,
-    "et": 0.1432,
-    "dnn": 0.1414,
-    "xgb": 0.1441,
+    "hgb": 0.1442,
+    "rf": 0.1436,
+    "et": 0.1428,
+    "dnn": 0.1411,
+    "xgb": 0.1438,
     "lgbm": 0.1442,
-    "pytorch_resnet": 0.1397
+    "pytorch_resnet": 0.1404
   },
   "validation_log_losses": {
-    "hgb": 0.6159,
-    "rf": 0.6156,
-    "et": 0.6163,
-    "dnn": 0.6185,
-    "xgb": 0.6152,
-    "lgbm": 0.6152,
-    "pytorch_resnet": 0.6204
+    "hgb": 0.615,
+    "rf": 0.6157,
+    "et": 0.6166,
+    "dnn": 0.6186,
+    "xgb": 0.6155,
+    "lgbm": 0.615,
+    "pytorch_resnet": 0.6194
   },
   "hardware_acceleration": {
     "cpu_threads": 8,
@@ -59,11 +59,11 @@
   },
   "training_rows": 192000,
   "validation_rows": 48000,
-  "validation_accuracy": 0.6929,
-  "validation_selected_signals": 111,
-  "validation_selected_win_rate": 0.5495,
+  "validation_accuracy": 0.6928,
+  "validation_selected_signals": 106,
+  "validation_selected_win_rate": 0.5472,
   "class_balance": {
-    "wins": 71265,
-    "losses": 168735
+    "wins": 71268,
+    "losses": 168732
   }
 }

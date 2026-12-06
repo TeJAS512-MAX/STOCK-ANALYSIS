@@ -86,10 +86,14 @@ export interface LiquidityWormhole {
 export interface MoneyHealthGenome {
   overall_score: number;
   liquidity_vitality: number;
-  tax_compliance_shield: number;
-  customer_delay_resilience: number;
-  debt_service_health: number;
-  capital_efficiency: number;
+  tax_compliance_shield?: number;
+  customer_delay_resilience?: number;
+  debt_service_health?: number;
+  capital_efficiency?: number;
+  gst_accrual_shield?: number;
+  customer_payment_velocity?: number;
+  debt_gravity_balance?: number;
+  trajectory?: string;
 }
 
 export interface GSTSingularity {

@@ -1,117 +1,78 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-02T17:10:19.554270+00:00",
-  "total_recorded_outcomes": 17,
-  "clean_outcomes_count": 17,
+  "updated_at": "2026-12-06T07:38:11.204773+00:00",
+  "total_recorded_outcomes": 10,
+  "clean_outcomes_count": 10,
   "split_artifacts_quarantined": 0,
   "adaptive_weights": {
-    "swing_ensemble": 0.456,
-    "deep_pytorch": 0.544
+    "swing_ensemble": 0.72,
+    "deep_pytorch": 0.28
   },
   "model_ewma_sq_err": {
-    "swing_ensemble": 6.2014,
-    "deep_pytorch": 5.199
+    "swing_ensemble": 4.0,
+    "deep_pytorch": 4.0
   },
   "regime_stats": {
-    "ranging": {
-      "trades": 2,
-      "wins": 1,
-      "ewma_ret_pct": -0.3596,
-      "ewma_win_rate": 0.5392,
-      "total_pnl": -68.4
-    },
     "trending": {
-      "trades": 15,
-      "wins": 11,
-      "ewma_ret_pct": 0.2295,
-      "ewma_win_rate": 0.5928,
-      "total_pnl": 562.76
+      "trades": 10,
+      "wins": 7,
+      "ewma_ret_pct": 0.1023,
+      "ewma_win_rate": 0.3545,
+      "total_pnl": 137.16
     }
   },
   "sector_stats": {
+    "PHARMA": {
+      "trades": 3,
+      "wins": 1,
+      "ewma_ret_pct": -0.0214,
+      "ewma_win_rate": 0.3318,
+      "total_pnl": 18.63
+    },
+    "CONSUMER": {
+      "trades": 3,
+      "wins": 3,
+      "ewma_ret_pct": 1.2704,
+      "ewma_win_rate": 0.8134,
+      "total_pnl": 70.07
+    },
+    "IT": {
+      "trades": 1,
+      "wins": 1,
+      "ewma_ret_pct": 0.593,
+      "ewma_win_rate": 0.64,
+      "total_pnl": 18.5
+    },
+    "INDUSTRIALS": {
+      "trades": 2,
+      "wins": 2,
+      "ewma_ret_pct": 0.4674,
+      "ewma_win_rate": 0.7408,
+      "total_pnl": 32.96
+    },
     "ENERGY_POWER": {
       "trades": 1,
       "wins": 0,
-      "ewma_ret_pct": -0.7819,
+      "ewma_ret_pct": -0.2153,
       "ewma_win_rate": 0.36,
-      "total_pnl": -92.22
-    },
-    "METALS_IND": {
-      "trades": 1,
-      "wins": 1,
-      "ewma_ret_pct": 0.2033,
-      "ewma_win_rate": 0.64,
-      "total_pnl": 23.82
-    },
-    "IT": {
-      "trades": 4,
-      "wins": 2,
-      "ewma_ret_pct": -1.1668,
-      "ewma_win_rate": 0.384,
-      "total_pnl": -133.04
-    },
-    "CONSUMER": {
-      "trades": 4,
-      "wins": 4,
-      "ewma_ret_pct": 1.2468,
-      "ewma_win_rate": 0.8656,
-      "total_pnl": 251.38
-    },
-    "INDUSTRIALS": {
-      "trades": 3,
-      "wins": 2,
-      "ewma_ret_pct": -1.1041,
-      "ewma_win_rate": 0.5334,
-      "total_pnl": -126.65
-    },
-    "PHARMA": {
-      "trades": 3,
-      "wins": 2,
-      "ewma_ret_pct": 1.7328,
-      "ewma_win_rate": 0.6682,
-      "total_pnl": 464.75
-    },
-    "BANKING_FINANCE": {
-      "trades": 1,
-      "wins": 1,
-      "ewma_ret_pct": 0.9694,
-      "ewma_win_rate": 0.64,
-      "total_pnl": 106.32
+      "total_pnl": -3.0
     }
   },
   "symbol_memory": {},
   "linear_residual_weights": [
-    -0.21522,
-    -0.64604,
-    -0.07879,
-    -0.09825,
-    -0.10187,
+    -0.13821,
+    -0.2137,
+    -0.10806,
+    0.08573,
+    0.0208,
     0.0,
     0.0,
-    -0.04185
+    0.03213
   ],
-  "linear_residual_bias": -0.28093,
+  "linear_residual_bias": -0.16069,
   "recent_mistakes": [
     {
-      "timestamp": "2026-12-05T11:04:43.765731+00:00",
-      "symbol": "COALINDIA",
-      "strategy": "swing_cnc_arena",
-      "sector": "ENERGY_POWER",
-      "regime": "ranging",
-      "direction": "LONG",
-      "entry_price": 412.8063,
-      "exit_price": 401.6,
-      "realized_pnl": -92.22,
-      "realized_pct": -2.7925,
-      "predicted_swing_pct": 1.747,
-      "predicted_deep_pct": 0.8932,
-      "ml_probability": null,
-      "reason": "HORIZON_15D",
-      "mistake_type": "overconfident_forecast_miss",
-      "quarantined_anomaly": false
-    },
-    {
-      "timestamp": "2026-12-05T11:04:43.848778+00:00",
+      "timestamp": "2026-12-06T07:38:02.982898+00:00",
       "symbol": "SUNPHARMA",
       "strategy": "swing_cnc_arena",
       "sector": "PHARMA",
@@ -129,57 +90,39 @@
       "quarantined_anomaly": false
     },
     {
-      "timestamp": "2026-12-05T11:04:43.848778+00:00",
-      "symbol": "PIDILITIND",
+      "timestamp": "2026-12-06T07:38:02.987899+00:00",
+      "symbol": "COALINDIA",
       "strategy": "swing_cnc_arena",
-      "sector": "INDUSTRIALS",
+      "sector": "ENERGY_POWER",
       "regime": "trending",
       "direction": "LONG",
-      "entry_price": 1620.81,
-      "exit_price": 1556.4,
-      "realized_pnl": -131.31,
-      "realized_pct": -4.0508,
-      "predicted_swing_pct": 1.8031,
+      "entry_price": 390.195,
+      "exit_price": 387.5,
+      "realized_pnl": -3.0,
+      "realized_pct": -0.7688,
+      "predicted_swing_pct": 1.878,
       "predicted_deep_pct": null,
       "ml_probability": null,
       "reason": "ARENA_END_MARK",
-      "mistake_type": "overconfident_forecast_miss",
+      "mistake_type": "adverse_market_reversal",
       "quarantined_anomaly": false
     },
     {
-      "timestamp": "2026-12-05T11:04:43.849892+00:00",
-      "symbol": "TECHM",
+      "timestamp": "2026-12-06T07:38:02.991218+00:00",
+      "symbol": "DRREDDY",
       "strategy": "swing_cnc_arena",
-      "sector": "IT",
+      "sector": "PHARMA",
       "regime": "trending",
       "direction": "LONG",
-      "entry_price": 950.9752,
-      "exit_price": 913.9,
-      "realized_pnl": -113.42,
-      "realized_pct": -3.9756,
-      "predicted_swing_pct": 2.3216,
+      "entry_price": 1390.8951,
+      "exit_price": 1383.6,
+      "realized_pnl": -8.4,
+      "realized_pct": -0.6039,
+      "predicted_swing_pct": 1.7241,
       "predicted_deep_pct": null,
       "ml_probability": null,
       "reason": "ARENA_END_MARK",
-      "mistake_type": "overconfident_forecast_miss",
-      "quarantined_anomaly": false
-    },
-    {
-      "timestamp": "2026-12-05T11:04:43.850965+00:00",
-      "symbol": "TCS",
-      "strategy": "swing_cnc_arena",
-      "sector": "IT",
-      "regime": "trending",
-      "direction": "LONG",
-      "entry_price": 2601.5001,
-      "exit_price": 2546.0,
-      "realized_pnl": -57.54,
-      "realized_pct": -2.2118,
-      "predicted_swing_pct": 2.1785,
-      "predicted_deep_pct": null,
-      "ml_probability": null,
-      "reason": "ARENA_END_MARK",
-      "mistake_type": "overconfident_forecast_miss",
+      "mistake_type": "adverse_market_reversal",
       "quarantined_anomaly": false
     }
   ],
@@ -218,6 +161,33 @@
       "mistake_category": "Adverse Market Reversal",
       "root_cause": "Entered a trending regime trade at an extended level (SMA20 distance 4.63%, RSI 68.21) right before a market reversal caused an arena end mark exit.",
       "actionable_rule": "Do not enter trending trades when RSI exceeds 65 and distance from SMA20 exceeds 4.0% to avoid late-cycle entries.",
+      "block_reentry": true
+    },
+    {
+      "timestamp": "2026-12-06T07:38:04.392201+00:00",
+      "symbol": "SUNPHARMA",
+      "realized_pct": -0.7922,
+      "mistake_category": "market_timing",
+      "root_cause": "Entered long in a trending regime with overbought momentum (RSI 73.9) and weak volume (vol_ratio 0.82), making the trade vulnerable to a mean-reverting pullback before hitting the predicted swing target.",
+      "actionable_rule": "Do not enter long trades when RSI exceeds 70 and volume ratio is below 1.0, to avoid late-stage momentum entries.",
+      "block_reentry": true
+    },
+    {
+      "timestamp": "2026-12-06T07:38:05.190673+00:00",
+      "symbol": "DRREDDY",
+      "realized_pct": -0.6039,
+      "mistake_category": "market_regime_shift",
+      "root_cause": "Entered a trending trade with low volume (0.42) and high RSI (69.28) near resistance, leading to adverse reversal before swing target execution.",
+      "actionable_rule": "Reject entries when volume ratio is below 0.5 and RSI exceeds 68 in trending regimes.",
+      "block_reentry": true
+    },
+    {
+      "timestamp": "2026-12-06T07:38:06.242757+00:00",
+      "symbol": "COALINDIA",
+      "realized_pct": -0.7688,
+      "mistake_category": "Market Regime Misalignment",
+      "root_cause": "Entered a trending strategy long position while price was below SMA20 (-2.04%) with negative 20-day momentum (-1.87%), mistaking a downtrend continuation for a dip.",
+      "actionable_rule": "Do not enter long trades when price is below SMA20 and 20-day return is negative, regardless of RSI levels.",
       "block_reentry": true
     }
   ],

@@ -1,16 +1,16 @@
 {
-  "model_type": "ridge_regression",
-  "selected_threshold_pct": 0.15,
+  "model_type": "zero_return_baseline",
+  "selected_threshold_pct": 0.0,
   "walk_forward_thresholds_pct": {
     "zero_return_baseline": 0.0,
-    "ridge_regression": 0.15,
+    "ridge_regression": 0.1,
     "random_forest_regression": 0.05,
-    "extra_trees_regression": 0.05,
+    "extra_trees_regression": 0.1,
     "hist_gradient_boosting_regression": 0.15,
     "regularized_hist_gradient_boosting": 0.15,
     "ridge_hgb_blend_regression": 0.0,
-    "tree_voting_regression": 0.1,
-    "xgb_gpu_regression": 0.05,
+    "tree_voting_regression": 0.0,
+    "xgb_gpu_regression": 0.0,
     "lgbm_regression": 0.0
   },
   "schema_version": 11,
@@ -18,7 +18,7 @@
   "data_source": "upstox_live",
   "data_report": {
     "provider": "upstox",
-    "refreshed_at": "2026-12-04T14:51:39.233986+00:00"
+    "refreshed_at": "2026-12-06T06:50:20.967348+00:00"
   },
   "eligible_for_live_display": false,
   "historical_gates_passed": false,
@@ -26,18 +26,18 @@
   "promotion_checks": {
     "walk_forward_mae_beats_zero_return_baseline": false,
     "validation_mae_beats_zero_return_baseline": false,
-    "validation_paper_profit_target_reached": true,
+    "validation_paper_profit_target_reached": false,
     "validation_drawdown_within_limit": true,
-    "walk_forward_paper_profit_per_session_positive": true,
+    "walk_forward_paper_profit_per_session_positive": false,
     "holdout_mae_improvement_interval_excludes_zero": false,
     "holdout_paper_profit_target_reached": false,
     "historical_promotion_enabled": false
   },
   "paper_backtest": {
     "strategy": "Long-only; enter at next session open and exit at its close",
-    "initial_capital": 100000.0,
+    "initial_capital": 50000.0,
     "profit_target": 500.0,
-    "target_equity": 100500.0,
+    "target_equity": 50500.0,
     "max_drawdown_limit": 1000.0,
     "max_position_pct": 10.0,
     "commission_pct_per_side": 0.03,
@@ -47,7 +47,7 @@
     "trades": 0,
     "win_rate": 0.0,
     "total_costs": 0.0,
-    "final_equity": 100000.0,
+    "final_equity": 50000.0,
     "net_profit": 0.0,
     "max_drawdown": 0.0,
     "profit_target_reached": false,
@@ -57,9 +57,9 @@
   },
   "paper_backtest_1000_target": {
     "strategy": "Long-only; enter at next session open and exit at its close",
-    "initial_capital": 100000.0,
+    "initial_capital": 50000.0,
     "profit_target": 1000.0,
-    "target_equity": 101000.0,
+    "target_equity": 51000.0,
     "max_drawdown_limit": 1000.0,
     "max_position_pct": 10.0,
     "commission_pct_per_side": 0.03,
@@ -69,7 +69,7 @@
     "trades": 0,
     "win_rate": 0.0,
     "total_costs": 0.0,
-    "final_equity": 100000.0,
+    "final_equity": 50000.0,
     "net_profit": 0.0,
     "max_drawdown": 0.0,
     "profit_target_reached": false,
@@ -290,7 +290,7 @@
     "samples": 163395,
     "through": "2026-12-04T00:00:00+05:30",
     "symbols": 67,
-    "generated_at": "2026-12-04T15:06:03.359084+00:00"
+    "generated_at": "2026-12-06T07:06:54.227394+00:00"
   },
   "target_summary_pct": {
     "mean": -0.227,
@@ -304,8 +304,8 @@
       1.2206
     ],
     "ridge_regression": [
-      1.5682,
-      1.525,
+      1.569,
+      1.5251,
       1.2206
     ],
     "random_forest_regression": [
@@ -314,9 +314,9 @@
       1.2303
     ],
     "extra_trees_regression": [
-      1.5416,
-      1.5247,
-      1.2203
+      1.5413,
+      1.5248,
+      1.2204
     ],
     "hist_gradient_boosting_regression": [
       1.5463,
@@ -334,14 +334,14 @@
       1.2063
     ],
     "tree_voting_regression": [
-      1.5421,
-      1.5309,
-      1.2212
+      1.5281,
+      1.5013,
+      1.207
     ],
     "xgb_gpu_regression": [
-      1.544,
-      1.5429,
-      1.2237
+      1.5344,
+      1.5153,
+      1.2089
     ],
     "lgbm_regression": [
       1.5342,
@@ -356,105 +356,105 @@
       0.0
     ],
     "ridge_regression": [
-      -26.8594,
-      288.2,
-      113.9487
+      -27.6544,
+      -123.75,
+      62.4943
     ],
     "random_forest_regression": [
-      38.617,
-      -122.4218,
-      -134.5055
+      -46.7547,
+      -60.8944,
+      -52.1286
     ],
     "extra_trees_regression": [
-      -44.5162,
-      13.249,
-      61.667
+      -47.9881,
+      1.5636,
+      24.32
     ],
     "hist_gradient_boosting_regression": [
-      222.5657,
-      -683.765,
-      -48.3024
+      -23.0526,
+      -173.7562,
+      -55.6959
     ],
     "regularized_hist_gradient_boosting": [
-      -32.1455,
-      -268.105,
-      -249.1164
+      -32.6435,
+      -135.7736,
+      -117.0859
     ],
     "ridge_hgb_blend_regression": [
-      46.8815,
-      -258.9262,
-      -185.885
+      -19.1268,
+      -120.6182,
+      -73.8427
     ],
     "tree_voting_regression": [
-      186.2171,
-      -280.7063,
-      -85.3867
+      -17.5368,
+      -134.7873,
+      -52.1286
     ],
     "xgb_gpu_regression": [
-      186.2171,
-      -243.0213,
-      -55.5343
+      37.6422,
+      -93.2709,
+      -75.5877
     ],
     "lgbm_regression": [
-      155.1186,
-      240.5117,
-      -58.1329
+      -14.9613,
+      -73.5991,
+      -62.5655
     ]
   },
-  "selected_model": "ridge_regression",
+  "selected_model": "zero_return_baseline",
   "selected_model_beats_walk_forward_zero_return_baseline_by_mae": false,
   "selected_model_beats_validation_zero_return_baseline_by_mae": false,
-  "selected_model_positive_walk_forward_paper_profit": true,
+  "selected_model_positive_walk_forward_paper_profit": false,
   "best_walk_forward_baseline": "zero_return_baseline",
   "validation": {
     "mae_pct": 1.1536,
     "rmse_pct": 1.5898,
     "r2": -0.0171,
-    "trade_signals": 25,
-    "mean_predicted_net_return_pct": 0.0002,
+    "trade_signals": 0,
+    "mean_predicted_net_return_pct": 0.0,
     "beats_zero_return_baseline_by_mae": false,
     "paper_backtest": {
       "strategy": "Long-only; enter at next session open and exit at its close",
-      "initial_capital": 100000.0,
+      "initial_capital": 50000.0,
       "profit_target": 500.0,
-      "target_equity": 100500.0,
+      "target_equity": 50500.0,
       "max_drawdown_limit": 1000.0,
       "max_position_pct": 10.0,
       "commission_pct_per_side": 0.03,
       "slippage_pct_per_side": 0.05,
       "sessions_in_holdout": 717,
-      "sessions_evaluated": 188,
-      "trades": 6,
-      "win_rate": 0.5,
-      "total_costs": 91.09,
-      "final_equity": 100514.31,
-      "net_profit": 514.31,
+      "sessions_evaluated": 717,
+      "trades": 0,
+      "win_rate": 0.0,
+      "total_costs": 0.0,
+      "final_equity": 50000.0,
+      "net_profit": 0.0,
       "max_drawdown": 0.0,
-      "profit_target_reached": true,
+      "profit_target_reached": false,
       "max_drawdown_reached": false,
-      "stop_reason": "profit_target_reached",
+      "stop_reason": "holdout_complete",
       "exclusions": "Taxes and exchange/regulatory fees are not modeled."
     },
     "paper_backtest_1000_target": {
       "strategy": "Long-only; enter at next session open and exit at its close",
-      "initial_capital": 100000.0,
+      "initial_capital": 50000.0,
       "profit_target": 1000.0,
-      "target_equity": 101000.0,
+      "target_equity": 51000.0,
       "max_drawdown_limit": 1000.0,
       "max_position_pct": 10.0,
       "commission_pct_per_side": 0.03,
       "slippage_pct_per_side": 0.05,
       "sessions_in_holdout": 717,
-      "sessions_evaluated": 404,
-      "trades": 13,
-      "win_rate": 0.3077,
-      "total_costs": 188.5,
-      "final_equity": 99514.3,
-      "net_profit": -485.7,
-      "max_drawdown": 1000.01,
+      "sessions_evaluated": 717,
+      "trades": 0,
+      "win_rate": 0.0,
+      "total_costs": 0.0,
+      "final_equity": 50000.0,
+      "net_profit": 0.0,
+      "max_drawdown": 0.0,
       "profit_target_reached": false,
-      "max_drawdown_reached": true,
-      "stop_reason": "max_drawdown_reached",
+      "max_drawdown_reached": false,
+      "stop_reason": "holdout_complete",
       "exclusions": "Taxes and exchange/regulatory fees are not modeled."
     },
     "baselines": {
@@ -1027,97 +1027,5 @@
     ],
     "out_of_sample_beats_zero_return_baseline_with_95pct_confidence": false
   },
-  "top_feature_importance": {
-    "candle_body_pct": 0.277304,
-    "return_1": 0.189531,
-    "overnight_gap_pct": 0.150512,
-    "excess_return_1": 0.143307,
-    "trend_strength": 0.109435,
-    "nifty_return_1": 0.096258,
-    "dist_20d_high_pct": 0.05797,
-    "return_20": 0.040637,
-    "nifty_return_5": 0.035222,
-    "gap_x_body": 0.034121,
-    "range_pct": 0.025948,
-    "nifty_return_20": 0.025126,
-    "close_in_range": 0.023811,
-    "volatility_ratio_vs_nifty": 0.023364,
-    "volume_ratio": 0.021931,
-    "momentum_10": 0.018943,
-    "symbol__INDIGO": 0.016607,
-    "symbol__ONGC": 0.014096,
-    "rsi_centered": 0.013193,
-    "rsi": 0.013193,
-    "symbol__COFORGE": 0.012569,
-    "nifty_realized_volatility_20": 0.011445,
-    "excess_return_5": 0.010545,
-    "symbol__PNB": 0.009942,
-    "return_5": 0.009448,
-    "symbol__LUPIN": 0.008924,
-    "symbol__ITC": 0.008858,
-    "symbol__GAIL": 0.00881,
-    "symbol__TATAPOWER": 0.008584,
-    "symbol__ICICIBANK": 0.008491,
-    "symbol__COALINDIA": 0.00836,
-    "volatility_pct": 0.007969,
-    "symbol__TITAN": 0.00796,
-    "realized_volatility_20": 0.007675,
-    "symbol__DIVISLAB": 0.007483,
-    "symbol__HEROMOTOCO": 0.00722,
-    "symbol__KOTAKBANK": 0.007027,
-    "symbol__TRENT": 0.006946,
-    "symbol__HDFCBANK": 0.006801,
-    "symbol__BEL": 0.006741,
-    "symbol__TVSMOTOR": 0.006498,
-    "symbol__GODREJCP": 0.006373,
-    "symbol__JSWSTEEL": 0.006357,
-    "symbol__CIPLA": 0.0059,
-    "symbol__TECHM": 0.00587,
-    "symbol__INFY": 0.005808,
-    "symbol__DABUR": 0.005501,
-    "symbol__BAJFINANCE": 0.005123,
-    "symbol__TATASTEEL": 0.004875,
-    "symbol__GRASIM": 0.004817,
-    "symbol__NTPC": 0.004784,
-    "symbol__DLF": 0.00471,
-    "symbol__ABB": 0.004365,
-    "symbol__BHARTIARTL": 0.004293,
-    "symbol__ADANIPORTS": 0.004268,
-    "symbol__CHOLAFIN": 0.004103,
-    "symbol__TORNTPHARM": 0.004043,
-    "symbol__BHEL": 0.003812,
-    "symbol__AXISBANK": 0.003422,
-    "symbol__APOLLOHOSP": 0.003182,
-    "symbol__SUNPHARMA": 0.002974,
-    "symbol__DRREDDY": 0.002901,
-    "symbol__HAL": 0.002845,
-    "symbol__PERSISTENT": 0.002784,
-    "symbol__TCS": 0.002736,
-    "symbol__SBIN": 0.002721,
-    "symbol__WIPRO": 0.002647,
-    "symbol__LT": 0.002624,
-    "symbol__BRITANNIA": 0.002609,
-    "symbol__RELIANCE": 0.002469,
-    "symbol__COLPAL": 0.002437,
-    "symbol__BANKBARODA": 0.002376,
-    "symbol__MARUTI": 0.002257,
-    "symbol__HCLTECH": 0.002241,
-    "symbol__PIDILITIND": 0.002175,
-    "symbol__HINDUNILVR": 0.001872,
-    "symbol__ULTRACEMCO": 0.001755,
-    "symbol__VBL": 0.001464,
-    "symbol__ETERNAL": 0.001323,
-    "symbol__HAVELLS": 0.00119,
-    "symbol__ZOMATO": 0.001169,
-    "symbol__BAJAJ-AUTO": 0.001126,
-    "symbol__EICHERMOT": 0.001078,
-    "symbol__BAJAJFINSV": 0.001077,
-    "symbol__ASIANPAINT": 0.001032,
-    "symbol__SHRIRAMFIN": 0.000868,
-    "symbol__SIEMENS": 0.000622,
-    "symbol__M&M": 0.000274,
-    "excess_return_20": 0.00017,
-    "symbol__NESTLEIND": 0.00013,
-    "symbol__POWERGRID": 4e-05
-  }
+  "top_feature_importance": {}
 }
