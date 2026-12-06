@@ -125,6 +125,8 @@ async def test_bot_engine_nonpytest_swing_intraday_entry_and_reset(tmp_path, mon
     monkeypatch.setattr(mf_mod.ml_filter, "predict", lambda c: 0.78)
     monkeypatch.setattr(ad_mod.ai_debate_engine, "analyze_event", lambda *a, **kw: {"final_decision": "TRADE", "sentiment_label": "POSITIVE"})
     monkeypatch.setattr(be_mod, "evaluate_ensemble_consensus", lambda **kw: {"approved": True, "reasons": []})
+    from intelligence import microstructure_agent as ms_mod
+    monkeypatch.setattr(ms_mod.microstructure_agent, "predict", lambda *a, **kw: {"prob_down": 0.1, "prob_neutral": 0.2, "prob_up": 0.7, "confidence": 0.7, "signal": "BUY", "micro_score": 0.5, "model_loaded": False})
     await eng._run_intraday_cycle(eng.broker, {"TCS": "NSE_EQ|TCS"}, set())
     assert any("INTRADAY BUY" in l["message"] for l in eng.logs)
 

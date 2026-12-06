@@ -10,7 +10,7 @@ addopts = [
     "--cov=.",
     "--cov-report=term-missing",
     "--cov-report=html:coverage_html",
-    "--cov-fail-under=90",
+    "--cov-fail-under=95",
 ]
 markers = [
     "unit: Unit tests (no external dependencies)",

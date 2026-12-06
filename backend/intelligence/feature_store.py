@@ -218,10 +218,10 @@ def compute_microstructure_indicators(
 
     # Purely causal intraday high/low position via cummax/cummin within IST calendar day
     if "timestamp" in df.columns:
-        ts_dt = pd.to_datetime(df["timestamp"], errors="coerce")
+        ts_dt = pd.to_datetime(df["timestamp"], utc=True, errors="coerce")
         valid_ts = ts_dt.notna()
         if valid_ts.any():
-            day_key = ts_dt.dt.date.ffill().bfill()
+            day_key = ts_dt.dt.tz_convert("Asia/Kolkata").dt.date.ffill().bfill()
             day_hi = high.groupby(day_key).cummax()
             day_lo = low.groupby(day_key).cummin()
             day_span = (day_hi - day_lo).replace(0.0, np.nan)
