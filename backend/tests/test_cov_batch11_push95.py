@@ -122,7 +122,9 @@ async def test_bot_engine_swing_risk_retry_stress_and_intraday_exits(tmp_path, m
 
     monkeypatch.setattr(rd_mod, "get_readiness_snapshot", lambda: {"swing_oos_ready": True, "intraday_oos_ready": True})
     monkeypatch.setattr(rss_mod, "ingest_public_news", lambda: (_ for _ in ()).throw(RuntimeError("rss err")))
-    now_ts = datetime.now(timezone.utc).isoformat()
+    fixed_11am = datetime(2026, 12, 7, 11, 0, tzinfo=be_mod.IST_ZONE)
+    fixed_11am_utc = fixed_11am.astimezone(timezone.utc)
+    now_ts = (fixed_11am_utc - timedelta(minutes=5)).isoformat()
     feats_short = {
         "NIFTY50": {"symbol": "NIFTY50", "timestamp": now_ts, "close": 24100.0, "open": 24000.0, "ema9": 24120.0, "ema21": 24000.0, "ltp": 24100.0, "rsi": 55.0, "sma20": 24000.0},
         "TCS": {"symbol": "TCS", "timestamp": now_ts, "close": 3850.0, "open": 3800.0, "ema9": 3840.0, "ema21": 3810.0, "ltp": 3850.0, "vol_ratio": 1.6, "atr14": 25.0, "rsi": 72.0, "sma20": 3820.0, "macd": -0.5, "macd_signal": 0.0, "macd_hist": -0.5, "bb_pct_b": 0.9, "volatility": 1.2, "momentum": -0.5, "trend_strength": 0.5, "range_pct": 1.3},
@@ -137,8 +139,7 @@ async def test_bot_engine_swing_risk_retry_stress_and_intraday_exits(tmp_path, m
     pb_int = PaperBroker(initial_capital=100_000.0, state_path=None)
     await pb_int.place_order(ticker="NSE_EQ|TCS", direction="BUY", quantity=1, order_type="MARKET", price=3850.0)
     eng._exit_plans = {"NSE_EQ|TCS": {"direction": "LONG", "stop_loss": 3900.0, "take_profit": 4100.0}}
-    eng._entry_times = {"NSE_EQ|TCS": datetime.now(timezone.utc) - timedelta(minutes=10)}
-    fixed_11am = datetime(2026, 12, 7, 11, 0, tzinfo=be_mod.IST_ZONE)
+    eng._entry_times = {"NSE_EQ|TCS": fixed_11am_utc - timedelta(minutes=10)}
     monkeypatch.setattr(be_mod, "datetime", type("_DT", (datetime,), {"now": classmethod(lambda cls, tz=None: fixed_11am if tz else fixed_11am.replace(tzinfo=None))}))
     await eng._run_intraday_cycle(pb_int, {"TCS": "NSE_EQ|TCS"}, set())
     assert "NSE_EQ|TCS" not in eng._exit_plans

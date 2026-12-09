@@ -17,7 +17,7 @@ from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from core.config import get_settings
-from core.security import ROLES_PERMISSIONS, decode_token, has_permission
+from core.security import decode_token, has_permission
 
 _bearer = HTTPBearer(auto_error=False)
 

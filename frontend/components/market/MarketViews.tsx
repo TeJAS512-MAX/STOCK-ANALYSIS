@@ -4,10 +4,10 @@ import { useEffect, useState } from 'react'
 import { formatSignedInr } from '../../lib/format'
 import {
   Activity, AlertTriangle, BookOpen, BrainCircuit,
-  ChevronRight, Clock, Database, FileText, Info,
+  ChevronRight, Clock, FileText, Info,
   LayoutDashboard, Newspaper, Shield, ShieldAlert,
-  TrendingDown, TrendingUp, Wallet, Zap, Minus, Briefcase, ListOrdered,
-  Key, CheckCircle, XCircle, RefreshCw
+  TrendingUp, Wallet, Zap, Briefcase, ListOrdered,
+  Key, CheckCircle, XCircle, RefreshCw, Lock, Unlock
 } from 'lucide-react'
 import clsx from 'clsx'
 import useSWR, { mutate as globalMutate } from 'swr'
@@ -142,7 +142,7 @@ export function StatCard({ label, value, sub, trend }: { label: string; value: s
       : 'glow-card-blue'
 
   return (
-    <div className={clsx('glow-card rounded-2xl p-4 flex flex-col gap-1', glowClass)}>
+    <div className={clsx('glow-card rounded-xl p-4 flex flex-col gap-1', glowClass)}>
       <div className="text-xs text-slate-500 font-medium">{label}</div>
       <div className="text-xl font-bold text-slate-900 tracking-tight tabular-nums">{value}</div>
       {sub && (
@@ -165,7 +165,7 @@ export function Sidebar({ active, onNavigate }: { active: string; onNavigate: (i
 
   const primaryGroups = [
     {
-      title: 'AI Agents (2 Active)',
+      title: 'AI Agents',
       items: [
         { id: 'bot',     label: 'Stock & Trading AI', icon: Zap },
         { id: 'ai_chat', label: 'AI Chatbot Agent',   icon: BrainCircuit },
@@ -192,36 +192,24 @@ export function Sidebar({ active, onNavigate }: { active: string; onNavigate: (i
   ]
 
   const extraItems = [
-    { id: 'company',       label: 'Company Intel',     icon: FileText },
-    { id: 'backtest',      label: 'Backtest Audit',    icon: Activity },
-    { id: 'news_intel',    label: 'Market News',       icon: Newspaper },
-    { id: 'signals',       label: 'Watchlist Signals', icon: BrainCircuit },
-    { id: 'ai_terminal',   label: 'AI Debate',         icon: BookOpen },
-    { id: 'opportunities', label: 'Scan Log',          icon: Zap },
-    { id: 'event_radar',   label: 'Event Radar',       icon: Newspaper },
-    { id: 'causal_map',    label: 'Causal Drivers',    icon: Database },
-    { id: 'expectations',  label: 'Expectations',      icon: TrendingUp },
-    { id: 'priced_in',     label: 'Priced-In',         icon: TrendingDown },
-    { id: 'strategy',      label: 'Strategy Spec',     icon: BookOpen },
-    { id: 'model_lab',     label: 'Model Weights',     icon: Database },
-    { id: 'journal',       label: 'Trade Journal',     icon: FileText },
-    { id: 'portfolio',     label: 'Account Summary',   icon: Wallet },
-    { id: 'performance',   label: 'OOS Validation',    icon: Activity },
-    { id: 'data_quality',  label: 'Data Probe',        icon: Database },
-    { id: 'health',        label: 'System Health',     icon: Activity },
-    { id: 'alerts',        label: 'Alerts',            icon: AlertTriangle },
+    { id: 'company',     label: 'Company Intel',   icon: FileText },
+    { id: 'backtest',    label: 'Backtest Audit',  icon: Activity },
+    { id: 'performance', label: 'OOS Validation',  icon: TrendingUp },
+    { id: 'journal',     label: 'Trade Journal',   icon: BookOpen },
+    { id: 'news_intel',  label: 'Market News',     icon: Newspaper },
+    { id: 'health',      label: 'System Health',   icon: Shield },
   ]
 
   const isExtraActive = extraItems.some((item) => item.id === active)
 
   return (
-    <aside className="w-[232px] shrink-0 bg-white/75 backdrop-blur-xl border-r border-blue-100/80 flex flex-col h-full z-10 shadow-[4px_0_28px_-14px_rgba(59,130,246,0.14)]">
-      <div className="px-5 h-14 border-b border-blue-100/70 flex items-center gap-3 shrink-0">
-        <div className="w-8 h-8 flex items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm">
-          <TrendingUp size={16} />
+    <aside className="w-[228px] shrink-0 bg-white border-r border-slate-200 flex flex-col h-full z-10">
+      <div className="px-5 h-14 border-b border-slate-200 flex items-center gap-3 shrink-0">
+        <div className="w-8 h-8 flex items-center justify-center rounded-lg bg-slate-900 text-white">
+          <TrendingUp size={15} />
         </div>
         <div className="min-w-0">
-          <div className="text-slate-900 font-bold text-sm tracking-tight leading-tight">AECE Markets</div>
+          <div className="text-slate-900 font-semibold text-sm tracking-tight leading-tight">AECE Markets</div>
           <div className="text-[11px] text-slate-400 font-medium">NSE Quant Desk</div>
         </div>
       </div>
@@ -229,7 +217,7 @@ export function Sidebar({ active, onNavigate }: { active: string; onNavigate: (i
       <nav className="flex-1 px-3 py-4 space-y-5 overflow-y-auto custom-scrollbar">
         {primaryGroups.map((group) => (
           <div key={group.title}>
-            <div className="text-[11px] font-semibold text-slate-400 px-2.5 mb-1.5">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 px-2.5 mb-1.5">
               {group.title}
             </div>
             <div className="space-y-0.5">
@@ -239,7 +227,7 @@ export function Sidebar({ active, onNavigate }: { active: string; onNavigate: (i
                   type="button"
                   onClick={() => onNavigate(id)}
                   className={clsx(
-                    'w-full text-left flex items-center gap-2.5 px-2.5 py-2 rounded-xl cursor-pointer text-[13px] transition-all duration-150',
+                    'w-full text-left flex items-center gap-2.5 px-2.5 py-2 rounded-lg cursor-pointer text-[13px] transition-colors',
                     active === id
                       ? 'bg-blue-50 text-blue-700 font-semibold'
                       : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50 font-medium'
@@ -262,9 +250,9 @@ export function Sidebar({ active, onNavigate }: { active: string; onNavigate: (i
           <button
             type="button"
             onClick={() => setShowResearch((v) => !v)}
-            className="w-full flex items-center justify-between px-2.5 py-1.5 text-[11px] font-semibold text-slate-400 hover:text-slate-700 transition-colors"
+            className="w-full flex items-center justify-between px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 hover:text-slate-700 transition-colors"
           >
-            <span>More Quant Tools</span>
+            <span>Research &amp; Logs</span>
             <ChevronRight size={13} className={clsx('transition-transform duration-200', (showResearch || isExtraActive) && 'rotate-90')} />
           </button>
           {(showResearch || isExtraActive) && (
@@ -290,7 +278,7 @@ export function Sidebar({ active, onNavigate }: { active: string; onNavigate: (i
         </div>
       </nav>
 
-      <div className="p-3.5 border-t border-blue-100/70 bg-white/45">
+      <div className="p-3.5 border-t border-slate-200 bg-slate-50/60">
         <div className="text-xs space-y-1.5">
           <div className="flex items-center justify-between text-slate-500">
             <span>Market Feed</span>
@@ -693,6 +681,7 @@ export function TokenSettingsView() {
   const [apiSecret, setApiSecret] = useState('')
   const [redirectUri, setRedirectUri] = useState('')
   const [oauthCode, setOauthCode] = useState('')
+  const [unlockPermanent, setUnlockPermanent] = useState(false)
   const [result, setResult] = useState<{success: boolean; message?: string; error?: string} | null>(null)
   const [saving, setSaving] = useState(false)
 
@@ -717,8 +706,8 @@ export function TokenSettingsView() {
         code: oauthCode.trim(),
         redirect_uri: activeRedirectUri,
       }
-      if (apiKey.trim()) exchangePayload.api_key = apiKey.trim()
-      if (apiSecret.trim()) exchangePayload.api_secret = apiSecret.trim()
+      if (unlockPermanent && apiKey.trim()) exchangePayload.api_key = apiKey.trim()
+      if (unlockPermanent && apiSecret.trim()) exchangePayload.api_secret = apiSecret.trim()
       const res = await fetch(`${API_BASE}/api/v1/token/exchange`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -737,13 +726,36 @@ export function TokenSettingsView() {
     setSaving(false)
   }
 
-  const handleSave = async () => {
-    if (!token.trim() && !analyticsToken.trim() && !apiKey.trim() && !apiSecret.trim() && !redirectUri.trim()) return
+  const handleSaveDailyAccess = async () => {
+    if (!token.trim()) return
+    setSaving(true)
+    setResult(null)
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/token/update`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ access_token: token.trim() }),
+      })
+      const data = await res.json()
+      setResult(data)
+      if (data.success) {
+        setToken('')
+        mutateStatus()
+        mutateOauth()
+        mutateReadiness()
+      }
+    } catch {
+      setResult({ success: false, message: 'Could not reach backend. Is the server running?' })
+    }
+    setSaving(false)
+  }
+
+  const handleSavePermanent = async () => {
+    if (!analyticsToken.trim() && !apiKey.trim() && !apiSecret.trim() && !redirectUri.trim()) return
     setSaving(true)
     setResult(null)
     try {
       const payload: Record<string, string> = {}
-      if (token.trim()) payload.access_token = token.trim()
       if (analyticsToken.trim()) payload.analytics_token = analyticsToken.trim()
       if (apiKey.trim()) payload.api_key = apiKey.trim()
       if (apiSecret.trim()) payload.api_secret = apiSecret.trim()
@@ -756,17 +768,40 @@ export function TokenSettingsView() {
       const data = await res.json()
       setResult(data)
       if (data.success) {
-        if (token.trim()) setToken('')
         if (analyticsToken.trim()) setAnalyticsToken('')
         if (apiKey.trim()) setApiKey('')
         if (apiSecret.trim()) setApiSecret('')
         if (redirectUri.trim()) setRedirectUri('')
+        setUnlockPermanent(false)
         mutateStatus()
         mutateOauth()
         mutateReadiness()
       }
-    } catch (e) {
+    } catch {
       setResult({ success: false, message: 'Could not reach backend. Is the server running?' })
+    }
+    setSaving(false)
+  }
+
+  const handleSetRedirectUri = async (nextUri: string) => {
+    setSaving(true)
+    setResult(null)
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/token/update`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ redirect_uri: nextUri }),
+      })
+      const data = await res.json()
+      setResult(data)
+      if (data.success) {
+        setRedirectUri('')
+        mutateStatus()
+        mutateOauth()
+        mutateReadiness()
+      }
+    } catch {
+      setResult({ success: false, message: 'Could not reach backend while updating Redirect URL.' })
     }
     setSaving(false)
   }
@@ -776,11 +811,13 @@ export function TokenSettingsView() {
   const tokenExpired = statusData?.token_expired === true
   const analyticsActive = statusData?.analytics_token_valid === true
   const analyticsExpired = statusData?.analytics_expired === true
+  const permanentConfigured = Boolean(statusData?.permanent_credentials_ready ?? (statusData?.api_key_set && statusData?.api_secret_set && analyticsActive))
+  const showPermanentEditor = unlockPermanent || (statusData !== undefined && !permanentConfigured)
   const blockingReasons: string[] = readinessData?.blocking_reasons || []
 
   return (
     <div className="animate-fade-in flex flex-col gap-6 max-w-2xl mx-auto">
-      {/* Status Banner */}
+      {/* Daily Trading Access Token Status Banner */}
       <div className={clsx(
         "rounded-xl border p-4 flex items-center justify-between gap-4",
         tokenIsActive
@@ -791,22 +828,22 @@ export function TokenSettingsView() {
       )}>
         <div className="flex items-center gap-4">
           {tokenIsActive
-            ? <CheckCircle size={28} className="text-fin-pos shrink-0" />
+            ? <CheckCircle size={24} className="text-fin-pos shrink-0" />
             : statusUnavailable && !statusError
-              ? <RefreshCw size={26} className="text-fin-warn shrink-0 animate-spin" />
-              : <XCircle size={28} className={clsx("shrink-0 animate-pulse", (statusError || tokenExpired) ? "text-fin-warn" : "text-fin-neg")} />
+              ? <RefreshCw size={24} className="text-fin-warn shrink-0 animate-spin" />
+              : <XCircle size={24} className={clsx("shrink-0", (statusError || tokenExpired) ? "text-fin-warn" : "text-fin-neg")} />
           }
           <div>
             <div className={clsx("font-semibold text-sm", tokenIsActive ? "text-fin-pos" : (statusUnavailable || tokenExpired) ? "text-fin-warn" : "text-fin-neg")}>
               {statusError && !statusData
-                ? "⚠️ Cannot Reach Backend API — Checking Connection"
+                ? "Cannot Reach Backend API — Checking Connection"
                 : statusLoading && !statusData
                   ? "Checking Live Upstox Token Status..."
                   : tokenIsActive
-                    ? "✅ Upstox Trading Token Valid & Active"
+                    ? "Daily Upstox Trading Access Token Active"
                     : tokenExpired
-                      ? "⚠️ Upstox Trading Token EXPIRED — Refresh Required"
-                      : "⚠️ No Trading Access Token — Live Trading Unavailable"}
+                      ? "Daily Upstox Access Token Expired — Refresh Required"
+                      : "No Daily Trading Access Token — Refresh Below"}
             </div>
             <div className="text-xs text-text-muted mt-0.5 font-mono">
               {statusError && !statusData
@@ -814,10 +851,9 @@ export function TokenSettingsView() {
                 : statusLoading && !statusData
                   ? `Fetching live token state from ${API_BASE}/api/v1/token/status...`
                   : statusData?.token_set
-                    ? `Access token ${statusData?.masked_token} · ${formatTokenExpiry(statusData?.expires_at)}`
-                    : "Paste a valid signed JWT above — credentials persist permanently in .env until JWT exp"
+                    ? `Daily UPSTOX_ACCESS_TOKEN ${statusData?.masked_token} · ${formatTokenExpiry(statusData?.expires_at)}`
+                    : "Only UPSTOX_ACCESS_TOKEN updates daily; API Key, Secret & Analytics Token stay permanent in .env."
               }
-              {statusData?.api_key_set && statusData?.api_secret_set ? " · API Key & Secret stored in .env" : ""}
             </div>
           </div>
         </div>
@@ -832,23 +868,161 @@ export function TokenSettingsView() {
         )}
       </div>
 
-      <div className="rounded-xl border border-terminal-border bg-terminal-surface p-4 text-xs text-text-muted space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="font-semibold text-text-primary">
-            Read-Only Analytics Token (1-Year): {statusUnavailable
-              ? (statusError ? "Backend Offline" : "Checking...")
-              : analyticsActive
-                ? `Active (${statusData?.analytics_masked_token} · ${formatTokenExpiry(statusData?.analytics_expires_at)})`
-                : analyticsExpired
-                  ? "Expired"
-                  : "Not Configured"}
-          </span>
-          <span className={clsx("font-mono text-[10px] px-2 py-0.5 rounded", analyticsActive ? "bg-fin-pos/15 text-fin-pos" : "bg-fin-warn/15 text-fin-warn")}>
-            {statusUnavailable ? (statusError ? "OFFLINE" : "LOADING") : analyticsActive ? "VALID" : analyticsExpired ? "EXPIRED" : "MISSING"}
+      {/* Permanent Credentials Status Strip */}
+      <div className="rounded-xl border border-terminal-border bg-terminal-surface p-4 text-xs text-text-muted space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-semibold text-text-primary">
+            <Lock size={14} className={permanentConfigured ? "text-fin-pos" : "text-fin-warn"} />
+            Permanent Vault (.env): API Key, Secret &amp; 1-Year Analytics Token
+          </div>
+          <span className={clsx("font-mono text-[10px] px-2 py-0.5 rounded font-semibold", permanentConfigured ? "bg-fin-pos/15 text-fin-pos" : "bg-fin-warn/15 text-fin-warn")}>
+            {statusUnavailable ? (statusError ? "OFFLINE" : "LOADING") : permanentConfigured ? "PERMANENT · LOCKED" : "ACTION NEEDED"}
           </span>
         </div>
-        <div>
-          Set <code>UPSTOX_ANALYTICS_TOKEN</code> for 365-day read-only historical OHLCV fetching &amp; paper validation.
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-[11px]">
+          <div className="rounded-lg border border-terminal-border bg-terminal-bg/60 px-3 py-2">
+            <div className="text-[10px] text-text-muted">UPSTOX_API_KEY</div>
+            <div className={statusData?.api_key_set ? "text-fin-pos font-semibold" : "text-fin-neg"}>
+              {statusData?.api_key_set ? `Saved (${statusData?.masked_api_key || 'Set'})` : 'Missing'}
+            </div>
+          </div>
+          <div className="rounded-lg border border-terminal-border bg-terminal-bg/60 px-3 py-2">
+            <div className="text-[10px] text-text-muted">UPSTOX_API_SECRET</div>
+            <div className={statusData?.api_secret_set ? "text-fin-pos font-semibold" : "text-fin-neg"}>
+              {statusData?.api_secret_set ? 'Saved Permanently' : 'Missing'}
+            </div>
+          </div>
+          <div className="rounded-lg border border-terminal-border bg-terminal-bg/60 px-3 py-2">
+            <div className="text-[10px] text-text-muted">UPSTOX_ANALYTICS_TOKEN</div>
+            <div className={analyticsActive ? "text-fin-pos font-semibold" : analyticsExpired ? "text-fin-warn" : "text-fin-neg"}>
+              {analyticsActive ? `Valid (${statusData?.analytics_valid_remaining_days ?? '—'}d)` : analyticsExpired ? 'Expired' : 'Missing'}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Primary Section: Daily Access Token Refresh (Only Step Needed Daily) */}
+      <div className="card p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-lg bg-accent-primary/10 border border-accent-primary/20 flex items-center justify-center">
+              <Key size={18} className="text-accent-primary" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-text-primary">Daily Access Token Refresh (Only Step Needed Daily)</h3>
+              <p className="text-xs text-text-muted">
+                Permanent API Key, Secret &amp; Analytics Token remain untouched in .env — refresh only UPSTOX_ACCESS_TOKEN below.
+              </p>
+            </div>
+          </div>
+          {oauthData?.oauth_url && (
+            <a
+              href={oauthData.oauth_url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-accent-primary text-white text-xs font-semibold hover:opacity-90 transition-opacity shrink-0"
+            >
+              Open Upstox Login →
+            </a>
+          )}
+        </div>
+
+        {/* Option A: Daily OAuth Code Exchange */}
+        <div className="rounded-xl border border-terminal-border bg-terminal-bg/50 p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+            <span className="font-semibold text-text-primary uppercase tracking-wider">Option A: OAuth Login Code Exchange</span>
+            <div className="flex flex-wrap items-center gap-2">
+              {activeRedirectUri === 'http://localhost:3002' ? (
+                <>
+                  <span className="px-2 py-0.5 rounded bg-fin-pos/15 text-fin-pos font-semibold">
+                    Auto-Capture ON (http://localhost:3002)
+                  </span>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleSetRedirectUri('https://127.0.0.1')}
+                    className="px-2 py-0.5 rounded border border-terminal-border text-[10px] text-text-muted hover:text-text-primary disabled:opacity-40"
+                  >
+                    Use https://127.0.0.1
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span className="text-text-muted">Redirect: {activeRedirectUri}</span>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleSetRedirectUri('http://localhost:3002')}
+                    className="px-2.5 py-0.5 rounded border border-accent-primary/40 bg-accent-primary/15 hover:bg-accent-primary/25 text-[10px] font-semibold text-accent-primary disabled:opacity-40"
+                  >
+                    Switch to http://localhost:3002 (Auto-Capture)
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={oauthCode}
+              onChange={(e) => setOauthCode(e.target.value)}
+              placeholder={`Paste redirected URL (${activeRedirectUri}/?code=...) or code only`}
+              className="flex-1 bg-terminal-bg border border-terminal-border rounded-lg px-3 py-2 font-mono text-xs text-text-primary placeholder:text-text-muted/40 focus:outline-none focus:border-accent-primary/50"
+            />
+            <button
+              type="button"
+              onClick={handleExchangeCode}
+              disabled={saving || !oauthCode.trim()}
+              className="px-4 py-2 rounded-lg text-xs font-semibold bg-accent-primary text-white hover:bg-accent-primary/90 disabled:opacity-40"
+            >
+              Exchange Code
+            </button>
+          </div>
+        </div>
+
+        {/* Option B: Direct Daily JWT Paste */}
+        <div className="space-y-3">
+          <div>
+            <label className="text-[11px] font-mono text-text-muted uppercase tracking-widest mb-2 block">
+              Option B: Direct Daily Trading Access Token (UPSTOX_ACCESS_TOKEN)
+            </label>
+            <textarea
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              placeholder="Paste today's Upstox access JWT here... (eyJ...)"
+              rows={3}
+              className="w-full bg-terminal-bg border border-terminal-border rounded-lg px-4 py-3 font-mono text-xs text-text-primary placeholder:text-text-muted/40 focus:outline-none focus:border-accent-primary/50 focus:ring-1 focus:ring-accent-primary/20 resize-none transition-colors"
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={handleSaveDailyAccess}
+            disabled={saving || !token.trim()}
+            className={clsx(
+              "w-full py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2",
+              token.trim() && !saving
+                ? "bg-accent-primary text-white hover:bg-accent-primary/90 shadow-lg shadow-accent-primary/20"
+                : "bg-terminal-surface text-text-muted cursor-not-allowed"
+            )}
+          >
+            {saving ? (
+              <><span className="animate-spin">⟳</span> Saving Daily Token...</>
+            ) : (
+              <><Key size={15} /> Save Daily Access Token</>
+            )}
+          </button>
+
+          {result && (
+            <div className={clsx(
+              "p-3 rounded-lg text-xs font-mono border",
+              result.success
+                ? "bg-fin-pos/10 border-fin-pos/30 text-fin-pos"
+                : "bg-fin-neg/10 border-fin-neg/30 text-fin-neg"
+            )}>
+              {result.message || result.error}
+            </div>
+          )}
         </div>
       </div>
 
@@ -880,191 +1054,124 @@ export function TokenSettingsView() {
         </div>
       )}
 
-      {/* Token Input Card */}
-      <div className="card p-6">
-        <div className="flex items-center gap-3 mb-5">
-          <div className="w-9 h-9 rounded-lg bg-accent-primary/10 border border-accent-primary/20 flex items-center justify-center">
-            <Key size={18} className="text-accent-primary" />
-          </div>
-          <div>
-            <h3 className="text-sm font-semibold text-text-primary">Upstox Token Configuration</h3>
-            <p className="text-xs text-text-muted">Update your trading JWT and/or 1-year analytics JWT — stored permanently in .env and validated dynamically against signed JWT exp</p>
-          </div>
-        </div>
-
-        <div className="space-y-4">
-          <div>
-            <label className="text-[11px] font-mono text-text-muted uppercase tracking-widest mb-2 block">
-              Trading Access Token (UPSTOX_ACCESS_TOKEN)
-            </label>
-            <textarea
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-              placeholder="Paste Upstox access JWT here... (eyJ...)"
-              rows={3}
-              className="w-full bg-terminal-bg border border-terminal-border rounded-lg px-4 py-3 font-mono text-xs text-text-primary placeholder:text-text-muted/40 focus:outline-none focus:border-accent-primary/50 focus:ring-1 focus:ring-accent-primary/20 resize-none transition-colors"
-            />
-          </div>
-
-          <div>
-            <label className="text-[11px] font-mono text-text-muted uppercase tracking-widest mb-2 block">
-              Annual Read-Only Analytics Token (UPSTOX_ANALYTICS_TOKEN)
-            </label>
-            <textarea
-              value={analyticsToken}
-              onChange={(e) => setAnalyticsToken(e.target.value)}
-              placeholder="Paste 1-year analytics JWT here (optional)..."
-              rows={2}
-              className="w-full bg-terminal-bg border border-terminal-border rounded-lg px-4 py-3 font-mono text-xs text-text-primary placeholder:text-text-muted/40 focus:outline-none focus:border-accent-primary/50 focus:ring-1 focus:ring-accent-primary/20 resize-none transition-colors"
-            />
-            <p className="text-[10px] text-text-muted mt-1.5 font-mono">
-              Expired tokens are rejected automatically. Valid tokens persist to .env immediately.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div>
-              <label className="text-[11px] font-mono text-text-muted uppercase tracking-widest mb-1.5 block">
-                Upstox API Key (Optional)
-              </label>
-              <input
-                type="text"
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder={statusData?.api_key_set ? "Saved permanently in .env (enter to rotate)" : "Paste UPSTOX_API_KEY"}
-                className="w-full bg-terminal-bg border border-terminal-border rounded-lg px-3 py-2 font-mono text-xs text-text-primary placeholder:text-text-muted/40 focus:outline-none focus:border-accent-primary/50"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] font-mono text-text-muted uppercase tracking-widest mb-1.5 block">
-                Upstox API Secret (Optional)
-              </label>
-              <input
-                type="password"
-                value={apiSecret}
-                onChange={(e) => setApiSecret(e.target.value)}
-                placeholder={statusData?.api_secret_set ? "Saved permanently in .env (enter to rotate)" : "Paste UPSTOX_API_SECRET"}
-                className="w-full bg-terminal-bg border border-terminal-border rounded-lg px-3 py-2 font-mono text-xs text-text-primary placeholder:text-text-muted/40 focus:outline-none focus:border-accent-primary/50"
-              />
-            </div>
-          </div>
-
-          <div>
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-              <label className="text-[11px] font-mono text-text-muted uppercase tracking-widest">
-                Redirect URL (Must Match Upstox Developer App Exactly)
-              </label>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setRedirectUri('http://localhost:3002')}
-                  className="px-2 py-0.5 rounded border border-accent-primary/30 bg-accent-primary/10 hover:bg-accent-primary/20 text-[10px] font-mono text-accent-primary transition-colors"
-                >
-                  Use http://localhost:3002 (auto-capture)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRedirectUri('https://127.0.0.1')}
-                  className="px-2 py-0.5 rounded border border-terminal-border bg-terminal-bg hover:border-text-muted/40 text-[10px] font-mono text-text-secondary transition-colors"
-                >
-                  Use https://127.0.0.1
-                </button>
-              </div>
-            </div>
-            <input
-              type="text"
-              value={redirectUri}
-              onChange={(e) => setRedirectUri(e.target.value)}
-              placeholder={`Current: ${oauthData?.redirect_uri || 'https://127.0.0.1'} (e.g. http://localhost:3002 or https://127.0.0.1)`}
-              className="w-full bg-terminal-bg border border-terminal-border rounded-lg px-3 py-2 font-mono text-xs text-text-primary placeholder:text-text-muted/40 focus:outline-none focus:border-accent-primary/50"
-            />
-            <p className="text-[10px] text-text-muted mt-1 font-mono">
-              Tip: Set both Upstox Developer Portal and this field to <span className="text-text-primary">http://localhost:3002</span> and click Save Credentials — logging in will then return here and exchange the code automatically.
-            </p>
-          </div>
-
-          <button
-            onClick={handleSave}
-            disabled={saving || (!token.trim() && !analyticsToken.trim() && !apiKey.trim() && !apiSecret.trim() && !redirectUri.trim())}
-            className={clsx(
-              "w-full py-3 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2",
-              (token.trim() || analyticsToken.trim() || apiKey.trim() || apiSecret.trim() || redirectUri.trim()) && !saving
-                ? "bg-accent-primary text-white hover:bg-accent-primary/90 shadow-lg shadow-accent-primary/20"
-                : "bg-terminal-surface text-text-muted cursor-not-allowed"
-            )}
-          >
-            {saving ? (
-              <><span className="animate-spin">⟳</span> Saving...</>
-            ) : (
-              <><Key size={15} /> Save &amp; Activate Token(s)</>
-            )}
-          </button>
-
-          {result && (
-            <div className={clsx(
-              "p-3 rounded-lg text-xs font-mono border",
-              result.success 
-                ? "bg-fin-pos/10 border-fin-pos/30 text-fin-pos" 
-                : "bg-fin-neg/10 border-fin-neg/30 text-fin-neg"
-            )}>
-              {result.message || result.error}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* OAuth Redirect Helper */}
-      <div className="card p-5 space-y-3">
+      {/* Locked Permanent Vault: API Key, API Secret, 1-Year Analytics Token, Redirect URL */}
+      <div className="card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
-              Upstox OAuth Exchange (Redirect URL: <span className="font-mono text-text-primary">{activeRedirectUri}</span>)
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-text-secondary flex items-center gap-2">
+              {showPermanentEditor ? <Unlock size={13} className="text-fin-warn" /> : <Lock size={13} className="text-fin-pos" />}
+              Permanent Upstox Credentials (No Daily Updates Needed)
             </h3>
             <p className="text-[11px] font-mono text-text-muted mt-0.5">
-              Client ID (API Key): {oauthData?.masked_client_id || statusData?.masked_api_key || 'Not set'} · Both Client ID &amp; Redirect URL must match Upstox My Apps
+              Saved permanently in root .env · Analytics Token: {analyticsActive ? formatTokenExpiry(statusData?.analytics_expires_at) : 'Set once per year'}
             </p>
           </div>
-          {oauthData?.oauth_url && (
-            <a
-              href={oauthData.oauth_url}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-primary text-white text-xs font-semibold hover:opacity-90 transition-opacity shrink-0"
+          {permanentConfigured && (
+            <button
+              type="button"
+              onClick={() => setUnlockPermanent((prev) => !prev)}
+              className="px-3 py-1.5 rounded-lg border border-terminal-border bg-terminal-bg hover:border-accent-primary/40 text-[11px] font-mono text-text-primary flex items-center gap-1.5"
             >
-              Open Upstox Login →
-            </a>
+              {unlockPermanent ? <><Lock size={12} /> Lock Vault</> : <><Unlock size={12} /> Unlock to Edit / Rotate</>}
+            </button>
           )}
         </div>
-        <div className="flex gap-2">
-          <input
-            type="text"
-            value={oauthCode}
-            onChange={(e) => setOauthCode(e.target.value)}
-            placeholder="Paste redirected URL (https://127.0.0.1/?code=...) or code only"
-            className="flex-1 bg-terminal-bg border border-terminal-border rounded-lg px-3 py-2 font-mono text-xs text-text-primary placeholder:text-text-muted/40 focus:outline-none focus:border-accent-primary/50"
-          />
-          <button
-            type="button"
-            onClick={handleExchangeCode}
-            disabled={saving || !oauthCode.trim()}
-            className="px-4 py-2 rounded-lg text-xs font-semibold bg-accent-primary/20 text-accent-primary border border-accent-primary/30 hover:bg-accent-primary/30 disabled:opacity-40"
-          >
-            Exchange Code
-          </button>
-        </div>
+
+        {showPermanentEditor && (
+          <div className="space-y-4 pt-2 border-t border-terminal-border">
+            <div>
+              <label className="text-[11px] font-mono text-text-muted uppercase tracking-widest mb-2 block">
+                Annual Read-Only Analytics Token (UPSTOX_ANALYTICS_TOKEN)
+              </label>
+              <textarea
+                value={analyticsToken}
+                onChange={(e) => setAnalyticsToken(e.target.value)}
+                placeholder="Paste 1-year analytics JWT here only when rotating..."
+                rows={2}
+                className="w-full bg-terminal-bg border border-terminal-border rounded-lg px-4 py-3 font-mono text-xs text-text-primary placeholder:text-text-muted/40 focus:outline-none focus:border-accent-primary/50 resize-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label className="text-[11px] font-mono text-text-muted uppercase tracking-widest mb-1.5 block">
+                  Upstox API Key
+                </label>
+                <input
+                  type="text"
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  placeholder={statusData?.api_key_set ? "Saved permanently in .env (enter to rotate)" : "Paste UPSTOX_API_KEY"}
+                  className="w-full bg-terminal-bg border border-terminal-border rounded-lg px-3 py-2 font-mono text-xs text-text-primary placeholder:text-text-muted/40 focus:outline-none focus:border-accent-primary/50"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-mono text-text-muted uppercase tracking-widest mb-1.5 block">
+                  Upstox API Secret
+                </label>
+                <input
+                  type="password"
+                  value={apiSecret}
+                  onChange={(e) => setApiSecret(e.target.value)}
+                  placeholder={statusData?.api_secret_set ? "Saved permanently in .env (enter to rotate)" : "Paste UPSTOX_API_SECRET"}
+                  className="w-full bg-terminal-bg border border-terminal-border rounded-lg px-3 py-2 font-mono text-xs text-text-primary placeholder:text-text-muted/40 focus:outline-none focus:border-accent-primary/50"
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                <label className="text-[11px] font-mono text-text-muted uppercase tracking-widest">
+                  Redirect URL (Must Match Upstox My Apps)
+                </label>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setRedirectUri('http://localhost:3002')}
+                    className="px-2 py-0.5 rounded border border-accent-primary/30 bg-accent-primary/10 hover:bg-accent-primary/20 text-[10px] font-mono text-accent-primary transition-colors"
+                  >
+                    Use http://localhost:3002 (auto-capture)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRedirectUri('https://127.0.0.1')}
+                    className="px-2 py-0.5 rounded border border-terminal-border bg-terminal-bg hover:border-text-muted/40 text-[10px] font-mono text-text-secondary transition-colors"
+                  >
+                    Use https://127.0.0.1
+                  </button>
+                </div>
+              </div>
+              <input
+                type="text"
+                value={redirectUri}
+                onChange={(e) => setRedirectUri(e.target.value)}
+                placeholder={`Current: ${oauthData?.redirect_uri || 'https://127.0.0.1'}`}
+                className="w-full bg-terminal-bg border border-terminal-border rounded-lg px-3 py-2 font-mono text-xs text-text-primary placeholder:text-text-muted/40 focus:outline-none focus:border-accent-primary/50"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={handleSavePermanent}
+              disabled={saving || (!analyticsToken.trim() && !apiKey.trim() && !apiSecret.trim() && !redirectUri.trim())}
+              className="w-full py-2.5 rounded-lg text-xs font-semibold bg-terminal-surface border border-terminal-border text-text-primary hover:border-accent-primary/50 disabled:opacity-40"
+            >
+              Save Permanent Credentials to .env
+            </button>
+          </div>
+        )}
       </div>
 
       {/* How to get token instructions */}
       <div className="card p-5">
         <h3 className="text-xs font-semibold uppercase tracking-wider text-text-secondary mb-4 flex items-center gap-2">
-          <Info size={14} /> How to Manage Your Upstox Tokens
+          <Info size={14} /> Daily Routine vs One-Time Permanent Setup
         </h3>
         <ol className="space-y-3 text-xs text-text-muted font-mono">
           {[
-            ['Open', 'Go to Upstox Developer Portal → https://developer.upstox.com'],
-            ['Analytics', 'Generate/copy the 1-year Analytics Token for long-lived read-only market & candle fetches'],
-            ['Trading Auth', 'Complete Upstox OAuth login only when UPSTOX_ACCESS_TOKEN reaches its signed JWT exp timestamp'],
-            ['Paste & Save', 'Credentials persist permanently in .env and remain active until their JWT exp timestamp (no artificial 24h cutoff; expired JWTs are blocked cleanly)'],
+            ['Permanent Setup', 'UPSTOX_API_KEY, UPSTOX_API_SECRET, and your 1-year UPSTOX_ANALYTICS_TOKEN stay locked in root .env and persist across restarts.'],
+            ['Daily Trading Auth', 'Only UPSTOX_ACCESS_TOKEN expires daily per Upstox security policy — click "Open Upstox Login →", sign in, and click "Exchange Code".'],
+            ['Optional Auto-Capture', 'Set Redirect URL to http://localhost:3002 in both Upstox Developer Portal and Permanent Vault to exchange OAuth codes without copy-pasting.'],
           ].map(([step, desc], i) => (
             <li key={i} className="flex items-start gap-3">
               <span className="w-5 h-5 rounded bg-accent-primary/10 border border-accent-primary/20 text-accent-primary text-[10px] flex items-center justify-center shrink-0 font-bold">{i+1}</span>
@@ -1153,28 +1260,20 @@ export function TradingBotView() {
   const [starting, setStarting] = useState(false)
   const [runningCycle, setRunningCycle] = useState(false)
   const [cycleNote, setCycleNote] = useState<string | null>(null)
-  const [marketMode, setMarketMode] = useState<'stocks' | 'crypto'>(data?.market_mode || 'stocks')
   const [autoStrategy, setAutoStrategy] = useState<'swing_cnc' | 'hybrid' | 'intraday'>(data?.auto_strategy || 'swing_cnc')
-  const cryptoReady = data?.crypto_ready === true
   const protectedCount = (data?.protected_swing_symbols || []).length
+  const backendStrategy = data?.auto_strategy
 
   useEffect(() => {
-    if (!isRunning && data) {
-      if (data.market_mode === 'stocks' || data.market_mode === 'crypto') {
-        setMarketMode(data.market_mode)
-      }
-      if (
-        data.auto_strategy === 'swing_cnc' ||
-        data.auto_strategy === 'hybrid' ||
-        data.auto_strategy === 'intraday'
-      ) {
-        setAutoStrategy(data.auto_strategy)
-      }
+    if (
+      !isRunning &&
+      (backendStrategy === 'swing_cnc' || backendStrategy === 'hybrid' || backendStrategy === 'intraday')
+    ) {
+      setAutoStrategy(backendStrategy)
     }
-  }, [isRunning, data?.market_mode, data?.auto_strategy])
+  }, [isRunning, backendStrategy])
 
   const toggleBot = async () => {
-    if (!isRunning && marketMode === 'crypto' && !cryptoReady) return
     setStarting(true)
     setCycleNote(null)
     const endpoint = isRunning ? 'stop' : 'start'
@@ -1182,7 +1281,7 @@ export function TradingBotView() {
       const res = await fetch(`${API_BASE}/api/v1/bot/${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: endpoint === 'start' ? JSON.stringify({ market_mode: marketMode, auto_strategy: autoStrategy }) : undefined,
+        body: endpoint === 'start' ? JSON.stringify({ market_mode: 'stocks', auto_strategy: autoStrategy }) : undefined,
       })
       if (!res.ok) {
         const errPayload = await res.json().catch(() => ({}))
@@ -1227,10 +1326,10 @@ export function TradingBotView() {
 
   return (
     <div className="card p-0 overflow-hidden animate-fade-in flex flex-col h-full">
-      <div className="px-5 py-4 border-b border-blue-100/70 bg-white/55 flex flex-wrap gap-3 justify-between items-center">
+      <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/60 flex flex-wrap gap-3 justify-between items-center">
         <div>
-          <h3 className="text-sm font-semibold tracking-wide text-slate-900 flex items-center gap-2">
-            <Zap size={16} className={isRunning ? "text-emerald-600 animate-pulse" : "text-blue-600"} />
+          <h3 className="text-sm font-semibold tracking-tight text-slate-900 flex items-center gap-2">
+            <Zap size={15} className={isRunning ? "text-emerald-600" : "text-blue-600"} />
             Autonomous AI Auto-Mode Engine
           </h3>
           <p className="text-xs text-slate-500 mt-1">
@@ -1241,8 +1340,8 @@ export function TradingBotView() {
           <button
             type="button"
             onClick={runSingleCycle}
-            disabled={runningCycle || marketMode === 'crypto'}
-            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-white border border-blue-200 text-blue-700 hover:bg-blue-50 transition-colors disabled:opacity-50"
+            disabled={runningCycle}
+            className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 transition-colors disabled:opacity-50"
           >
             {runningCycle ? 'Running AI...' : 'Run 1 AI Cycle Now'}
           </button>
@@ -1250,7 +1349,7 @@ export function TradingBotView() {
             onClick={toggleBot}
             disabled={starting}
             className={clsx(
-              "px-4 py-2 rounded-xl text-xs font-bold tracking-wider uppercase transition-all duration-200 shadow-sm flex items-center gap-2 border",
+              "px-4 py-2 rounded-lg text-xs font-semibold transition-colors flex items-center gap-2 border",
               starting ? "opacity-50 cursor-not-allowed" : "",
               isRunning 
                 ? "bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100" 
@@ -1262,7 +1361,7 @@ export function TradingBotView() {
         </div>
       </div>
 
-      <div className="px-5 py-3 border-b border-blue-100/70 bg-white/40 flex flex-wrap items-center justify-between gap-3">
+      <div className="px-5 py-3 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-[11px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-2.5 py-1 rounded-md">
             Agent 1 · Stock &amp; Trading AI
@@ -1275,14 +1374,14 @@ export function TradingBotView() {
               'px-3 py-1.5 text-xs font-medium border rounded-lg transition-colors',
               autoStrategy === 'swing_cnc'
                 ? 'border-blue-300 text-blue-700 bg-blue-50 font-semibold'
-                : 'border-slate-200 text-slate-600 bg-white/70 hover:bg-white',
+                : 'border-slate-200 text-slate-600 bg-white hover:bg-slate-50',
               isRunning && 'opacity-60 cursor-not-allowed'
             )}
           >
             15d Swing CNC AI (Validated 8/8)
           </button>
           <details className="inline-block">
-            <summary className="list-none cursor-pointer text-[11px] text-slate-400 hover:text-slate-600 px-2.5 py-1.5 rounded-lg border border-dashed border-slate-200">
+            <summary className="list-none cursor-pointer text-[11px] text-slate-500 hover:text-slate-700 px-2.5 py-1.5 rounded-lg border border-dashed border-slate-200">
               Research modes
             </summary>
             <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -1299,7 +1398,7 @@ export function TradingBotView() {
                     'px-3 py-1.5 text-xs font-medium border rounded-lg transition-colors',
                     autoStrategy === opt.id
                       ? 'border-amber-300 text-amber-700 bg-amber-50 font-semibold'
-                      : 'border-slate-200 text-slate-600 bg-white/70 hover:bg-white',
+                      : 'border-slate-200 text-slate-600 bg-white hover:bg-slate-50',
                     isRunning && 'opacity-60 cursor-not-allowed'
                   )}
                 >
@@ -1310,24 +1409,9 @@ export function TradingBotView() {
           </details>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => !isRunning && setMarketMode('stocks')}
-            disabled={isRunning}
-            className={clsx('px-2.5 py-1 text-[11px] font-medium border rounded-lg', marketMode === 'stocks' ? 'border-emerald-200 text-emerald-700 bg-emerald-50' : 'border-slate-200 text-slate-500')}
-          >
-            NSE · Upstox
-          </button>
-          <button
-            type="button"
-            onClick={() => !isRunning && setMarketMode('crypto')}
-            disabled={isRunning}
-            className={clsx('px-2.5 py-1 text-[11px] font-medium border rounded-lg', marketMode === 'crypto' ? 'border-amber-200 text-amber-700 bg-amber-50' : 'border-slate-200 text-slate-500')}
-          >
-            Crypto
-          </button>
-        </div>
+        <span className="px-2.5 py-1 text-[11px] font-medium border border-emerald-200 text-emerald-700 bg-emerald-50 rounded-md">
+          NSE · Upstox
+        </span>
       </div>
 
       {cycleNote && (
@@ -1671,7 +1755,6 @@ export function OpportunitiesView() {
 
 export function PaperValidationView() {
   const { data: readiness } = useSWR(`${API_BASE}/api/v1/bot/readiness`, fetcher, { refreshInterval: 10000 })
-  const { data: specialists } = useSWR(`${API_BASE}/api/v1/agents/specialists`, fetcher, { refreshInterval: 15000 })
   const { data: swing, mutate: mutateSwing } = useSWR(`${API_BASE}/api/v1/signals/swing`, fetcher, { refreshInterval: 15000 })
   const { data: ledgerData, mutate: mutateLedger } = useSWR(`${API_BASE}/api/v1/bot/swing/ledger`, fetcher, { refreshInterval: 15000 })
   const { data: portfolio, mutate: mutatePortfolio } = useSWR(`${API_BASE}/api/v1/portfolio`, fetcher, { refreshInterval: 5000 })
@@ -1811,7 +1894,6 @@ export function PaperValidationView() {
 
 export function RobustnessView() {
   const { data: readiness } = useSWR(`${API_BASE}/api/v1/bot/readiness`, fetcher, { refreshInterval: 10000 })
-  const { data: specialists } = useSWR(`${API_BASE}/api/v1/agents/specialists`, fetcher, { refreshInterval: 15000 })
   const swing = readiness?.swing_15d_model
   const intra = readiness?.walk_forward_oos
   const devFolds: any[] = []
@@ -1960,7 +2042,7 @@ function renderCodeSpans(text: string, isDark = false) {
 
 function renderInlineMarkdown(text: string, isDark = false) {
   const parts: React.ReactNode[] = []
-  const tokenRegex = /(\*\*[^*]+\*\*|`[^`]+`)/g
+  const tokenRegex = /(\*\*[^*]+\*\*|\*[^\s*](?:[^*]*[^\s*])?\*|`[^`]+`)/g
   let lastIndex = 0
   let match: RegExpExecArray | null
   let key = 0
@@ -1974,6 +2056,12 @@ function renderInlineMarkdown(text: string, isDark = false) {
         <strong key={`b-${key++}`} className="font-semibold">
           {renderCodeSpans(token.slice(2, -2), isDark)}
         </strong>
+      )
+    } else if (token.startsWith('*') && token.endsWith('*')) {
+      parts.push(
+        <em key={`i-${key++}`} className="italic">
+          {renderCodeSpans(token.slice(1, -1), isDark)}
+        </em>
       )
     } else if (token.startsWith('`') && token.endsWith('`')) {
       parts.push(
@@ -2003,6 +2091,25 @@ function FormattedChatText({ text, isDark = false }: { text: string; isDark?: bo
       {lines.map((line, idx) => {
         const trimmed = line.trim()
         if (!trimmed) return <div key={idx} className="h-1" />
+        if (/^([-*_])\1{2,}$/.test(trimmed)) {
+          return <div key={idx} className={clsx('border-t my-1.5', isDark ? 'border-white/20' : 'border-slate-200')} />
+        }
+        const headingMatch = trimmed.match(/^(#{1,3})\s+(.*)$/)
+        if (headingMatch) {
+          const level = headingMatch[1].length
+          return (
+            <div
+              key={idx}
+              className={clsx(
+                'font-semibold tracking-tight pt-1',
+                level === 1 ? 'text-sm' : level === 2 ? 'text-[13px]' : 'text-xs',
+                isDark ? 'text-white' : 'text-slate-900'
+              )}
+            >
+              {renderInlineMarkdown(headingMatch[2], isDark)}
+            </div>
+          )
+        }
         const bulletMatch = trimmed.match(/^([•\-*]|\d+\.)\s+(.*)$/)
         if (bulletMatch) {
           return (

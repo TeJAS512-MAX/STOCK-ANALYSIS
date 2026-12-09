@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -336,3 +337,115 @@ def test_swing_trailing_stop_locks_small_profit_after_six_percent_runup() -> Non
     assert _is_swing_entry_gap_acceptable(100.0 * (1.0 + SWING_ENTRY_MAX_GAP_PCT / 100.0), 100.0) is True
     assert _is_swing_entry_gap_acceptable(100.0 * (1.0 + (SWING_ENTRY_MAX_GAP_PCT + 0.1) / 100.0), 100.0) is False
     assert _is_swing_entry_gap_acceptable(0.0, 100.0) is False
+
+
+@pytest.mark.asyncio
+async def test_daily_oauth_exchange_and_access_update_preserve_permanent_keys(monkeypatch, client) -> None:
+    from api.routes import token as token_mod
+    from trading import bot_engine
+
+    expired_access = _make_jwt(time.time() - 3600)
+    fresh_access = _make_jwt(time.time() + 43200)
+    annual_analytics = _make_jwt(time.time() + 86400 * 360)
+
+    monkeypatch.setenv("UPSTOX_API_KEY", "perm_key_12345678")
+    monkeypatch.setenv("UPSTOX_API_SECRET", "perm_secret_99")
+    monkeypatch.setenv("UPSTOX_REDIRECT_URI", "https://127.0.0.1")
+    monkeypatch.setenv("UPSTOX_ANALYTICS_TOKEN", annual_analytics)
+    monkeypatch.setenv("UPSTOX_ACCESS_TOKEN", expired_access)
+
+    status_resp = await client.get("/api/v1/token/status")
+    assert status_resp.status_code == 200
+    status_body = status_resp.json()
+    assert status_body["permanent_credentials_ready"] is True
+    assert status_body["token_expired"] is True
+    assert status_body["analytics_token_valid"] is True
+
+    written_env: dict[str, str] = {}
+    monkeypatch.setattr(token_mod, "_update_env_var", lambda k, v: written_env.__setitem__(k, v))
+
+    class _FakeResp:
+        status_code = 200
+        text = '{"access_token": "ok"}'
+
+        def json(self) -> dict[str, str]:
+            return {"access_token": fresh_access}
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): return False
+        async def post(self, url: str, headers=None, data=None):
+            assert data["client_id"] == "perm_key_12345678"
+            assert data["client_secret"] == "perm_secret_99"
+            assert data["code"] == "DAILY_CODE_42"
+            return _FakeResp()
+
+    monkeypatch.setattr(token_mod.httpx, "AsyncClient", _FakeClient)
+    monkeypatch.setattr(bot_engine.engine, "broker", object())
+
+    ex_resp = await client.post("/api/v1/token/exchange", json={"code": "https://127.0.0.1/?code=DAILY_CODE_42&state=x"})
+    assert ex_resp.status_code == 200
+    ex_body = ex_resp.json()
+    assert ex_body["success"] is True
+    assert ex_body["permanent_credentials_preserved"] is True
+    # Daily exchange only rewrote UPSTOX_ACCESS_TOKEN; permanent keys/analytics remained untouched.
+    assert list(written_env.keys()) == ["UPSTOX_ACCESS_TOKEN"]
+    assert written_env["UPSTOX_ACCESS_TOKEN"] == fresh_access
+    assert os.environ["UPSTOX_API_KEY"] == "perm_key_12345678"
+    assert os.environ["UPSTOX_API_SECRET"] == "perm_secret_99"
+    assert os.environ["UPSTOX_ANALYTICS_TOKEN"] == annual_analytics
+    assert bot_engine.engine.broker is None
+
+    # Direct daily token paste likewise updates only UPSTOX_ACCESS_TOKEN.
+    written_env.clear()
+    fresh_access_2 = _make_jwt(time.time() + 50000)
+    upd_resp = await client.post("/api/v1/token/update", json={"access_token": fresh_access_2})
+    assert upd_resp.status_code == 200
+    assert upd_resp.json()["permanent_credentials_preserved"] is True
+    assert list(written_env.keys()) == ["UPSTOX_ACCESS_TOKEN"]
+    assert written_env["UPSTOX_ACCESS_TOKEN"] == fresh_access_2
+
+
+def test_update_env_var_and_upstox_login_preserve_permanent_env(monkeypatch, tmp_path) -> None:
+    import runpy
+    import dotenv
+    import requests
+    from api.routes import token as token_mod
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "UPSTOX_API_KEY=perm_key_9999\n"
+        "UPSTOX_API_SECRET=perm_sec_88\n"
+        "UPSTOX_ANALYTICS_TOKEN=perm_analytics_tok\n",
+        encoding="utf-8",
+    )
+
+    fake_token_file = tmp_path / "backend" / "api" / "routes" / "token.py"
+    fake_token_file.parent.mkdir(parents=True, exist_ok=True)
+    fake_token_file.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(token_mod, "__file__", str(fake_token_file))
+    token_mod._update_env_var("UPSTOX_ACCESS_TOKEN", "fresh_daily_tok\nignored_second_line")
+    written = env_file.read_text(encoding="utf-8")
+    assert "UPSTOX_API_KEY=perm_key_9999" in written
+    assert "UPSTOX_API_SECRET=perm_sec_88" in written
+    assert "UPSTOX_ANALYTICS_TOKEN=perm_analytics_tok" in written
+    assert "UPSTOX_ACCESS_TOKEN=fresh_daily_tok" in written
+
+    # Verify CLI upstox_login.py updates only UPSTOX_ACCESS_TOKEN in .env
+    saved_cli: list[tuple[str, str]] = []
+    monkeypatch.setenv("UPSTOX_API_KEY", "perm_key_9999")
+    monkeypatch.setenv("UPSTOX_API_SECRET", "perm_sec_88")
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **kw: True)
+    monkeypatch.setattr(token_mod, "_update_env_var", lambda k, v: saved_cli.append((k, v)))
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "https://127.0.0.1/?code=CLI_CODE_7")
+
+    class _CliResp:
+        def raise_for_status(self): return None
+        def json(self): return {"access_token": "cli_daily_" + ("x" * 55)}
+
+    monkeypatch.setattr(requests, "post", lambda *a, **k: _CliResp())
+    login_path = str(Path(__file__).resolve().parent.parent / "upstox_login.py")
+    runpy.run_path(login_path, run_name="test_cli_save")
+    assert len(saved_cli) == 1 and saved_cli[0][0] == "UPSTOX_ACCESS_TOKEN"

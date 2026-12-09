@@ -2,9 +2,9 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import {
-  Activity, AlertTriangle, BarChart3, BrainCircuit, CheckCircle,
-  Database, FileText, Layers, Newspaper, RefreshCw, Search, Shield,
-  ShieldAlert, Sliders, TrendingDown, TrendingUp, XCircle, Zap,
+  Activity, AlertTriangle, BarChart3, CheckCircle,
+  Database, FileText, Layers, Newspaper, RefreshCw, Search,
+  ShieldAlert, Sliders, TrendingDown, TrendingUp, XCircle,
 } from 'lucide-react'
 import {
   Bar, BarChart, CartesianGrid, Cell, ReferenceLine,

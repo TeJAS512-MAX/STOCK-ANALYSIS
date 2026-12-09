@@ -6,21 +6,21 @@ import {
   XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine,
 } from 'recharts'
 import {
-  Activity, CheckCircle, Clock, Power, Search, ShieldAlert, Sparkles, TrendingDown, TrendingUp, Minus
+  Activity, CheckCircle, Power, Search, TrendingUp
 } from 'lucide-react'
 import clsx from 'clsx'
 import useSWR, { mutate } from 'swr'
 import ExecutiveDeck from '@/components/finance/ExecutiveDeck'
 import { API_BASE } from '@/lib/config'
 import {
-  fetcher, pnlColor, pnlBg,
+  fetcher, pnlBg,
   SystemStatus, Signal,
-  StatusDot, KillSwitchBanner, StatCard, Sidebar,
+  KillSwitchBanner, Sidebar, StatCard,
   EquityTooltip, PnlTooltip,
   TradeSignalsView, OrderBookView, PortfolioView, RiskMonitorView,
   TokenSettingsView, NewsSection, TradingBotView, LivePositions,
   AITerminalView, OpportunitiesView,
-  PaperValidationView, RobustnessView, AskAiOraclePanel, AIQuantChatView,
+  PaperValidationView, RobustnessView, AIQuantChatView,
 } from '@/components/market/MarketViews'
 import {
   MarketOverviewView, EventRadarView, CompanyIntelView, CausalMapView,
@@ -29,25 +29,22 @@ import {
   AlertsView,
 } from '@/components/market/ExtendedViews'
 import {
-  LiquidStarBackdrop, HeroSlidesCarousel, MarketTickerTape, Sparkline, QuickOrderModal, CommandPaletteModal
+  Sparkline, QuickOrderModal, CommandPaletteModal
 } from '@/components/market/HeroSlidesCarousel'
 import SpecialistsTelemetryStrip from '@/components/market/SpecialistsTelemetryStrip'
 
 const QUICK_NAV_ITEMS = [
-  { id: 'bot', label: 'Agent 1 · Financial Stock & Trading AI' },
-  { id: 'ai_chat', label: 'Agent 2 · Financial Chatbot AI' },
-  { id: 'dashboard', label: 'Dual-Agent Overview' },
-  { id: 'overview', label: 'NSE Market Screener (67 Stocks)' },
-  { id: 'opportunities', label: 'AI Swing Opportunities' },
-  { id: 'signals', label: 'Trade Signals Feed' },
-  { id: 'positions', label: 'Live Paper Positions' },
-  { id: 'orders', label: 'Order Book & Paper Fills' },
-  { id: 'portfolio', label: 'Portfolio & Allocations' },
-  { id: 'company', label: 'Company Deep Intel' },
-  { id: 'paper', label: 'Paper Swing Validation' },
-  { id: 'backtest', label: 'Walk-Forward Backtest' },
-  { id: 'strategy', label: 'Strategy Gate Matrix' },
-  { id: 'risk', label: 'Risk & Drawdown Limits' },
+  { id: 'bot', label: 'Agent 1 · Stock & Trading AI' },
+  { id: 'ai_chat', label: 'Agent 2 · AI Chatbot Agent' },
+  { id: 'dashboard', label: 'Overview' },
+  { id: 'overview', label: 'NSE Market Screener' },
+  { id: 'positions', label: 'Paper Holdings' },
+  { id: 'orders', label: 'Order Book' },
+  { id: 'paper', label: 'Swing Ledger' },
+  { id: 'company', label: 'Company Intel' },
+  { id: 'backtest', label: 'Backtest Audit' },
+  { id: 'performance', label: 'OOS Validation' },
+  { id: 'risk', label: 'Risk & Guardrails' },
   { id: 'settings', label: 'Upstox Token & API Keys' },
 ]
 
@@ -93,8 +90,7 @@ export default function DashboardPage() {
   const { data: portfolioData, mutate: mutatePortfolio } = useSWR(`${API_BASE}/api/v1/portfolio`, fetcher, { refreshInterval: 2000 })
   
   // Fetch real equity history for the chart
-  const [historyMode, setHistoryMode] = useState<'stocks' | 'crypto'>('stocks')
-  const { data: historyData } = useSWR(`${API_BASE}/api/v1/portfolio/history?market_mode=${historyMode}`, fetcher, { refreshInterval: 5000 })
+  const { data: historyData } = useSWR(`${API_BASE}/api/v1/portfolio/history?market_mode=stocks`, fetcher, { refreshInterval: 5000 })
   const equityCurve = historyData?.history || []
   const pnlBars = historyData?.trades || []
   
@@ -141,7 +137,7 @@ export default function DashboardPage() {
         if (res.ok && payload?.success) {
           setToastMsg(payload.message || 'Upstox Access Token refreshed and saved!')
         } else {
-          setToastMsg(payload?.detail || payload?.message || 'Upstox OAuth exchange failed — check Upstox Keys.')
+          setToastMsg(payload?.detail || payload?.error || payload?.message || 'Upstox OAuth exchange failed — check Upstox Keys.')
         }
       } catch {
         setToastMsg('Could not reach backend while exchanging Upstox OAuth code.')
@@ -164,9 +160,7 @@ export default function DashboardPage() {
   const swingSummary = readiness?.swing_15d_model?.summary
   const holdout = readiness?.swing_15d_model?.blind_holdout
   const swingRecs = swingData?.recommendations || []
-  const swingRanked = swingData?.all_ranked || []
   const positionsList = posData?.positions || []
-  const deployedPct = portfolioData?.total_equity ? ((portfolioData.total_market_value || 0) / portfolioData.total_equity) * 100 : 0
 
   const portfolio = {
     mode: portfolioData?.is_paper ? 'paper' : 'live',
@@ -182,13 +176,10 @@ export default function DashboardPage() {
   }
 
   return (
-    <div className="relative flex flex-col h-screen bg-transparent overflow-hidden text-slate-900">
-      <LiquidStarBackdrop />
+    <div className="flex flex-col h-screen bg-slate-50 overflow-hidden text-slate-900">
       <KillSwitchBanner active={systemStatus.emergency_kill_switch_active} />
 
-      <MarketTickerTape items={swingRanked} onSelectSymbol={handleInspectSymbol} />
-
-      <div className="relative z-10 flex flex-1 min-h-0 overflow-hidden">
+      <div className="flex flex-1 min-h-0 overflow-hidden">
         <Sidebar active={activePage} onNavigate={setActivePage} />
 
         {activePage === 'finance' ? (
@@ -197,29 +188,29 @@ export default function DashboardPage() {
           </main>
         ) : (
         <main className="flex-1 min-w-0 overflow-y-auto px-5 py-5 lg:px-8 lg:py-6">
-          <div className="max-w-[1440px] mx-auto space-y-6">
+          <div className="max-w-[1440px] mx-auto space-y-5">
           {/* ── Top Bar ── */}
-          <header className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-blue-100/80">
+          <header className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200">
             <div className="min-w-0">
               <div className="flex items-center gap-2.5">
-                <h1 className="text-xl font-bold tracking-tight capitalize text-slate-900">
+                <h1 className="text-lg font-semibold tracking-tight capitalize text-slate-900">
                   {activePage === 'dashboard'
-                    ? 'Dual-Agent Overview'
+                    ? 'Overview'
                     : activePage === 'bot'
-                      ? 'Agent 1 · Financial Stock & Trading AI'
+                      ? 'Agent 1 · Stock & Trading AI'
                       : activePage === 'ai_chat'
-                        ? 'Agent 2 · Financial Chatbot AI'
+                        ? 'Agent 2 · AI Chatbot Agent'
                         : activePage === 'news_intel'
                           ? 'Market News'
                           : activePage.replace(/_/g, ' ')}
                 </h1>
                 <span className={clsx(
-                  'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium border',
+                  'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-medium border',
                   systemStatus.live_trading_enabled
                     ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                    : 'bg-slate-100 border-slate-200 text-slate-600'
+                    : 'bg-white border-slate-200 text-slate-600'
                 )}>
-                  <span className={clsx('w-1.5 h-1.5 rounded-full', systemStatus.live_trading_enabled ? 'bg-emerald-500' : 'bg-blue-500')} />
+                  <span className={clsx('w-1.5 h-1.5 rounded-full', systemStatus.live_trading_enabled ? 'bg-emerald-500' : 'bg-blue-600')} />
                   {systemStatus.live_trading_enabled ? 'Live Execution' : 'Paper Mode · NSE'}
                 </span>
               </div>
@@ -232,26 +223,26 @@ export default function DashboardPage() {
               <button
                 type="button"
                 onClick={() => setCmdOpen(true)}
-                className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white/80 backdrop-blur-md border border-blue-100/90 hover:border-blue-300 text-xs text-slate-500 hover:text-slate-900 shadow-[0_4px_16px_-6px_rgba(37,99,235,0.12)] transition-all"
+                className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-slate-300 text-xs text-slate-600 hover:text-slate-900 transition-colors"
               >
                 <Search size={13} className="text-slate-400" />
-                <span>Search stocks...</span>
-                <kbd className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-100/80 text-slate-500">
+                <span>Search</span>
+                <kbd className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-100 text-slate-500">
                   Ctrl K
                 </kbd>
               </button>
 
-              <div className="hidden sm:flex items-center gap-3 bg-white/80 backdrop-blur-md border border-blue-100/90 rounded-xl px-3.5 py-1.5 shadow-[0_4px_16px_-6px_rgba(37,99,235,0.12)]">
+              <div className="hidden sm:flex items-center gap-3 bg-white border border-slate-200 rounded-lg px-3 py-1.5">
                 <div>
                   <span className="text-[11px] text-slate-400 mr-1.5">Equity</span>
-                  <span className="text-xs font-bold text-slate-900 tabular-nums">
+                  <span className="text-xs font-semibold text-slate-900 tabular-nums">
                     ₹{(portfolio.equity ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
                   </span>
                 </div>
                 <div className="h-3.5 w-px bg-slate-200" />
                 <div>
                   <span className="text-[11px] text-slate-400 mr-1.5">P&amp;L</span>
-                  <span className={clsx('text-xs font-bold tabular-nums', portfolio.unrealisedPnl >= 0 ? 'text-emerald-600' : 'text-rose-600')}>
+                  <span className={clsx('text-xs font-semibold tabular-nums', portfolio.unrealisedPnl >= 0 ? 'text-emerald-600' : 'text-rose-600')}>
                     {portfolio.unrealisedPnl >= 0 ? '+' : '-'}₹{Math.abs(portfolio.unrealisedPnl ?? 0).toFixed(2)}
                   </span>
                 </div>
@@ -260,10 +251,9 @@ export default function DashboardPage() {
               <button
                 type="button"
                 onClick={() => setQuickTradeSymbol(selectedSymbol)}
-                className="px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors"
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors"
               >
-                <Sparkles size={13} />
-                Quick Order
+                New Paper Order
               </button>
 
               <button 
@@ -318,92 +308,67 @@ export default function DashboardPage() {
           )}
           {activePage === 'dashboard' && (
             <>
-              {/* ── Two Unified Platform AI Agents ── */}
-              <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <div className="card p-4 border border-blue-200/80 bg-white/85 flex flex-col justify-between gap-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
-                          Agent 1 · Stock &amp; Trading AI
-                        </span>
-                        <span className={clsx(
-                          'text-[11px] font-semibold px-2 py-0.5 rounded-full border',
-                          engineStatus?.is_running
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            : 'bg-slate-100 text-slate-600 border-slate-200'
-                        )}>
-                          {engineStatus?.is_running ? 'Running · 15d Swing CNC' : 'Standby · 15d Swing CNC'}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-600 mt-1.5">
-                        One unified engine for NSE stock screening, 8/8 validated Swing CNC trading, realistic Upstox CNC paper execution &amp; online learning.
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 text-xs">
-                    <span className="font-mono text-slate-500">
-                      Cycles: {agentsData?.agents?.stock_trading_agent?.cycle_count ?? engineStatus?.cycle_count ?? 0} · Trades: {positionsList.length} open
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setActivePage('bot')}
-                      className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors"
-                    >
-                      Open Stock &amp; Trading AI →
-                    </button>
-                  </div>
-                </div>
-
-                <div className="card p-4 border border-indigo-200/80 bg-white/85 flex flex-col justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
-                        Agent 2 · AI Chatbot Agent
-                      </span>
-                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                        {agentsData?.agents?.chatbot_agent?.tool_count ?? 13} Tools · Ready
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-600 mt-1.5">
-                      Multi-turn financial Q&amp;A, portfolio audits, conformal risk explanations &amp; clean command delegation to Agent 1.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 text-xs">
-                    <span className="font-mono text-slate-500">
-                      Active Sessions: {agentsData?.agents?.chatbot_agent?.active_sessions ?? 0} · Multi-Turn ReAct
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setActivePage('ai_chat')}
-                      className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors"
-                    >
-                      Open AI Chatbot →
-                    </button>
-                  </div>
-                </div>
+              {/* ── Core Institutional Metrics ── */}
+              <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                <StatCard
+                  label="Paper Equity"
+                  value={`₹${(portfolio.equity ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`}
+                  sub={`Cash ₹${(portfolio.cash ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })} · ${positionsList.length} open`}
+                />
+                <StatCard
+                  label="Unrealised P&L"
+                  value={`${portfolio.unrealisedPnl >= 0 ? '+' : '-'}₹${Math.abs(portfolio.unrealisedPnl ?? 0).toFixed(2)}`}
+                  sub={`${portfolio.dailyReturn >= 0 ? '+' : ''}${portfolio.dailyReturn.toFixed(2)}% vs initial`}
+                  trend={portfolio.unrealisedPnl}
+                />
+                <StatCard
+                  label="15d Swing OOS Profit Factor"
+                  value={portfolio.pf > 0 ? portfolio.pf.toFixed(2) : '--'}
+                  sub={portfolio.drawdown > 0 ? `Worst holdout DD ${portfolio.drawdown.toFixed(1)}%` : 'Walk-forward 8/8 validated'}
+                  trend={portfolio.pf >= 1.2 ? 1 : 0}
+                />
+                <StatCard
+                  label="Trading Engine"
+                  value={engineStatus?.is_running ? 'Running' : 'Standby'}
+                  sub={`Cycle ${agentsData?.agents?.stock_trading_agent?.cycle_count ?? engineStatus?.cycle_count ?? 0} · ${agentsData?.agents?.chatbot_agent?.tool_count ?? 13} AI tools`}
+                  trend={engineStatus?.is_running ? 1 : 0}
+                />
               </section>
 
-              <SpecialistsTelemetryStrip
-                selectedSymbol={selectedSymbol}
-                onQuickTrade={(sym) => setQuickTradeSymbol(sym)}
-              />
+              {/* ── Dual-Agent Quick Strip ── */}
+              <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="card p-4 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-900">Agent 1 · Stock &amp; Trading AI</div>
+                    <div className="text-[11px] text-slate-500 truncate">
+                      15d Swing CNC Engine · {positionsList.length} active positions
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActivePage('bot')}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-semibold shrink-0 transition-colors"
+                  >
+                    Open Agent 1 →
+                  </button>
+                </div>
 
-              <HeroSlidesCarousel
-                equity={portfolio.equity}
-                cash={portfolio.cash}
-                marketValue={portfolio.marketValue}
-                netPnl={portfolio.unrealisedPnl}
-                positionsCount={positionsList.length}
-                swingRecs={swingRecs}
-                readiness={readiness}
-                tokenStatus={tokenStatus}
-                onNavigate={setActivePage}
-                onInspectSymbol={handleInspectSymbol}
-                onQuickTrade={(sym) => setQuickTradeSymbol(sym || selectedSymbol)}
-              />
-
-              <AskAiOraclePanel onQuickTrade={(sym) => setQuickTradeSymbol(sym || selectedSymbol)} />
+                <div className="card p-4 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-900">Agent 2 · AI Chatbot Agent</div>
+                    <div className="text-[11px] text-slate-500 truncate">
+                      Portfolio audit, risk queries &amp; command desk ({agentsData?.agents?.chatbot_agent?.active_sessions ?? 0} active sessions)
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActivePage('ai_chat')}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-semibold shrink-0 transition-colors"
+                  >
+                    Open Agent 2 →
+                  </button>
+                </div>
+              </section>
 
               {/* ── Main Bento Grid ── */}
               <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
@@ -538,22 +503,7 @@ export default function DashboardPage() {
                       <div className="flex items-center justify-between mb-3">
                         <div>
                           <h3 className="text-sm font-semibold text-slate-900">Portfolio Equity</h3>
-                          <p className="text-xs text-slate-500">Simulated execution curve</p>
-                        </div>
-                        <div className="flex gap-1 bg-slate-100 p-0.5 rounded-lg">
-                          {(['stocks', 'crypto'] as const).map((mode) => (
-                            <button
-                              key={mode}
-                              type="button"
-                              onClick={() => setHistoryMode(mode)}
-                              className={clsx(
-                                'px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors',
-                                historyMode === mode ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-900'
-                              )}
-                            >
-                              {mode === 'stocks' ? 'Stocks' : 'Crypto'}
-                            </button>
-                          ))}
+                          <p className="text-xs text-slate-500">Simulated NSE execution curve</p>
                         </div>
                       </div>
                       <div className="flex-1 min-h-[220px]">
@@ -703,7 +653,15 @@ export default function DashboardPage() {
           {activePage === 'orders' && <OrderBookView />}
           {activePage === 'portfolio' && <PortfolioView />}
           {activePage === 'risk' && <RiskMonitorView />}
-          {activePage === 'bot' && <TradingBotView />}
+          {activePage === 'bot' && (
+            <div className="space-y-6">
+              <SpecialistsTelemetryStrip
+                selectedSymbol={selectedSymbol}
+                onQuickTrade={(sym) => setQuickTradeSymbol(sym)}
+              />
+              <TradingBotView />
+            </div>
+          )}
           {activePage === 'settings' && <TokenSettingsView />}
           {activePage === 'backtest' && <BacktestingView />}
           </div>
@@ -713,7 +671,7 @@ export default function DashboardPage() {
       </div>
 
       {toastMsg && (
-        <div className="fixed top-5 right-5 z-50 flex items-center gap-2.5 bg-white border border-emerald-200 text-emerald-800 px-4 py-3 rounded-xl shadow-[0_14px_32px_-8px_rgba(5,150,105,0.28)] animate-page-slide">
+        <div className="fixed top-5 right-5 z-50 flex items-center gap-2.5 bg-white border border-emerald-200 text-emerald-800 px-4 py-3 rounded-lg shadow-md animate-page-slide">
           <CheckCircle size={16} className="text-emerald-600 shrink-0" />
           <span className="text-xs font-semibold">{toastMsg}</span>
         </div>

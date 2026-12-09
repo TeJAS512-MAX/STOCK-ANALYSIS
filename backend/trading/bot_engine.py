@@ -333,7 +333,7 @@ class AITradingEngine:
     ) -> Dict[str, Any]:
         """Reset PaperBroker capital, open positions, and optional swing ledger for a clean paper session."""
         from trading.paper_broker import PaperBroker, default_paper_state_path
-        from intelligence.swing_alpha import SWING_PAPER_LEDGER_PATH, _save_ledger
+        from intelligence.swing_alpha import _save_ledger
 
         cap = max(1_000.0, float(initial_capital))
         if self.broker is not None and not getattr(self.broker, "is_paper", True):

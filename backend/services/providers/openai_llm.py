@@ -4,7 +4,6 @@ services/providers/openai_llm.py — OpenAI LLM Provider.
 
 from __future__ import annotations
 
-import json
 from typing import Any, Dict, List, Optional
 
 from openai import AsyncOpenAI

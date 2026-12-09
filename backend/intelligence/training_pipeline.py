@@ -129,7 +129,7 @@ async def run_live_training_pipeline(
 ) -> dict[str, Any]:
     """Refresh live Upstox candles, retrain Swing + PyTorch (+ Intraday/Daily) models, and update OOS readiness."""
     from intelligence.deep_quant_net import train_and_evaluate_deep_swing_net
-    from intelligence.readiness import evaluate_system_readiness, get_readiness_snapshot
+    from intelligence.readiness import evaluate_system_readiness
     from intelligence.swing_alpha import (
         DAILY_CACHE_PATH,
         SWING_HOLDOUT_SESSIONS,

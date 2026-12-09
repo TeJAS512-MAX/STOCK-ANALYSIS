@@ -1,128 +1,274 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-06T07:38:11.204773+00:00",
-  "total_recorded_outcomes": 10,
-  "clean_outcomes_count": 10,
+  "updated_at": "2026-12-06T09:21:00.329596+00:00",
+  "total_recorded_outcomes": 58,
+  "clean_outcomes_count": 58,
   "split_artifacts_quarantined": 0,
   "adaptive_weights": {
-    "swing_ensemble": 0.72,
-    "deep_pytorch": 0.28
+    "swing_ensemble": 0.479,
+    "deep_pytorch": 0.521
   },
   "model_ewma_sq_err": {
-    "swing_ensemble": 4.0,
-    "deep_pytorch": 4.0
+    "swing_ensemble": 32.6429,
+    "deep_pytorch": 30.0333
   },
   "regime_stats": {
     "trending": {
-      "trades": 10,
-      "wins": 7,
-      "ewma_ret_pct": 0.1023,
-      "ewma_win_rate": 0.3545,
-      "total_pnl": 137.16
+      "trades": 47,
+      "wins": 26,
+      "ewma_ret_pct": 0.2829,
+      "ewma_win_rate": 0.5476,
+      "total_pnl": 19240.42
+    },
+    "high_volatility": {
+      "trades": 7,
+      "wins": 2,
+      "ewma_ret_pct": -0.0787,
+      "ewma_win_rate": 0.5318,
+      "total_pnl": -6563.76
+    },
+    "ranging": {
+      "trades": 4,
+      "wins": 2,
+      "ewma_ret_pct": 0.6159,
+      "ewma_win_rate": 0.384,
+      "total_pnl": 3481.08
     }
   },
   "sector_stats": {
-    "PHARMA": {
-      "trades": 3,
+    "INDUSTRIALS": {
+      "trades": 10,
+      "wins": 9,
+      "ewma_ret_pct": 1.4141,
+      "ewma_win_rate": 0.9667,
+      "total_pnl": 17811.61
+    },
+    "METALS_IND": {
+      "trades": 4,
       "wins": 1,
-      "ewma_ret_pct": -0.0214,
-      "ewma_win_rate": 0.3318,
-      "total_pnl": 18.63
+      "ewma_ret_pct": -1.9634,
+      "ewma_win_rate": 0.2795,
+      "total_pnl": -7367.87
     },
     "CONSUMER": {
-      "trades": 3,
-      "wins": 3,
-      "ewma_ret_pct": 1.2704,
-      "ewma_win_rate": 0.8134,
-      "total_pnl": 70.07
-    },
-    "IT": {
-      "trades": 1,
-      "wins": 1,
-      "ewma_ret_pct": 0.593,
-      "ewma_win_rate": 0.64,
-      "total_pnl": 18.5
-    },
-    "INDUSTRIALS": {
-      "trades": 2,
-      "wins": 2,
-      "ewma_ret_pct": 0.4674,
-      "ewma_win_rate": 0.7408,
-      "total_pnl": 32.96
+      "trades": 10,
+      "wins": 6,
+      "ewma_ret_pct": -0.0439,
+      "ewma_win_rate": 0.6022,
+      "total_pnl": 763.52
     },
     "ENERGY_POWER": {
+      "trades": 7,
+      "wins": 1,
+      "ewma_ret_pct": -0.8443,
+      "ewma_win_rate": 0.1043,
+      "total_pnl": -3911.43
+    },
+    "AUTO": {
+      "trades": 5,
+      "wins": 3,
+      "ewma_ret_pct": 0.7908,
+      "ewma_win_rate": 0.5188,
+      "total_pnl": 3992.2
+    },
+    "IT": {
+      "trades": 6,
+      "wins": 2,
+      "ewma_ret_pct": -4.2017,
+      "ewma_win_rate": 0.1991,
+      "total_pnl": -9580.39
+    },
+    "REALTY": {
       "trades": 1,
       "wins": 0,
-      "ewma_ret_pct": -0.2153,
+      "ewma_ret_pct": -1.1643,
       "ewma_win_rate": 0.36,
-      "total_pnl": -3.0
+      "total_pnl": -2761.64
+    },
+    "BANKING_FINANCE": {
+      "trades": 9,
+      "wins": 5,
+      "ewma_ret_pct": 2.2033,
+      "ewma_win_rate": 0.676,
+      "total_pnl": 14517.25
+    },
+    "PHARMA": {
+      "trades": 4,
+      "wins": 2,
+      "ewma_ret_pct": 0.5118,
+      "ewma_win_rate": 0.616,
+      "total_pnl": 724.25
+    },
+    "TELECOM": {
+      "trades": 1,
+      "wins": 1,
+      "ewma_ret_pct": 0.7845,
+      "ewma_win_rate": 0.64,
+      "total_pnl": 2161.18
+    },
+    "AVIATION": {
+      "trades": 1,
+      "wins": 0,
+      "ewma_ret_pct": -0.0857,
+      "ewma_win_rate": 0.36,
+      "total_pnl": -190.94
     }
   },
   "symbol_memory": {},
   "linear_residual_weights": [
-    -0.13821,
-    -0.2137,
-    -0.10806,
-    0.08573,
-    0.0208,
+    0.05938,
+    0.11313,
+    -0.11054,
+    -0.3303,
+    0.0182,
     0.0,
     0.0,
-    0.03213
+    -0.4999
   ],
-  "linear_residual_bias": -0.16069,
+  "linear_residual_bias": -0.57053,
   "recent_mistakes": [
     {
-      "timestamp": "2026-12-06T07:38:02.982898+00:00",
-      "symbol": "SUNPHARMA",
+      "timestamp": "2026-12-06T09:20:50.901151+00:00",
+      "symbol": "TCS",
       "strategy": "swing_cnc_arena",
-      "sector": "PHARMA",
-      "regime": "trending",
+      "sector": "IT",
+      "regime": "high_volatility",
       "direction": "LONG",
-      "entry_price": 1885.8425,
-      "exit_price": 1872.4,
-      "realized_pnl": -14.94,
-      "realized_pct": -0.7922,
-      "predicted_swing_pct": 1.9053,
-      "predicted_deep_pct": null,
+      "entry_price": 2560.4796,
+      "exit_price": 2473.9,
+      "realized_pnl": -1505.49,
+      "realized_pct": -3.4587,
+      "predicted_swing_pct": 3.3494,
+      "predicted_deep_pct": 0.2624,
       "ml_probability": null,
-      "reason": "ARENA_END_MARK",
-      "mistake_type": "adverse_market_reversal",
+      "reason": "HORIZON_15D",
+      "mistake_type": "overconfident_forecast_miss",
       "quarantined_anomaly": false
     },
     {
-      "timestamp": "2026-12-06T07:38:02.987899+00:00",
+      "timestamp": "2026-12-06T09:20:50.938561+00:00",
+      "symbol": "PNB",
+      "strategy": "swing_cnc_arena",
+      "sector": "BANKING_FINANCE",
+      "regime": "high_volatility",
+      "direction": "LONG",
+      "entry_price": 113.6168,
+      "exit_price": 107.24,
+      "realized_pnl": -2481.62,
+      "realized_pct": -5.688,
+      "predicted_swing_pct": 3.6652,
+      "predicted_deep_pct": 0.4244,
+      "ml_probability": null,
+      "reason": "HORIZON_15D",
+      "mistake_type": "overconfident_forecast_miss",
+      "quarantined_anomaly": false
+    },
+    {
+      "timestamp": "2026-12-06T09:20:51.156040+00:00",
+      "symbol": "ONGC",
+      "strategy": "swing_cnc_arena",
+      "sector": "ENERGY_POWER",
+      "regime": "ranging",
+      "direction": "LONG",
+      "entry_price": 244.3021,
+      "exit_price": 238.91,
+      "realized_pnl": -993.81,
+      "realized_pct": -2.2854,
+      "predicted_swing_pct": 3.0571,
+      "predicted_deep_pct": 2.0945,
+      "ml_probability": null,
+      "reason": "HORIZON_15D",
+      "mistake_type": "overconfident_forecast_miss",
+      "quarantined_anomaly": false
+    },
+    {
+      "timestamp": "2026-12-06T09:20:51.161158+00:00",
+      "symbol": "ADANIPORTS",
+      "strategy": "swing_cnc_arena",
+      "sector": "METALS_IND",
+      "regime": "ranging",
+      "direction": "LONG",
+      "entry_price": 1834.8169,
+      "exit_price": 1774.7,
+      "realized_pnl": -1415.34,
+      "realized_pct": -3.3538,
+      "predicted_swing_pct": 2.5833,
+      "predicted_deep_pct": 2.2323,
+      "ml_probability": null,
+      "reason": "HORIZON_15D",
+      "mistake_type": "overconfident_forecast_miss",
+      "quarantined_anomaly": false
+    },
+    {
+      "timestamp": "2026-12-06T09:20:51.506643+00:00",
+      "symbol": "BAJAJ-AUTO",
+      "strategy": "swing_cnc_arena",
+      "sector": "AUTO",
+      "regime": "trending",
+      "direction": "LONG",
+      "entry_price": 10770.3825,
+      "exit_price": 10027.0,
+      "realized_pnl": -4508.42,
+      "realized_pct": -6.9766,
+      "predicted_swing_pct": 2.4906,
+      "predicted_deep_pct": null,
+      "ml_probability": null,
+      "reason": "ARENA_END_MARK",
+      "mistake_type": "overconfident_forecast_miss",
+      "quarantined_anomaly": false
+    },
+    {
+      "timestamp": "2026-12-06T09:20:51.509163+00:00",
+      "symbol": "TATAPOWER",
+      "strategy": "swing_cnc_arena",
+      "sector": "ENERGY_POWER",
+      "regime": "trending",
+      "direction": "LONG",
+      "entry_price": 323.2115,
+      "exit_price": 323.0,
+      "realized_pnl": -112.3,
+      "realized_pct": -0.1454,
+      "predicted_swing_pct": 2.1178,
+      "predicted_deep_pct": null,
+      "ml_probability": null,
+      "reason": "ARENA_END_MARK",
+      "mistake_type": "flat_breakeven",
+      "quarantined_anomaly": false
+    },
+    {
+      "timestamp": "2026-12-06T09:20:51.512521+00:00",
+      "symbol": "TATASTEEL",
+      "strategy": "swing_cnc_arena",
+      "sector": "METALS_IND",
+      "regime": "trending",
+      "direction": "LONG",
+      "entry_price": 165.8329,
+      "exit_price": 161.9,
+      "realized_pnl": -1897.13,
+      "realized_pct": -2.4497,
+      "predicted_swing_pct": 2.0169,
+      "predicted_deep_pct": null,
+      "ml_probability": null,
+      "reason": "ARENA_END_MARK",
+      "mistake_type": "overconfident_forecast_miss",
+      "quarantined_anomaly": false
+    },
+    {
+      "timestamp": "2026-12-06T09:20:51.519539+00:00",
       "symbol": "COALINDIA",
       "strategy": "swing_cnc_arena",
       "sector": "ENERGY_POWER",
       "regime": "trending",
       "direction": "LONG",
-      "entry_price": 390.195,
+      "entry_price": 391.1455,
       "exit_price": 387.5,
-      "realized_pnl": -3.0,
-      "realized_pct": -0.7688,
-      "predicted_swing_pct": 1.878,
+      "realized_pnl": -783.17,
+      "realized_pct": -1.0112,
+      "predicted_swing_pct": 2.4406,
       "predicted_deep_pct": null,
       "ml_probability": null,
       "reason": "ARENA_END_MARK",
-      "mistake_type": "adverse_market_reversal",
-      "quarantined_anomaly": false
-    },
-    {
-      "timestamp": "2026-12-06T07:38:02.991218+00:00",
-      "symbol": "DRREDDY",
-      "strategy": "swing_cnc_arena",
-      "sector": "PHARMA",
-      "regime": "trending",
-      "direction": "LONG",
-      "entry_price": 1390.8951,
-      "exit_price": 1383.6,
-      "realized_pnl": -8.4,
-      "realized_pct": -0.6039,
-      "predicted_swing_pct": 1.7241,
-      "predicted_deep_pct": null,
-      "ml_probability": null,
-      "reason": "ARENA_END_MARK",
-      "mistake_type": "adverse_market_reversal",
+      "mistake_type": "overconfident_forecast_miss",
       "quarantined_anomaly": false
     }
   ],
@@ -188,6 +334,42 @@
       "mistake_category": "Market Regime Misalignment",
       "root_cause": "Entered a trending strategy long position while price was below SMA20 (-2.04%) with negative 20-day momentum (-1.87%), mistaking a downtrend continuation for a dip.",
       "actionable_rule": "Do not enter long trades when price is below SMA20 and 20-day return is negative, regardless of RSI levels.",
+      "block_reentry": true
+    },
+    {
+      "timestamp": "2026-12-06T09:20:52.828591+00:00",
+      "symbol": "TRENT",
+      "realized_pct": -7.574,
+      "mistake_category": "High Conformal Uncertainty",
+      "root_cause": "Entered a trending regime trade despite an excessively wide conformal prediction interval (21.95%), indicating high model uncertainty and vulnerability to volatility stop-outs.",
+      "actionable_rule": "Do not enter trades when the conformal prediction width exceeds 15% regardless of regime.",
+      "block_reentry": true
+    },
+    {
+      "timestamp": "2026-12-06T09:20:54.749878+00:00",
+      "symbol": "BEL",
+      "realized_pct": -7.574,
+      "mistake_category": "Chasing Overbought Momentum",
+      "root_cause": "Entered a trending metals stock with RSI over 71 and an extended SMA20 distance of 7.05%, leaving insufficient room before the stop-loss in a volatile regime.",
+      "actionable_rule": "Do not enter long positions when RSI exceeds 70 and price is more than 5% above the 20 SMA.",
+      "block_reentry": true
+    },
+    {
+      "timestamp": "2026-12-06T09:20:55.769001+00:00",
+      "symbol": "BAJAJ-AUTO",
+      "realized_pct": -6.9766,
+      "mistake_category": "Forecast Error",
+      "root_cause": "The model suffered an overconfident forecast miss in a trending regime, expecting a 2.49% upside while the asset suffered a severe -6.98% reversal despite high volume and strong momentum indicators.",
+      "actionable_rule": "Implement dynamic stop-losses tied to conformal prediction width instead of relying solely on directional swing forecasts during high-volatility expansions.",
+      "block_reentry": true
+    },
+    {
+      "timestamp": "2026-12-06T09:20:56.540246+00:00",
+      "symbol": "ASIANPAINT",
+      "realized_pct": -5.7103,
+      "mistake_category": "Adverse Market Reversal",
+      "root_cause": "Entered a trending regime trade with low volume and negative 20-day momentum, making it vulnerable to a reversal upon hitting the 15-day horizon.",
+      "actionable_rule": "Do not enter trades in a trending regime when the 20-day return is negative and volume ratio is below 0.5.",
       "block_reentry": true
     }
   ],

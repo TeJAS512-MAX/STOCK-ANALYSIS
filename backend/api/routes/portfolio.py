@@ -1,7 +1,7 @@
 """api/routes/portfolio.py"""
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from api.deps import require_api_access
 from core.config import get_settings
 from datetime import datetime

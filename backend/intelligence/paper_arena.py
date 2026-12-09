@@ -119,7 +119,6 @@ async def _simulate_swing_arena_pass(
     from intelligence.online_learner import OnlineLearner
     from intelligence.swing_alpha import (
         SWING_CONVICTION_ENTRY_PCT,
-        SWING_DELIVERY_RT_COST_PCT,
         SWING_HORIZON_SESSIONS,
         SWING_MAX_ENTRY_RSI,
         SWING_MAX_PER_SECTOR,

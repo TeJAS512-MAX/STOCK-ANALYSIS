@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -426,10 +425,8 @@ def train_and_evaluate_deep_swing_net(
     """Train TemporalAlphaPatchNet with purged split conformal calibration and full blind holdout audit."""
     from intelligence.swing_alpha import (
         SWING_DELIVERY_RT_COST_PCT,
-        SWING_HOLDOUT_SESSIONS,
         SWING_PURGE_SESSIONS,
         _simulate_swing_partition_all_offsets,
-        bootstrap_mean_ci,
         build_swing_panel,
     )
 

@@ -3,7 +3,6 @@
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { BrainCircuit, Lock, Mail, ArrowRight } from 'lucide-react'
-import clsx from 'clsx'
 
 export default function LoginPage() {
   const router = useRouter()

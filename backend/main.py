@@ -12,7 +12,6 @@ Startup sequence:
 
 from __future__ import annotations
 
-import time
 import os
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
@@ -20,10 +19,8 @@ from typing import AsyncGenerator
 from dotenv import load_dotenv, find_dotenv
 load_dotenv(find_dotenv())
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import JSONResponse
 
 from core.config import get_settings
 from core.exceptions import (
@@ -202,4 +199,3 @@ if _get_settings().feature_sme_finance:
     from api.routes import agents as agents_route
 app.include_router(agents_route.router, prefix="/api/v1/agents", tags=["AI Agents"])
 app.include_router(finance.router, prefix="/api/v1/finance", tags=["SME Finance"])
-# trigger reload

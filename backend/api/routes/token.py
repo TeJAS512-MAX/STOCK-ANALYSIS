@@ -48,19 +48,49 @@ class OAuthExchangePayload(BaseModel):
 
 
 def _update_env_var(env_key: str, new_value: str) -> None:
-    """Persist an environment key directly into root .env so it survives restarts."""
-    env_path = Path(__file__).parent.parent.parent.parent / ".env"
-    if not env_path.exists():
-        return
-
-    content = env_path.read_text(encoding="utf-8")
+    """Persist an environment key atomically into root .env so it survives restarts."""
+    env_path = Path(__file__).resolve().parent.parent.parent.parent / ".env"
+    clean_value = str(new_value).strip().splitlines()[0] if str(new_value).strip() else ""
+    content = env_path.read_text(encoding="utf-8") if env_path.exists() else ""
     pattern = rf"^{re.escape(env_key)}=.*$"
     if re.search(pattern, content, flags=re.MULTILINE):
-        content = re.sub(pattern, f"{env_key}={new_value}", content, flags=re.MULTILINE)
+        content = re.sub(pattern, f"{env_key}={clean_value}", content, flags=re.MULTILINE)
     else:
         sep = "" if content.endswith("\n") or not content else "\n"
-        content += f"{sep}{env_key}={new_value}\n"
-    env_path.write_text(content, encoding="utf-8")
+        content += f"{sep}{env_key}={clean_value}\n"
+    tmp_path = env_path.with_suffix(".env.tmp")
+    tmp_path.write_text(content, encoding="utf-8")
+    tmp_path.replace(env_path)
+
+
+def _persist_env_updates(pairs: list[tuple[str, str]]) -> bool:
+    """Update process env and root .env cleanly, returning False if disk write failed."""
+    persisted = True
+    for env_key, raw_val in pairs:
+        os.environ[env_key] = raw_val
+        try:
+            _update_env_var(env_key, raw_val)
+        except Exception:
+            persisted = False
+    return persisted
+
+
+def _reset_runtime_on_access_token_update() -> None:
+    """Reset cached broker/market-data state so refreshed UPSTOX_ACCESS_TOKEN takes effect immediately."""
+    try:
+        from trading.bot_engine import engine
+
+        if engine.broker is not None:
+            engine.broker = None
+            engine.add_log("WARN", f"New Upstox access token applied at {datetime.now().strftime('%H:%M:%S')}. Broker reset.")
+    except Exception:
+        pass
+    try:
+        from services.providers.upstox_market_data import clear_market_data_caches
+
+        clear_market_data_caches()
+    except Exception:
+        pass
 
 
 @router.get("/status", summary="Check if valid Upstox access & analytics tokens are configured", dependencies=[Depends(require_api_access("read:portfolio"))])
@@ -83,6 +113,7 @@ async def token_status():
     analytics_masked = f"...{analytics_token[-8:]}" if analytics_token_set else None
 
     raw_api_key = os.environ.get("UPSTOX_API_KEY", "").strip()
+    api_secret_set = bool(os.environ.get("UPSTOX_API_SECRET", "").strip())
     masked_api_key = f"{raw_api_key[:4]}...{raw_api_key[-4:]}" if len(raw_api_key) >= 8 else None
     current_redirect = os.environ.get("UPSTOX_REDIRECT_URI", "https://127.0.0.1").strip()
 
@@ -105,7 +136,8 @@ async def token_status():
         "analytics_valid_remaining_days": _remaining_duration(analytics_status["expires_at"], 86400.0),
         "api_key_set": bool(raw_api_key),
         "masked_api_key": masked_api_key,
-        "api_secret_set": bool(os.environ.get("UPSTOX_API_SECRET", "").strip()),
+        "api_secret_set": api_secret_set,
+        "permanent_credentials_ready": bool(raw_api_key and api_secret_set and analytics_valid),
         "redirect_uri": current_redirect,
         "updated_at": None,
         "instructions": (
@@ -173,22 +205,34 @@ async def exchange_oauth_code(payload: OAuthExchangePayload):
     if len(access_token) < 50:
         return {"success": False, "error": "Upstox did not return a valid access_token."}
 
-    for k, v in (
-        ("UPSTOX_API_KEY", api_key),
-        ("UPSTOX_API_SECRET", api_secret),
-        ("UPSTOX_REDIRECT_URI", redirect_uri),
-        ("UPSTOX_ACCESS_TOKEN", access_token),
+    updates: list[tuple[str, str]] = [("UPSTOX_ACCESS_TOKEN", access_token)]
+    # Only persist permanent app credentials when explicitly supplied or not yet saved in env.
+    for env_key, explicit_val, resolved_val in (
+        ("UPSTOX_API_KEY", payload.api_key, api_key),
+        ("UPSTOX_API_SECRET", payload.api_secret, api_secret),
+        ("UPSTOX_REDIRECT_URI", payload.redirect_uri, redirect_uri),
     ):
-        os.environ[k] = v
-        try:
-            _update_env_var(k, v)
-        except Exception:
-            pass
+        clean_explicit = (explicit_val or "").strip()
+        if clean_explicit:
+            updates.append((env_key, clean_explicit))
+        elif not os.environ.get(env_key, "").strip():
+            updates.append((env_key, resolved_val))
+
+    persisted = _persist_env_updates(updates)
+    _reset_runtime_on_access_token_update()
+    exp_info = _jwt_expiry_status(access_token)
 
     return {
         "success": True,
-        "message": f"✅ UPSTOX_ACCESS_TOKEN generated & permanently saved to .env (...{access_token[-8:]})",
+        "message": (
+            f"✅ Daily UPSTOX_ACCESS_TOKEN updated & saved to .env (...{access_token[-8:]}); "
+            "permanent API Key, Secret & Analytics Token preserved."
+        ),
         "redirect_uri": redirect_uri,
+        "expires_at": exp_info["expires_at"],
+        "valid_remaining_hours": _remaining_duration(exp_info["expires_at"], 3600.0),
+        "persisted_to_env": persisted,
+        "permanent_credentials_preserved": True,
     }
 
 
@@ -203,7 +247,7 @@ async def update_token(payload: TokenPayload):
         return {"success": False, "error": "Provide access_token, analytics_token, or Upstox app credentials."}
 
     updated_fields: list[str] = []
-    persisted = True
+    env_pairs: list[tuple[str, str]] = []
     notes: list[str] = []
 
     for env_key, raw_val, label in (
@@ -213,17 +257,13 @@ async def update_token(payload: TokenPayload):
     ):
         if not raw_val:
             continue
-        os.environ[env_key] = raw_val
-        try:
-            _update_env_var(env_key, raw_val)
-        except Exception:
-            persisted = False
+        env_pairs.append((env_key, raw_val))
         updated_fields.append(env_key)
-        notes.append(f"{label} saved")
+        notes.append(f"{label} saved permanently")
 
     for env_key, tok_val, label in (
-        ("UPSTOX_ACCESS_TOKEN", access_val, "Access token"),
-        ("UPSTOX_ANALYTICS_TOKEN", analytics_val, "Analytics token"),
+        ("UPSTOX_ACCESS_TOKEN", access_val, "Daily access token"),
+        ("UPSTOX_ANALYTICS_TOKEN", analytics_val, "1-year analytics token"),
     ):
         if not tok_val:
             continue
@@ -235,28 +275,19 @@ async def update_token(payload: TokenPayload):
                 "success": False,
                 "error": f"{label} is already expired ({exp_info['expires_at']}). Generate a fresh token first.",
             }
-        os.environ[env_key] = tok_val
-        try:
-            _update_env_var(env_key, tok_val)
-        except Exception:
-            persisted = False
+        env_pairs.append((env_key, tok_val))
         updated_fields.append(f"{env_key}=...{tok_val[-8:]}")
         notes.append(f"{label} saved (...{tok_val[-8:]})")
 
+    persisted = _persist_env_updates(env_pairs)
     if access_val:
-        try:
-            from trading.bot_engine import engine
-
-            if engine.broker is not None:
-                engine.broker = None
-                engine.add_log("WARN", f"New Upstox access token applied at {datetime.now().strftime('%H:%M:%S')}. Broker reset.")
-        except Exception:
-            pass
+        _reset_runtime_on_access_token_update()
 
     return {
         "success": True,
         "message": "✅ " + " | ".join(notes),
         "updated": updated_fields,
         "persisted_to_env": persisted,
-        "note": "Updated token(s) are active immediately in memory and persisted to .env.",
+        "permanent_credentials_preserved": True,
+        "note": "Daily access token updated cleanly; existing permanent API Key, Secret, and Analytics Token remain intact in .env.",
     }

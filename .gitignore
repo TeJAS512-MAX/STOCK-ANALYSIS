@@ -104,3 +104,4 @@ backend/data/paper_broker_state.json
 backend/data/swing_paper_ledger.json
 backend/data/finance_state.json
 backend/data/bot_runtime_state.json
+backend/data/stock_direction_shadow_predictions.json

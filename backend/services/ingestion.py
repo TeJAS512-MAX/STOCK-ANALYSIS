@@ -22,8 +22,7 @@ import logging
 import math
 import os
 import threading
-import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, List
 
 logger = logging.getLogger("apex.ingestion")
 

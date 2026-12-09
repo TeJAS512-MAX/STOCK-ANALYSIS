@@ -103,23 +103,6 @@ def profit_factor_val(trades: Sequence[dict[str, Any] | float]) -> float:
     return round(gross_w / gross_l, 2)
 
 
-def summarize_performance(
-    equity_curve: Sequence[float],
-    trades: Sequence[dict[str, Any] | float],
-    *,
-    periods_per_year: float = 252.0,
-) -> dict[str, Any]:
-    return {
-        "sharpe_ratio": sharpe_ratio(equity_curve, periods_per_year=periods_per_year),
-        "sortino_ratio": sortino_ratio(equity_curve, periods_per_year=periods_per_year),
-        "max_drawdown_pct": max_drawdown_pct(equity_curve),
-        "calmar_ratio": calmar_ratio(equity_curve, periods_per_year=periods_per_year),
-        "win_rate_pct": win_rate_pct(trades),
-        "profit_factor": profit_factor_val(trades),
-        "trades_count": len(trades),
-    }
-
-
 def generate_backtest_html_report(
     *,
     swing_report: dict[str, Any] | None = None,

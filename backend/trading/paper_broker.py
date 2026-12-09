@@ -14,7 +14,6 @@ This broker NEVER connects to a real exchange.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import uuid
