@@ -1,0 +1,290 @@
+"""
+Unified single-command launcher for Market Intelligence AI (Backend + Frontend).
+
+Starts FastAPI (backend) and Next.js (frontend) together in one process group,
+wires NEXT_PUBLIC_API_URL / NEXT_PUBLIC_WS_URL automatically, waits for both
+endpoints to report healthy, streams prefixed logs, and stops both cleanly on exit.
+
+Usage:
+    python launch.py
+    .\start.bat
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+import webbrowser
+from pathlib import Path
+from typing import Dict, Optional, Sequence
+
+ROOT_DIR = Path(__file__).resolve().parent
+BACKEND_DIR = ROOT_DIR / "backend"
+FRONTEND_DIR = ROOT_DIR / "frontend"
+
+
+def resolve_python_executable() -> str:
+    """Prefer the backend virtualenv Python interpreter when present."""
+    candidates = [
+        BACKEND_DIR / ".venv" / "Scripts" / "python.exe",
+        BACKEND_DIR / ".venv" / "bin" / "python",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return sys.executable
+
+
+def resolve_npm_executable() -> str:
+    """Resolve npm binary safely across Windows (.cmd) and POSIX."""
+    for name in ("npm.cmd", "npm"):
+        resolved = shutil.which(name)
+        if resolved:
+            return resolved
+    raise FileNotFoundError("npm executable was not found on PATH. Install Node.js 18+ first.")
+
+
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def is_port_in_use(host: str, port: int) -> bool:
+    """Return True if a TCP service is already listening on IPv4 or IPv6 loopback."""
+    hosts = [host]
+    if host in ("127.0.0.1", "localhost"):
+        hosts = ["127.0.0.1", "::1"]
+    for candidate in hosts:
+        family = socket.AF_INET6 if ":" in candidate else socket.AF_INET
+        try:
+            with socket.socket(family, socket.SOCK_STREAM) as sock:
+                sock.settimeout(0.5)
+                if sock.connect_ex((candidate, port)) == 0:
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def _stream_output(name: str, pipe, stop_event: threading.Event) -> None:
+    """Forward child stdout/stderr lines with a consistent service prefix."""
+    try:
+        for raw_line in iter(pipe.readline, ""):
+            if not raw_line:
+                break
+            line = raw_line.rstrip("\r\n")
+            if line:
+                print(f"[{name}] {line}", flush=True)
+            if stop_event.is_set():
+                break
+    except ValueError:
+        pass
+    finally:
+        try:
+            pipe.close()
+        except Exception:
+            pass
+
+
+def _terminate_tree(proc: subprocess.Popen[str]) -> None:
+    """Terminate a child process and its full descendant process tree."""
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    else:
+        proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
+def _http_ready(url: str, timeout: float = 20.0) -> bool:
+    """Check directly (without OS/env proxy) whether an endpoint returns 2xx/3xx."""
+    try:
+        with _NO_PROXY_OPENER.open(url, timeout=timeout) as resp:
+            return 200 <= int(resp.status) < 400
+    except Exception:
+        return False
+
+
+def build_commands(
+    backend_port: int,
+    frontend_port: int,
+    mode: str,
+) -> tuple[Sequence[str], Sequence[str], Dict[str, str]]:
+    """Build deterministic backend and frontend commands plus shared frontend env."""
+    py_exe = resolve_python_executable()
+    npm_exe = resolve_npm_executable()
+
+    backend_cmd = [
+        py_exe,
+        "-m",
+        "uvicorn",
+        "main:app",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(backend_port),
+    ]
+    if mode == "dev":
+        frontend_cmd = [npm_exe, "run", "dev", "--", "--port", str(frontend_port)]
+    else:
+        frontend_cmd = [npm_exe, "run", "start", "--", "--port", str(frontend_port)]
+
+    frontend_env = os.environ.copy()
+    frontend_env["NEXT_PUBLIC_API_URL"] = f"http://127.0.0.1:{backend_port}"
+    frontend_env["NEXT_PUBLIC_WS_URL"] = f"ws://127.0.0.1:{backend_port}"
+    return backend_cmd, frontend_cmd, frontend_env
+
+
+def run_unified(
+    backend_port: int = 8001,
+    frontend_port: int = 3002,
+    mode: str = "dev",
+    open_browser: bool = False,
+) -> int:
+    """Launch backend and frontend together, monitor health, and clean up on exit."""
+    if not BACKEND_DIR.is_dir() or not FRONTEND_DIR.is_dir():
+        print("Error: Run launch.py from the project root containing backend/ and frontend/.", file=sys.stderr)
+        return 1
+
+    busy = []
+    if is_port_in_use("127.0.0.1", backend_port):
+        busy.append(f"127.0.0.1:{backend_port} (backend)")
+    if is_port_in_use("127.0.0.1", frontend_port):
+        busy.append(f"127.0.0.1:{frontend_port} (frontend)")
+    if busy:
+        print(
+            f"Error: Port(s) already in use: {', '.join(busy)}. "
+            "Stop existing servers first or choose --backend-port / --frontend-port.",
+            file=sys.stderr,
+        )
+        return 1
+
+    backend_cmd, frontend_cmd, frontend_env = build_commands(backend_port, frontend_port, mode)
+    backend_env = os.environ.copy()
+    backend_env.setdefault("PYTHONUNBUFFERED", "1")
+
+    print("=" * 60, flush=True)
+    print("Market Intelligence AI — Unified Launch", flush=True)
+    print(f"Dashboard : http://localhost:{frontend_port}", flush=True)
+    print(f"Backend   : http://127.0.0.1:{backend_port}", flush=True)
+    print(f"API Docs  : http://127.0.0.1:{backend_port}/docs", flush=True)
+    print(f"Mode      : {mode} (Press Ctrl+C to stop both services)", flush=True)
+    print("=" * 60, flush=True)
+
+    stop_event = threading.Event()
+    procs: list[tuple[str, subprocess.Popen[str]]] = []
+
+    def _handle_sig(_signum: int, _frame: Optional[object]) -> None:
+        stop_event.set()
+
+    signal.signal(signal.SIGINT, _handle_sig)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _handle_sig)
+
+    try:
+        backend_proc = subprocess.Popen(
+            backend_cmd,
+            cwd=str(BACKEND_DIR),
+            env=backend_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+        procs.append(("backend", backend_proc))
+
+        frontend_proc = subprocess.Popen(
+            frontend_cmd,
+            cwd=str(FRONTEND_DIR),
+            env=frontend_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+        procs.append(("frontend", frontend_proc))
+
+        threads = [
+            threading.Thread(target=_stream_output, args=(label, proc.stdout, stop_event), daemon=True)
+            for label, proc in procs
+            if proc.stdout is not None
+        ]
+        for t in threads:
+            t.start()
+
+        announced_ready = False
+        backend_health_url = f"http://127.0.0.1:{backend_port}/health"
+        frontend_url = f"http://localhost:{frontend_port}/"
+        print("[launcher] Waiting for backend and frontend initialization...", flush=True)
+
+        while not stop_event.is_set():
+            for label, proc in procs:
+                rc = proc.poll()
+                if rc is not None:
+                    print(f"[launcher] {label} exited with code {rc}; shutting down remaining service.", flush=True)
+                    stop_event.set()
+                    return rc
+
+            if (
+                not announced_ready
+                and is_port_in_use("127.0.0.1", backend_port)
+                and is_port_in_use("127.0.0.1", frontend_port)
+                and _http_ready(backend_health_url, timeout=3.0)
+                and _http_ready(frontend_url, timeout=35.0)
+            ):
+                announced_ready = True
+                print(
+                    f"[launcher] READY -> Open http://localhost:{frontend_port} "
+                    f"(API http://127.0.0.1:{backend_port})",
+                    flush=True,
+                )
+                if open_browser:
+                    webbrowser.open(frontend_url)
+
+            time.sleep(0.5)
+        return 0
+    finally:
+        stop_event.set()
+        for _, proc in reversed(procs):
+            _terminate_tree(proc)
+        print("[launcher] Both backend and frontend stopped.", flush=True)
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Launch Backend + Frontend with one command.")
+    parser.add_argument("--backend-port", type=int, default=8001, help="FastAPI port (default: 8001)")
+    parser.add_argument("--frontend-port", type=int, default=3002, help="Next.js port (default: 3002)")
+    parser.add_argument("--mode", choices=("dev", "prod"), default="dev", help="Next.js mode (default: dev)")
+    parser.add_argument("--open", action="store_true", help="Open dashboard in browser once ready")
+    return parser.parse_args(argv)
+
+
+if __name__ == "__main__":
+    ns = parse_args()
+    raise SystemExit(
+        run_unified(
+            backend_port=ns.backend_port,
+            frontend_port=ns.frontend_port,
+            mode=ns.mode,
+            open_browser=ns.open,
+        )
+    )
