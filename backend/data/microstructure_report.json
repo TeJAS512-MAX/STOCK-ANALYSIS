@@ -1,7 +1,7 @@
 {
   "status": "ok",
   "trained": true,
-  "generated_at": "2026-12-06T06:43:57.383114+00:00",
+  "generated_at": "2026-12-09T17:50:41.815215+00:00",
   "architecture": "60% LightGBM + 10% XGBoost + 30% Residual PyTorch LSTM (30-bar causal window)",
   "ensemble_weights": {
     "lgbm": 0.6,

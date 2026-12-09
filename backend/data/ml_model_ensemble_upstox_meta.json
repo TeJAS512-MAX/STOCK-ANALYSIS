@@ -1,6 +1,6 @@
 {
-  "approval_threshold": 0.46,
-  "training_mode": "aggressive",
+  "approval_threshold": 0.47,
+  "training_mode": "standard",
   "feature_cols": [
     "rsi",
     "rsi_delta",
@@ -59,9 +59,9 @@
   },
   "training_rows": 192000,
   "validation_rows": 48000,
-  "validation_accuracy": 0.6928,
-  "validation_selected_signals": 106,
-  "validation_selected_win_rate": 0.5472,
+  "validation_accuracy": 0.6929,
+  "validation_selected_signals": 85,
+  "validation_selected_win_rate": 0.5882,
   "class_balance": {
     "wins": 71268,
     "losses": 168732
