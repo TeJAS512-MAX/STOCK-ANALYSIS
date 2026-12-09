@@ -13,6 +13,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import signal
@@ -111,6 +112,124 @@ def _terminate_tree(proc: subprocess.Popen[str]) -> None:
         proc.kill()
 
 
+def _get_listening_processes(port: int) -> list[dict[str, object]]:
+    """Inspect processes currently listening on the given TCP port."""
+    if os.name == "nt":
+        ps_cmd = (
+            f"$pids = Get-NetTCPConnection -LocalPort {int(port)} -State Listen "
+            "-ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique; "
+            "if ($pids) { "
+            "$items = foreach ($p in $pids) { "
+            "Get-CimInstance Win32_Process -Filter \"ProcessId=$p\" "
+            "| Select-Object ProcessId, Name, CommandLine "
+            "}; "
+            "@($items) | ConvertTo-Json -Compress "
+            "}"
+        )
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+            check=False,
+        )
+        raw = (res.stdout or "").strip()
+        if not raw:
+            return []
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, list) else [parsed]
+
+    lsof_exe = shutil.which("lsof")
+    if not lsof_exe:
+        return []
+    res = subprocess.run(
+        [lsof_exe, f"-tiTCP:{int(port)}", "-sTCP:LISTEN"],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    items: list[dict[str, object]] = []
+    for tok in (res.stdout or "").split():
+        try:
+            pid = int(tok)
+        except ValueError:
+            continue
+        ps_res = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "comm=,args="],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        line = (ps_res.stdout or "").strip()
+        parts = line.split(None, 1)
+        items.append({
+            "ProcessId": pid,
+            "Name": parts[0] if parts else "",
+            "CommandLine": parts[1] if len(parts) > 1 else line,
+        })
+    return items
+
+
+def _is_workspace_service(proc_info: dict[str, object], kind: str) -> bool:
+    """Return True only when the listening process clearly belongs to this app."""
+    name = str(proc_info.get("Name") or "").lower()
+    cmd = str(proc_info.get("CommandLine") or "").lower()
+    if kind == "backend":
+        return ("uvicorn" in cmd and "main:app" in cmd) or (str(BACKEND_DIR).lower() in cmd and "python" in name)
+    return (
+        str(FRONTEND_DIR).lower() in cmd
+        or "start-server.js" in cmd
+        or "next-server" in cmd
+    ) and ("node" in name or "next" in cmd)
+
+
+def _free_existing_workspace_port(port: int, kind: str) -> bool:
+    """Stop any stale workspace backend/frontend instance holding `port`."""
+    try:
+        owners = _get_listening_processes(port)
+    except Exception as exc:
+        print(f"[launcher] Could not inspect listener on port {port} ({kind}): {exc}", file=sys.stderr)
+        return False
+
+    stopped_any = False
+    for owner in owners:
+        pid = int(owner.get("ProcessId") or 0)
+        if pid <= 0 or pid == os.getpid():
+            continue
+        if not _is_workspace_service(owner, kind):
+            print(
+                f"Error: Port {port} ({kind}) is held by an unrelated process "
+                f"PID {pid} ({owner.get('Name')}). Stop it or choose a different port.",
+                file=sys.stderr,
+            )
+            return False
+        print(f"[launcher] Stopping previous {kind} instance (PID {pid}) on port {port}...", flush=True)
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        else:
+            os.kill(pid, signal.SIGTERM)
+        stopped_any = True
+
+    if not stopped_any:
+        return not is_port_in_use("127.0.0.1", port)
+
+    deadline = time.monotonic() + 6.0
+    while time.monotonic() < deadline:
+        if not is_port_in_use("127.0.0.1", port):
+            return True
+        time.sleep(0.2)
+    return not is_port_in_use("127.0.0.1", port)
+
+
 def _http_ready(url: str, timeout: float = 20.0) -> bool:
     """Check directly (without OS/env proxy) whether an endpoint returns 2xx/3xx."""
     try:
@@ -155,6 +274,7 @@ def run_unified(
     frontend_port: int = 3002,
     mode: str = "dev",
     open_browser: bool = False,
+    replace_existing: bool = True,
 ) -> int:
     """Launch backend and frontend together, monitor health, and clean up on exit."""
     if not BACKEND_DIR.is_dir() or not FRONTEND_DIR.is_dir():
@@ -162,10 +282,12 @@ def run_unified(
         return 1
 
     busy = []
-    if is_port_in_use("127.0.0.1", backend_port):
-        busy.append(f"127.0.0.1:{backend_port} (backend)")
-    if is_port_in_use("127.0.0.1", frontend_port):
-        busy.append(f"127.0.0.1:{frontend_port} (frontend)")
+    for port, kind in ((backend_port, "backend"), (frontend_port, "frontend")):
+        if is_port_in_use("127.0.0.1", port):
+            if replace_existing and _free_existing_workspace_port(port, kind):
+                continue
+            if is_port_in_use("127.0.0.1", port):
+                busy.append(f"127.0.0.1:{port} ({kind})")
     if busy:
         print(
             f"Error: Port(s) already in use: {', '.join(busy)}. "
@@ -275,6 +397,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--frontend-port", type=int, default=3002, help="Next.js port (default: 3002)")
     parser.add_argument("--mode", choices=("dev", "prod"), default="dev", help="Next.js mode (default: dev)")
     parser.add_argument("--open", action="store_true", help="Open dashboard in browser once ready")
+    parser.add_argument(
+        "--no-replace",
+        action="store_true",
+        help="Fail instead of stopping existing backend/frontend instances on those ports",
+    )
     return parser.parse_args(argv)
 
 
@@ -286,5 +413,6 @@ if __name__ == "__main__":
             frontend_port=ns.frontend_port,
             mode=ns.mode,
             open_browser=ns.open,
+            replace_existing=not ns.no_replace,
         )
     )
