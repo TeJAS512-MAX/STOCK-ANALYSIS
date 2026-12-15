@@ -2127,7 +2127,18 @@ def score_latest_swing_universe(
             vol_20 = max(float(row["vol_20"]), 0.5)
             addv_inr = float(row.get("addv_20_inr", 0.0) or 0.0)
             vol_mult = float(np.clip(med_vol / vol_20, 0.5, 1.5))
-            eff_budget = min(base_budget * vol_mult * float(row["size_multiplier"]), float(capital) * (SWING_MAX_POSITION_PCT / 100.0))
+            meta_p = round(float(row.get("meta_prob", 1.0)), 3)
+            conf_w_val = float(row["conf_width_90"]) if pd.notna(row["conf_width_90"]) else None
+            conf_mult = (
+                max(0.5, min(1.2, 1.2 - conf_w_val / 45.0))
+                if conf_w_val is not None
+                else 1.0
+            )
+            gate_mult = (0.5 + meta_p) * conf_mult
+            eff_budget = min(
+                base_budget * vol_mult * gate_mult * float(row["size_multiplier"]),
+                float(capital) * (SWING_MAX_POSITION_PCT / 100.0),
+            )
             if min_addv_req > 0 and addv_inr > 0:
                 eff_budget = min(eff_budget, addv_inr * SWING_MAX_ADDV_PARTICIPATION)
 
@@ -2140,7 +2151,7 @@ def score_latest_swing_universe(
             is_liquid = bool(min_addv_req <= 0 or addv_inr >= min_addv_req)
             is_core = (not eligible_set) or (sym_u in eligible_set)
             vetoed_by_learner = bool(row["cooldown_veto"])
-            meta_p = round(float(row.get("meta_prob", 1.0)), 3)
+            abstain_conformal = bool(row["uncertainty_abstain"])
             factor_prof = get_symbol_factor_profile(sym_u, as_of_date=latest_dt.date(), allow_network=False)
             fund_info = factor_prof.get("fundamentals") or {}
             cal_info = factor_prof.get("calendar") or {}
@@ -2153,7 +2164,7 @@ def score_latest_swing_universe(
                 "symbol": sym,
                 "sector": sector,
                 "core_eligible": is_core,
-                "direction": "LONG" if (clears_rupee_cost and is_liquid and not vetoed_by_learner and not risk_veto and meta_p >= 0.45) else "NO_TRADE",
+                "direction": "LONG" if (clears_rupee_cost and is_liquid and not vetoed_by_learner and not abstain_conformal and not risk_veto and meta_p >= 0.45) else "NO_TRADE",
                 "product": "D",
                 "horizon_sessions": horizon_s,
                 "last_close": close_px,

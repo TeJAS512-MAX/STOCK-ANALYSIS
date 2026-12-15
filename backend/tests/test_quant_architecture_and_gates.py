@@ -157,6 +157,7 @@ def test_cross_sectional_features_lambdarank_and_metalabel():
     clean = panel.dropna(subset=[*SWING_FEATURE_COLUMNS, "fwd_15d_excess", "tb_profitable_15d"]).copy()
     assert not clean.empty
     assert len(SWING_FEATURE_COLUMNS) == 33
+    assert {"mom_12_1_cs_z", "low_vol_quality_cs_z", "ret_20_cs_z"}.issubset(set(panel.columns))
 
     # Verify per-date z-score centralization (cross-sectional mean ~ 0 across stocks on each date)
     by_dt_mean = clean.groupby("dt")["ret_20_cs_z"].mean().abs().max()
@@ -298,9 +299,18 @@ def test_indian_factors_quality_calendar_and_pledge_risk_veto(monkeypatch, tmp_p
         [{"date": "2026-04-06", "surprise_pct": 12.0}],
         as_of_date=date(2026, 4, 14),
         blackout_sessions=3,
+        ex_action_date="2026-01-15",  # Past ex-dividend date must NEVER trigger blackout
     )
     assert cal_post["earnings_blackout"] is False
+    assert cal_post["corp_action_blackout"] is False
     assert cal_post["post_earnings_drift_signal"] > 0
+
+    cal_ex_upcoming = evaluate_calendar_window(
+        [],
+        as_of_date=date(2026, 4, 14),
+        ex_action_date="2026-04-16",
+    )
+    assert cal_ex_upcoming["corp_action_blackout"] is True
 
     # High promoter pledge sets entry_risk_veto=True even if cached
     micro_path = tmp_path / "micro.json"

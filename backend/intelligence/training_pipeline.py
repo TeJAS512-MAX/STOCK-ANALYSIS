@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -209,6 +210,21 @@ async def run_live_training_pipeline(
             except Exception as exc:
                 parquet_sync["daily_error"] = str(exc)
 
+        factors_sync: dict[str, Any] | None = None
+        if historical_data and "PYTEST_CURRENT_TEST" not in os.environ:
+            try:
+                from intelligence.indian_factors import refresh_indian_factors_batch
+
+                eq_syms = [str(s).upper() for s in historical_data.keys() if str(s).upper() != "NIFTY50"]
+                factors_sync = await asyncio.to_thread(
+                    refresh_indian_factors_batch,
+                    eq_syms,
+                    max_symbols=12,
+                    allow_network=True,
+                )
+            except Exception as exc:
+                factors_sync = {"error": str(exc)}
+
         cc_status: dict[str, Any] | None = None
         if include_swing and swing_summary is not None:
             try:
@@ -329,6 +345,7 @@ async def run_live_training_pipeline(
             "pytorch_model": deep_summary,
             "monte_carlo_stress": monte_carlo_summary,
             "parquet_sync": parquet_sync,
+            "indian_factors_sync": factors_sync,
             "backtest_report_path": backtest_report_path,
             "meta_snapshot": meta_snapshot,
             "readiness": {

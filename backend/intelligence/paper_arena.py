@@ -129,9 +129,12 @@ async def _simulate_swing_arena_pass(
         SWING_MIN_ADDV_INR,
         SWING_MIN_EDGE_BUFFER_PCT,
         SWING_REBALANCE_STEP,
+        SWING_SLIPPAGE_BPS,
         SWING_TOTAL_ALLOCATION_PCT,
+        _regime_allocation_pct,
         compute_swing_trade_cost_inr,
     )
+    slip_frac = max(0.0, float(SWING_SLIPPAGE_BPS)) / 10_000.0
 
     stcg_rate = float(getattr(get_settings(), "stcg_tax_rate_pct", 20.0)) / 100.0
     broker = PaperBroker(initial_capital=initial_capital, market_mode="stocks", state_path=None)
@@ -176,18 +179,19 @@ async def _simulate_swing_arena_pass(
                 sig_close = float(cand["close"])
                 if sig_close > 0 and abs(open_px / sig_close - 1.0) * 100.0 > SWING_ENTRY_MAX_GAP_PCT:
                     continue
+                buy_px = open_px * (1.0 + slip_frac)
                 eff_budget = min(cand["target_inr"], eq_now * (SWING_MAX_POSITION_PCT / 100.0))
                 if min_addv_req > 0 and cand.get("addv", 0.0) > 0:
                     eff_budget = min(eff_budget, cand["addv"] * SWING_MAX_ADDV_PARTICIPATION)
-                qty = int(eff_budget / open_px)
-                if qty <= 0 or qty * open_px > cash * 0.96:
+                qty = int(eff_budget // buy_px) if buy_px > 0 else 0
+                if qty <= 0 or qty * buy_px > cash * 0.96:
                     continue
                 buy_res = await broker.place_order(
                     ticker=sym,
                     direction="BUY",
                     quantity=qty,
                     order_type="MARKET",
-                    price=open_px,
+                    price=buy_px,
                     product="D",
                     tag="paper_arena_swing_entry",
                 )
@@ -241,12 +245,13 @@ async def _simulate_swing_arena_pass(
                 exit_px, reason = bar["close"], f"HORIZON_{SWING_HORIZON_SESSIONS}D"
 
             if exit_px is not None and reason is not None:
+                sell_px = max(0.01, float(exit_px) * (1.0 - slip_frac))
                 sell_res = await broker.place_order(
                     ticker=sym,
                     direction="SELL",
                     quantity=meta["qty"],
                     order_type="MARKET",
-                    price=exit_px,
+                    price=sell_px,
                     product="D",
                     tag="paper_arena_swing_exit",
                 )
@@ -295,12 +300,16 @@ async def _simulate_swing_arena_pass(
             w_swing, w_deep = learner.get_ensemble_weights() if learner is not None else (1.0, 0.0)
             mkt_up = float(day_df["mkt_above_sma200"].iloc[0]) >= 0.5
             mkt_vol = float(day_df["mkt_vol_20"].iloc[0])
+            deployed_pct = _regime_allocation_pct(1.0 if mkt_up else 0.0, mkt_vol)
             regime = "high_volatility" if mkt_vol >= 20.0 else ("trending" if mkt_up else "ranging")
 
             acct = await broker.get_account()
             equity = float(acct.get("total_equity") or initial_capital)
-            slot_budget = equity * ((SWING_TOTAL_ALLOCATION_PCT / SWING_MAX_POSITIONS) / 100.0)
+            slot_budget = equity * ((deployed_pct / SWING_MAX_POSITIONS) / 100.0)
             hurdle_pct = float(compute_swing_trade_cost_inr(slot_budget)["total_cost_pct"]) + SWING_MIN_EDGE_BUFFER_PCT
+            if deployed_pct <= 0.0:
+                slot_budget = 0.0
+                hurdle_pct = 999.0
 
             scored_candidates: list[dict[str, Any]] = []
             for _, row in day_df.iterrows():
@@ -372,10 +381,10 @@ async def _simulate_swing_arena_pass(
                     continue
                 sec_counts[sec] = sec_counts.get(sec, 0) + 1
                 picked.append(cand)
-            if picked:
+            if picked and deployed_pct > 0.0:
                 inv_v = np.array([1.0 / max(c["vol_20"], 0.5) for c in picked], dtype=float)
                 weights = inv_v / inv_v.sum()
-                tranche_budget = equity * (SWING_TOTAL_ALLOCATION_PCT / 100.0) / n_tranches * (len(picked) / max(slots_per_tranche, 1))
+                tranche_budget = equity * (deployed_pct / 100.0) / n_tranches * (len(picked) / max(slots_per_tranche, 1))
                 for w, cand in zip(weights, picked):
                     pending_orders.append({**cand, "target_inr": tranche_budget * float(w) * cand["size_mult"]})
 
@@ -646,7 +655,9 @@ async def run_paper_arena_simulation(
         initial_capital=initial_capital,
         target_column="fwd_15d",
         entry_buffer_pct=SWING_MIN_EDGE_BUFFER_PCT,
+        regime_throttling=True,
         inverse_volatility=True,
+        sizing_mode="inverse_vol",
         total_allocation_pct=SWING_TOTAL_ALLOCATION_PCT,
         rebalance_offset=0,
         stcg_tax_rate_pct=stcg_rate_pct,

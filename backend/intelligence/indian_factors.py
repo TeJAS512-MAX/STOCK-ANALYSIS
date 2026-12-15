@@ -246,7 +246,7 @@ def evaluate_calendar_window(
     if ex_action_date:
         try:
             ex_d = date.fromisoformat(str(ex_action_date)[:10])
-            if 0 <= _biz_days_between(ref_day, ex_d) <= 2:
+            if ex_d >= ref_day and 0 <= _biz_days_between(ref_day, ex_d) <= 2:
                 ex_blackout = True
         except ValueError:
             pass
@@ -601,4 +601,35 @@ def get_symbol_factor_profile(
         "dii_net_cr": mkt.get("dii_net_cr"),
         "entry_risk_veto": risk_veto,
         "entry_risk_reasons": risk_reasons,
+    }
+
+
+def refresh_indian_factors_batch(
+    symbols: list[str],
+    *,
+    max_symbols: int = 12,
+    allow_network: bool = True,
+) -> dict[str, Any]:
+    """Refresh FII/DII market flows + sector strength and bounded symbol institutional factor caches."""
+    mkt = fetch_market_context_flows(allow_network=allow_network)
+    refreshed = 0
+    vetoed_symbols: list[str] = []
+    for sym in list(symbols)[: max(0, int(max_symbols))]:
+        sym_u = str(sym).strip().upper()
+        if not sym_u or sym_u == "NIFTY50":
+            continue
+        try:
+            prof = get_symbol_factor_profile(sym_u, allow_network=allow_network)
+            refreshed += 1
+            if prof.get("entry_risk_veto"):
+                vetoed_symbols.append(sym_u)
+        except Exception as exc:
+            logger.debug("Factor batch refresh skipped %s: %s", sym_u, exc)
+
+    return {
+        "symbols_refreshed": refreshed,
+        "vetoed_symbols": vetoed_symbols,
+        "fii_net_cr": mkt.get("fii_net_cr"),
+        "dii_net_cr": mkt.get("dii_net_cr"),
+        "sectors_covered": len(mkt.get("sector_relative_20d_pct") or {}),
     }
