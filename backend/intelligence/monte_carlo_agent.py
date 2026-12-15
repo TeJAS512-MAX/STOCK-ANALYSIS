@@ -103,55 +103,89 @@ def evaluate_live_swing_stress(
     *,
     historical_data: dict[str, list[dict[str, Any]]] | None = None,
     n_simulations: int = 10_000,
+    initial_capital: float = 50_000.0,
+    holdout_start_date: str | None = "2026-01-01",
     save_report: bool = True,
 ) -> dict[str, Any]:
-    """Compute real OOS weekly return stream for Swing 15d and run 10k block Monte Carlo stress audit."""
+    """Compute non-overlapping chronological Offset-0 OOS returns for Swing 15d and run 10k block Monte Carlo."""
+    from backtesting.historical_constituents import (
+        NIFTY50_CONSTITUENT_WINDOWS,
+        fetch_missing_pit_constituents,
+        is_pit_constituent,
+    )
+    from core.config import get_settings
     from intelligence.swing_alpha import (
         DAILY_CACHE_PATH,
-        SWING_CONVICTION_ENTRY_PCT,
         SWING_FEATURE_COLUMNS,
         SWING_HOLDOUT_SESSIONS,
-        SWING_MAX_ENTRY_RSI,
-        SWING_MAX_SMA20_DIST_PCT,
+        SWING_MIN_EDGE_BUFFER_PCT,
         SWING_PRODUCTION_ALLOCATION_PCT,
         SWING_PURGE_SESSIONS,
         SWING_REBALANCE_STEP,
         SWING_RIDGE_ALPHA,
         _fit_swing_model,
-        _simulate_swing_partition_all_offsets,
+        _simulate_swing_portfolio_chronological,
         build_swing_panel,
     )
+    import pandas as pd
 
     if historical_data is None:
         if not DAILY_CACHE_PATH.is_file():
             return {"status": "unavailable", "reason": f"Missing {DAILY_CACHE_PATH}"}
         historical_data = json.loads(DAILY_CACHE_PATH.read_text(encoding="utf-8"))
 
+    eval_syms = {s.upper() for s in historical_data if s.upper() != "NIFTY50"}
+    apply_pit = len(eval_syms & set(NIFTY50_CONSTITUENT_WINDOWS)) >= 15
+    if apply_pit:
+        historical_data, _ = fetch_missing_pit_constituents(historical_data, allow_network=False)
+
     panel = build_swing_panel(historical_data, include_targets=True)
     clean = panel.dropna(subset=[*SWING_FEATURE_COLUMNS, "fwd_15d"]).copy()
+    if apply_pit and not clean.empty:
+        clean = clean.loc[[is_pit_constituent(s, d) for s, d in zip(clean["symbol"], clean["dt"])]].copy()
+
     all_dates = sorted(clean["dt"].unique())
-    holdout_start = all_dates[-SWING_HOLDOUT_SESSIONS]
-    holdout_cut = all_dates[-SWING_HOLDOUT_SESSIONS - SWING_PURGE_SESSIONS]
-    dev_dates = all_dates[:-SWING_HOLDOUT_SESSIONS]
+    use_cal_lock = False
+    if holdout_start_date and all_dates:
+        lock_ts = pd.Timestamp(holdout_start_date)
+        sample_tz = getattr(pd.Timestamp(all_dates[0]), "tzinfo", None)
+        if sample_tz is not None and lock_ts.tzinfo is None:
+            lock_ts = lock_ts.tz_localize(sample_tz)
+        elif sample_tz is None and lock_ts.tzinfo is not None:
+            lock_ts = lock_ts.tz_localize(None)
+        if sum(1 for d in all_dates if d >= lock_ts) >= 40 and sum(1 for d in all_dates if d < lock_ts) >= 400:
+            use_cal_lock = True
+
+    if use_cal_lock:
+        dev_dates = [d for d in all_dates if d < lock_ts]
+        holdout_start = [d for d in all_dates if d >= lock_ts][0]
+        holdout_cut = dev_dates[-min(len(dev_dates), SWING_PURGE_SESSIONS)]
+    else:
+        holdout_start = all_dates[-SWING_HOLDOUT_SESSIONS]
+        holdout_cut = all_dates[-SWING_HOLDOUT_SESSIONS - SWING_PURGE_SESSIONS]
+        dev_dates = all_dates[:-SWING_HOLDOUT_SESSIONS]
+
     usable_dev = [d for d in dev_dates if d >= dev_dates[min(500, max(0, len(dev_dates) - 200))]]
     fold_buckets = np.array_split(usable_dev, 5)
+    stcg_rate = float(getattr(get_settings(), "stcg_tax_rate_pct", 20.0))
 
     oos_period_pcts: list[float] = []
     dev_period_pcts: list[float] = []
     holdout_period_pcts: list[float] = []
 
     def _collect_period_pcts(scored_df) -> list[float]:
-        sim = _simulate_swing_partition_all_offsets(
+        # Strictly single chronological Offset-0 period returns (never 5x offset pooling)
+        sim = _simulate_swing_portfolio_chronological(
             scored_df,
-            initial_capital=50_000.0,
+            initial_capital=initial_capital,
             target_column="fwd_15d",
-            entry_threshold=SWING_CONVICTION_ENTRY_PCT,
-            max_entry_rsi=SWING_MAX_ENTRY_RSI,
-            max_sma20_dist_pct=SWING_MAX_SMA20_DIST_PCT,
+            entry_buffer_pct=SWING_MIN_EDGE_BUFFER_PCT,
+            inverse_volatility=True,
             total_allocation_pct=SWING_PRODUCTION_ALLOCATION_PCT,
+            rebalance_offset=0,
+            stcg_tax_rate_pct=stcg_rate,
         )
-        # Normalize weekly tranche PnL relative to initial capital in percent
-        return [round(float(p) / 50_000.0 * 100.0, 4) for p in sim.get("_period_pnls", [])]
+        return [round(float(p) / max(float(initial_capital), 1.0) * 100.0, 4) for p in sim.get("period_pnls", [])]
 
     for bucket in fold_buckets:
         if len(bucket) == 0:
@@ -175,7 +209,7 @@ def evaluate_live_swing_stress(
     full_stress = run_block_monte_carlo(
         oos_period_pcts,
         n_simulations=n_simulations,
-        horizon_periods=50,  # ~1 NSE trading year of 5-day rebalance intervals
+        horizon_periods=50,
         block_size=3,
     )
     holdout_stress = run_block_monte_carlo(
@@ -188,6 +222,8 @@ def evaluate_live_swing_stress(
     report = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "strategy": "swing_15d_cnc_delivery",
+        "single_chronological_offset": True,
+        "initial_capital_inr": float(initial_capital),
         "allocation_pct": SWING_PRODUCTION_ALLOCATION_PCT,
         "ridge_alpha": SWING_RIDGE_ALPHA,
         "rebalance_step_sessions": SWING_REBALANCE_STEP,

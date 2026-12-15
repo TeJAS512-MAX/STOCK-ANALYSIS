@@ -75,16 +75,16 @@ TOPICS = [
         tool="gst"
     ),
     Topic(
-        id="wormhole",
-        title="Liquidity Bridge Strategy (Instant Teleportation)",
-        keywords=r"\b(wormhole|liquidity bridge|cash bridge|bridge liquidity|teleport cash)\b",
-        summary="A Liquidity Bridge collapses the temporal delay between invoice billing and cash settlement through simultaneous causal financial actions.",
+        id="cash_bridge",
+        title="Receivables Cash Bridge & GST Reserve Strategy",
+        keywords=r"\b(liquidity bridge|cash bridge|bridge liquidity|tax vault|gst reserve)\b",
+        summary="Coordinated prompt-payment incentives and Tax Vault sweeps close the gap between invoice billing and statutory GST due dates.",
         key_points=[
-            "1. Dynamic Settlement Discount: Offer 2.0% immediate rebate to prime debtors (Reliance, L&T) to unlock 98% of cash within 36 hours.",
-            "2. Intelligent Tax Vault Sweep: Immediately auto-segregate statutory tax portion (18%) to neutralize GST default.",
-            "3. Supplier ITC Retention: Reconcile supplier filings to safeguard booked input tax credit."
+            "1. Dynamic Settlement Discount: Offer a 2.0% prompt-payment rebate to prime debtors to accelerate collection within 36 hours.",
+            "2. Intelligent Tax Vault Sweep: Auto-reserve the statutory 18% GST share upon receipt to avoid GSTR-3B shortfalls.",
+            "3. Supplier ITC Retention: Reconcile GSTR-2B filings to safeguard booked input tax credit."
         ],
-        tool="wormhole"
+        tool="gst"
     ),
     Topic(
         id="gst_basics",

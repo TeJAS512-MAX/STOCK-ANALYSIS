@@ -96,7 +96,7 @@ export default function ExecutiveDeck({ user, onLogout, onBackToMarket }: Execut
   const init = useAetherStore((s) => s.init);
   const currentDate = useAetherStore((s) => s.currentDate);
   const state = useAetherStore((s) => s.state);
-  const singularity = useAetherStore((s) => s.singularity);
+  const gstHorizon = useAetherStore((s) => s.gstHorizon);
   const candidates = useAetherStore((s) => s.candidates);
   const nodes = useAetherStore((s) => s.nodes);
   const edges = useAetherStore((s) => s.edges);
@@ -104,7 +104,7 @@ export default function ExecutiveDeck({ user, onLogout, onBackToMarket }: Execut
   const isThinking = useAetherStore((s) => s.isThinking);
 
   const sendMessage = useAetherStore((s) => s.sendMessage);
-  const activateWormhole = useAetherStore((s) => s.activateWormhole);
+  const activateCashBridge = useAetherStore((s) => s.activateCashBridge);
   const uploadInvoice = useAetherStore((s) => s.uploadInvoice);
   const saveUserProfile = useAetherStore((s) => s.saveUserProfile);
 
@@ -359,14 +359,14 @@ export default function ExecutiveDeck({ user, onLogout, onBackToMarket }: Execut
   };
 
   const handleLiquidityBridge = async () => {
-    playUiSound("wormhole");
+    playUiSound("bridge");
     confetti({
       particleCount: 120,
       spread: 70,
       origin: { y: 0.6 },
       colors: ["#10b981", "#22d3ee", "#f59e0b"],
     });
-    await activateWormhole();
+    await activateCashBridge();
     loadForecast();
     loadGstPlan();
   };
@@ -420,8 +420,8 @@ export default function ExecutiveDeck({ user, onLogout, onBackToMarket }: Execut
   const taxDue = state?.gst_snapshot?.net_gst_cash_payable || 0;
   const runwayDays = state?.physics_state?.estimated_runway_days || 0;
 
-  const hasDeficit = singularity && singularity.severity !== "LOW" && singularity.days_to_event_horizon <= 10;
-  const deficitAmount = singularity?.tax_vault_deficit || 0;
+  const hasDeficit = gstHorizon && gstHorizon.severity !== "LOW" && gstHorizon.days_to_event_horizon <= 10;
+  const deficitAmount = gstHorizon?.tax_vault_deficit || 0;
 
   return (
     <div className="h-full bg-[#070b14] text-slate-100 flex flex-col font-sans selection:bg-brand-500/30 overflow-hidden">
@@ -1176,13 +1176,13 @@ export default function ExecutiveDeck({ user, onLogout, onBackToMarket }: Execut
                     </div>
                   )}
 
-                  {/* Synthesized Liquidity Wormhole Candidates */}
+                  {/* Cash Bridge Candidates */}
                   {candidates && candidates.length > 0 && (
                     <div className="p-3 rounded-xl bg-brand-500/5 border border-brand-500/20 space-y-2">
                       <div className="flex items-center justify-between">
                         <span className="font-semibold text-brand-300 flex items-center gap-1.5">
                           <Sparkles className="w-3.5 h-3.5" />
-                          <span>Liquidity Wormhole Strategies ({candidates.length})</span>
+                          <span>Cash Bridge Strategies ({candidates.length})</span>
                         </span>
                         <button
                           type="button"
@@ -1565,36 +1565,36 @@ export default function ExecutiveDeck({ user, onLogout, onBackToMarket }: Execut
                     </div>
                   </div>
 
-                  {/* GST Singularity & Liquidity Wormholes */}
+                  {/* GST Horizon & Cash Bridges */}
                   <div className="p-3.5 rounded-xl bg-black/40 border border-slate-800 space-y-2.5">
                     <div className="flex items-center justify-between">
                       <span className="font-semibold text-slate-200 flex items-center gap-1.5">
                         <Sparkles className="w-3.5 h-3.5 text-warningamber" />
-                        <span>GST Horizon &amp; Liquidity Wormholes</span>
+                        <span>GST Horizon &amp; Cash Bridge Strategies</span>
                       </span>
-                      {singularity && (
+                      {gstHorizon && (
                         <span className={`px-2 py-0.5 rounded font-mono text-[10px] border ${
-                          singularity.severity === "CRITICAL" || singularity.severity === "TERMINAL"
+                          gstHorizon.severity === "CRITICAL"
                             ? "bg-rose-500/15 text-rose-300 border-rose-500/30"
                             : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
                         }`}>
-                          {singularity.severity} · {singularity.days_to_event_horizon}d to Horizon
+                          {gstHorizon.severity} · {gstHorizon.days_to_event_horizon}d to Horizon
                         </span>
                       )}
                     </div>
-                    {singularity && (
+                    {gstHorizon && (
                       <div className="grid grid-cols-3 gap-2 text-[11px] font-mono">
                         <div className="p-2 rounded bg-slate-950/70 border border-slate-800">
                           <span className="text-[10px] text-slate-400 block">Tax Demand</span>
-                          <span className="text-white font-bold">{fmtInr(singularity.statutory_tax_demand)}</span>
+                          <span className="text-white font-bold">{fmtInr(gstHorizon.statutory_tax_demand)}</span>
                         </div>
                         <div className="p-2 rounded bg-slate-950/70 border border-slate-800">
                           <span className="text-[10px] text-slate-400 block">Vault Deficit</span>
-                          <span className="text-warningamber font-bold">{fmtInr(singularity.tax_vault_deficit)}</span>
+                          <span className="text-warningamber font-bold">{fmtInr(gstHorizon.tax_vault_deficit)}</span>
                         </div>
                         <div className="p-2 rounded bg-slate-950/70 border border-slate-800">
-                          <span className="text-[10px] text-slate-400 block">Singularity Depth</span>
-                          <span className="text-rose-300 font-bold">{fmtInr(singularity.singularity_depth)}</span>
+                          <span className="text-[10px] text-slate-400 block">Cash Shortfall</span>
+                          <span className="text-rose-300 font-bold">{fmtInr(gstHorizon.cash_shortfall_depth)}</span>
                         </div>
                       </div>
                     )}
@@ -1619,7 +1619,7 @@ export default function ExecutiveDeck({ user, onLogout, onBackToMarket }: Execut
                         ))}
                       </div>
                     ) : (
-                      <p className="text-[11px] text-slate-400">No active tax deficit wormhole needed on the current horizon.</p>
+                      <p className="text-[11px] text-slate-400">No active cash bridge needed on the current GST horizon.</p>
                     )}
                   </div>
 

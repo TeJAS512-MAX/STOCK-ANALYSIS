@@ -211,9 +211,19 @@ class PaperBroker(BrokerProvider):
                 "dp_charged_days": self._dp_charged_days,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
+            raw_txt = json.dumps(payload, indent=2, default=str)
             tmp = self._state_path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
-            tmp.replace(self._state_path)
+            tmp.write_text(raw_txt, encoding="utf-8")
+            try:
+                tmp.replace(self._state_path)
+            except PermissionError:
+                import time as _t
+                _t.sleep(0.05)
+                try:
+                    tmp.replace(self._state_path)
+                except PermissionError:
+                    self._state_path.write_text(raw_txt, encoding="utf-8")
+                    tmp.unlink(missing_ok=True)
         except Exception as exc:
             logger.warning("Failed to save PaperBroker state", error=str(exc))
 

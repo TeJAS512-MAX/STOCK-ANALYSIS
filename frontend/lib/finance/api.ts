@@ -1,8 +1,8 @@
 import { FINANCE_API_BASE } from "@/lib/config";
 import {
   BusinessState,
-  GSTSingularity,
-  LiquidityWormhole,
+  GSTHorizonAssessment,
+  CashBridgePlan,
   ForecastResponse,
   GstPlanResponse,
   LedgerResponse,
@@ -16,7 +16,7 @@ const BACKEND_URL = FINANCE_API_BASE;
 export interface BackendStateResponse {
   current_date?: string;
   state: BusinessState;
-  singularity: GSTSingularity;
+  gst_horizon: GSTHorizonAssessment;
   graph: {
     nodes: Array<{
       id: string;
@@ -37,7 +37,7 @@ export interface BackendStateResponse {
       is_counterfactual: boolean;
     }>;
   };
-  candidates?: LiquidityWormhole[];
+  candidates?: CashBridgePlan[];
 }
 
 export interface ChatCardItem {
@@ -67,8 +67,8 @@ export interface ChatResponse {
   open_tool?: { tab: string; params?: Record<string, unknown> };
   suggestions?: string[];
   state?: BusinessState;
-  singularity?: GSTSingularity;
-  wormhole?: LiquidityWormhole;
+  gst_horizon?: GSTHorizonAssessment;
+  cash_bridge?: CashBridgePlan;
 }
 
 // 1. Fetch current live state from Central Nervous System
@@ -81,7 +81,7 @@ export async function fetchStateApi(): Promise<BackendStateResponse> {
 
   // Also fetch dynamic candidates
   try {
-    const cRes = await fetch(`${BACKEND_URL}/wormholes/candidates`, { cache: "no-store" });
+    const cRes = await fetch(`${BACKEND_URL}/cash-bridge/candidates`, { cache: "no-store" });
     if (cRes.ok) {
       const cData = await cRes.json();
       data.candidates = cData.candidates || [];
@@ -116,7 +116,7 @@ export async function switchArchetypeApi(archetypeId: string): Promise<BackendSt
   }
   const data = await res.json();
   try {
-    const cRes = await fetch(`${BACKEND_URL}/wormholes/candidates`, { cache: "no-store" });
+    const cRes = await fetch(`${BACKEND_URL}/cash-bridge/candidates`, { cache: "no-store" });
     if (cRes.ok) {
       const cData = await cRes.json();
       data.candidates = cData.candidates || [];
@@ -127,13 +127,13 @@ export async function switchArchetypeApi(archetypeId: string): Promise<BackendSt
   return data;
 }
 
-// 4. Activate Liquidity Wormhole in the live causal substrate
-export async function activateWormholeApi(): Promise<ChatResponse> {
-  const res = await fetch(`${BACKEND_URL}/wormhole/activate`, {
+// 4. Activate Cash Bridge Strategy
+export async function activateCashBridgeApi(): Promise<ChatResponse> {
+  const res = await fetch(`${BACKEND_URL}/cash-bridge/activate`, {
     method: "POST",
   });
   if (!res.ok) {
-    throw new Error(`Activate wormhole error: ${res.statusText}`);
+    throw new Error(`Activate cash bridge error: ${res.statusText}`);
   }
   return await res.json();
 }

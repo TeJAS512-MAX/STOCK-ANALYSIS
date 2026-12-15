@@ -1,20 +1,20 @@
-"""Run isolated purged-walk-forward swing-model ablations on the daily cache."""
+"""Run survivorship-free, multi-capital & multi-horizon swing ablations on the daily cache."""
 
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Any
 
+from backtesting.historical_constituents import fetch_missing_pit_constituents
 from intelligence.swing_alpha import (
-    CORE_SWING_SYMBOLS,
     DAILY_CACHE_PATH,
     SWING_HOLDOUT_SESSIONS,
+    SWING_HORIZON_CANDIDATES,
+    SWING_RIDGE_ALPHA,
     train_and_evaluate_swing_alpha,
 )
 
 REPORT_PATH = DAILY_CACHE_PATH.with_name("swing_15d_ablations_report.json")
-RIDGE_ALPHA_SWEEP = (500.0, 800.0, 1000.0, 1300.0, 1600.0)
 
 
 def _unique_universe(
@@ -26,130 +26,99 @@ def _unique_universe(
     return result
 
 
-def run_benchmark() -> dict[str, Any]:
+def run_benchmark(*, allow_network_pit: bool = True) -> dict[str, Any]:
     if not DAILY_CACHE_PATH.is_file():
         raise FileNotFoundError(f"Daily Upstox cache is missing: {DAILY_CACHE_PATH}")
     cached = json.loads(DAILY_CACHE_PATH.read_text(encoding="utf-8"))
     if not isinstance(cached, dict):
         raise ValueError(f"Daily Upstox cache has an invalid shape: {DAILY_CACHE_PATH}")
     universe = _unique_universe(cached)
+    universe, pit_meta = fetch_missing_pit_constituents(universe, allow_network=allow_network_pit)
     market = universe.get("NIFTY50")
     if not market:
         raise ValueError("Daily Upstox cache is missing NIFTY50 market context")
 
     equity_symbols = set(universe) - {"NIFTY50"}
-    core_symbols = equity_symbols & set(CORE_SWING_SYMBOLS)
-    if len(core_symbols) != len(CORE_SWING_SYMBOLS):
-        missing = sorted(set(CORE_SWING_SYMBOLS) - core_symbols)
-        raise ValueError(f"Core evaluation universe is incomplete: {', '.join(missing)}")
-    unseen_symbols = equity_symbols - core_symbols
-    core_data = {
-        **{symbol: universe[symbol] for symbol in sorted(core_symbols)},
-        "NIFTY50": market,
-    }
-    extra_data = {symbol: universe[symbol] for symbol in sorted(unseen_symbols)}
-    full_data = {**universe}
-
-    variants: list[tuple[str, dict[str, Any], dict[str, Any] | None]] = [
+    variants: list[tuple[str, dict[str, Any]]] = [
         (
-            "core37_absolute_ridge_800",
+            "pit_ridge_50k_rupee_cost_tuned",
             {
+                "initial_capital": 50_000.0,
                 "target_mode": "absolute_return",
-                "ridge_alpha": 800.0,
-                "ensemble": False,
-            },
-            extra_data,
-        ),
-        (
-            "full66_absolute_ridge_800",
-            {
-                "target_mode": "absolute_return",
-                "ridge_alpha": 800.0,
-                "ensemble": False,
-            },
-            None,
-        ),
-        (
-            "full66_excess_ridge_500",
-            {
-                "target_mode": "cross_sectional_excess",
-                "ridge_alpha": 500.0,
-                "ensemble": False,
-            },
-            None,
-        ),
-        (
-            "full66_excess_regime_inverse_vol_ridge_500",
-            {
-                "target_mode": "cross_sectional_excess",
-                "ridge_alpha": 500.0,
+                "ridge_alpha": None,
+                "auto_tune": True,
                 "ensemble": False,
                 "regime_throttling": True,
                 "inverse_volatility": True,
+                "evaluate_horizons": True,
+                "evaluate_capitals": True,
             },
-            None,
         ),
         (
-            "full66_excess_regime_inverse_vol_ridge_hgb_500",
+            "pit_ridge_500k_rupee_cost_tuned",
             {
-                "target_mode": "cross_sectional_excess",
-                "ridge_alpha": 500.0,
+                "initial_capital": 500_000.0,
+                "target_mode": "absolute_return",
+                "ridge_alpha": None,
+                "auto_tune": True,
+                "ensemble": False,
+                "regime_throttling": True,
+                "inverse_volatility": True,
+                "evaluate_horizons": False,
+                "evaluate_capitals": False,
+            },
+        ),
+        (
+            "pit_ridge_hgb_ensemble_500k",
+            {
+                "initial_capital": 500_000.0,
+                "target_mode": "absolute_return",
+                "ridge_alpha": SWING_RIDGE_ALPHA,
+                "auto_tune": False,
                 "ensemble": True,
                 "regime_throttling": True,
                 "inverse_volatility": True,
+                "evaluate_horizons": False,
+                "evaluate_capitals": False,
             },
-            None,
         ),
     ]
-    variants.extend(
-        (
-            f"full66_excess_regime_inverse_vol_ridge_{alpha:g}",
-            {
-                "target_mode": "cross_sectional_excess",
-                "ridge_alpha": alpha,
-                "ensemble": False,
-                "regime_throttling": True,
-                "inverse_volatility": True,
-            },
-            None,
-        )
-        for alpha in RIDGE_ALPHA_SWEEP
-        if alpha != 500.0
-    )
 
     results: dict[str, Any] = {}
-    for variant_index, (name, options, extra) in enumerate(variants, start=1):
-        print(f"[{variant_index}/{len(variants)}] Evaluating {name}", flush=True)
-        data = core_data if name.startswith("core37_") else full_data
+    for idx, (name, opts) in enumerate(variants, start=1):
+        print(f"[{idx}/{len(variants)}] Evaluating {name}", flush=True)
         report = train_and_evaluate_swing_alpha(
-            data,
+            universe,
             holdout_sessions=SWING_HOLDOUT_SESSIONS,
             save_artifacts=False,
-            extra_training_data=extra,
-            **options,
+            pit_constituent_filter=True,
+            **opts,
         )
         results[name] = {
+            "holdout_policy": report["holdout_policy"],
+            "pit_constituency_audit": report["pit_constituency_audit"],
             "model_configuration": report["model_configuration"],
             "data_through": report["data_through"],
             "labeled_samples": report["labeled_samples"],
-            "training_samples": report["training_samples"],
-            "training_symbols_count": report["training_symbols_count"],
             "symbols_count": report["symbols_count"],
             "summary": report["summary"],
             "dev_folds": report["dev_folds"],
             "blind_holdout": report["blind_holdout"],
+            "capital_sensitivity": report.get("capital_sensitivity", []),
+            "horizon_sensitivity": report.get("horizon_sensitivity", {}),
             "gates": report["gates"],
             "swing_oos_ready": report["swing_oos_ready"],
         }
-        print(f"[{variant_index}/{len(variants)}] Completed {name}", flush=True)
+        print(f"[{idx}/{len(variants)}] Completed {name}", flush=True)
 
     output = {
-        "schema_version": 1,
+        "schema_version": 2,
         "evaluation_design": {
             "development_folds": 5,
-            "blind_holdout_sessions": SWING_HOLDOUT_SESSIONS,
-            "purge_sessions": 17,
-            "candidate_promotion": "disabled",
+            "immutable_holdout_start": "2026-01-01",
+            "horizon_candidates": list(SWING_HORIZON_CANDIDATES),
+            "cost_model": "rupee_dp_23_60_brokerage_statutory_and_20pct_stcg",
+            "pit_audit": pit_meta,
             "artifacts_saved": False,
         },
         "cache_file": DAILY_CACHE_PATH.name,
@@ -176,14 +145,17 @@ def main() -> None:
         "variants": {
             name: {
                 "samples": result["labeled_samples"],
-                "training_samples": result["training_samples"],
                 "symbols": result["symbols_count"],
                 "net_profit": result["summary"]["combined_net_profit"],
                 "profit_factor": result["summary"]["combined_profit_factor"],
+                "deflated_sharpe_ratio": result["summary"]["deflated_sharpe_ratio"],
+                "minimum_viable_capital_inr": result["summary"]["minimum_viable_capital_inr"],
                 "holdout_net_profit": result["blind_holdout"]["mean_net_profit"],
-                "holdout_profit_factor": result["blind_holdout"]["mean_profit_factor"],
-                "holdout_period_pnl_95pct_ci": result["blind_holdout"]["period_pnl_95pct_ci"],
-                "holdout_max_drawdown_pct": result["blind_holdout"]["worst_offset_max_drawdown_pct"],
+                "holdout_nifty50_bh": result["blind_holdout"]["benchmark_nifty50_buy_hold_profit"],
+                "holdout_ew_bh": result["blind_holdout"]["benchmark_equal_weight_profit"],
+                "holdout_max_drawdown_pct": result["blind_holdout"]["daily_mtm_max_drawdown_pct"],
+                "capital_sensitivity": result["capital_sensitivity"],
+                "horizon_sensitivity": result["horizon_sensitivity"],
                 "swing_oos_ready": result["swing_oos_ready"],
             }
             for name, result in report["variants"].items()

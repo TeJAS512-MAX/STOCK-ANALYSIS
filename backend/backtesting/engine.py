@@ -9,8 +9,6 @@ from datetime import datetime, timezone
 from typing import Dict, List, Any
 
 from intelligence import strategy_v1, opportunity_ranker, exit_engine
-from intelligence.ml_filter import ml_filter
-from intelligence.ai_debate import ai_debate_engine
 from core.config import get_settings
 from risk.risk_manager import RiskManager
 from services.providers.upstox_market_data import compute_frac_diff
@@ -246,7 +244,6 @@ def _compute_features_for_df(df: pd.DataFrame) -> pd.DataFrame:
 def run_backtest(
     historical_data: Dict[str, List[Dict]],
     use_phase1: bool = True,
-    use_ml_filter: bool = False,
     initial_capital: float | None = None,
     min_score: float = 40.0,
     take_profit_mult: float | None = None,
@@ -255,13 +252,11 @@ def run_backtest(
     market_trend_filter: bool = False,
     top_k_per_bar: int = 5,
     max_concurrent_positions: int = 5,
-    ml_threshold_override: float | None = None,
 ):
     """
     Replay history tick-by-tick across all symbols.
     If use_phase1 is True, runs the opportunity ranker + ATR exits.
-    If use_ml_filter is True, runs the trained RandomForest on top of Phase-1 to veto trades.
-    If both False, runs the v1 baseline (RSI < 35, 1.5% TP).
+    If False, runs the v1 baseline (RSI < 35, 1.5% TP).
     """
     broker = SimulatedBroker(
         initial_capital=(
@@ -287,35 +282,8 @@ def run_backtest(
     if not dfs:
         return {"error": "No data to backtest"}
 
-    # 2. Find common timeline and optional vectorized ML batch cache
+    # 2. Find common timeline (deprecated intraday ML filter removed)
     all_times = sorted(list(set(t for ts_map in rows_by_symbol.values() for t in ts_map)))
-    ml_batch_probs: Dict[tuple, float] | None = None
-    if (
-        use_phase1
-        and use_ml_filter
-        and getattr(ml_filter, "is_loaded", False)
-        and "predict" not in getattr(ml_filter, "__dict__", {})
-        and hasattr(ml_filter, "predict_batch")
-    ):
-        batch_frames = []
-        for sym, df_sym in dfs.items():
-            if df_sym.empty:
-                continue
-            for dir_val in (1.0, -1.0):
-                sub = df_sym.copy()
-                sub["symbol"] = sym
-                sub["direction"] = dir_val
-                batch_frames.append(sub)
-        if batch_frames:
-            all_df = pd.concat(batch_frames, ignore_index=True)
-            probs = ml_filter.predict_batch(all_df)
-            ml_batch_probs = {
-                (row.symbol, row.timestamp, float(row.direction)): float(p)
-                for row, p in zip(
-                    all_df[["symbol", "timestamp", "direction"]].itertuples(index=False),
-                    probs,
-                )
-            }
     
     # 3. Step through time
     for t in all_times:
@@ -396,79 +364,7 @@ def run_backtest(
                 current_features.append(r)
 
         # Decide entries
-        if use_phase1 and use_ml_filter:
-            ml_candidates = []
-            base_threshold = float(getattr(ml_filter, "approval_threshold", 0.56))
-            ml_threshold = (
-                max(base_threshold, float(ml_threshold_override))
-                if ml_threshold_override is not None
-                else base_threshold
-            )
-            equity_features = [f for f in current_features if str(f.get("symbol", "")).upper() != "NIFTY50"]
-            nifty_row = next((f for f in current_features if str(f.get("symbol", "")).upper() == "NIFTY50"), None)
-            mkt_bull_breadth = (
-                sum(1 for f in equity_features if f.get("ema9", 0) > f.get("ema21", 0)) / len(equity_features)
-                if equity_features
-                else 0.5
-            )
-            nifty_uptrend = (
-                float(nifty_row.get("ema9", 0.0)) > float(nifty_row.get("ema21", 0.0))
-                if nifty_row is not None
-                else mkt_bull_breadth >= 0.50
-            )
-            for f in equity_features:
-                sym = f["symbol"]
-                if sym in broker.positions:
-                    continue
-                if ml_batch_probs is not None:
-                    p_long = ml_batch_probs.get((sym, t, 1.0), 0.0)
-                    p_short = ml_batch_probs.get((sym, t, -1.0), 0.0)
-                    best_dir, prob = ("LONG", p_long) if p_long >= p_short else ("SHORT", p_short)
-                else:
-                    sc = opportunity_ranker.score(f)
-                    if sc.get("candidate_direction") == "NO_TRADE" or sc.get("opportunity_score", 0.0) < min_score:
-                        continue
-                    best_dir = sc["candidate_direction"]
-                    f_cand = {**sc, "direction": best_dir}
-                    prob = ml_filter.predict(f_cand)
-                if prob < ml_threshold:
-                    continue
-                if market_trend_filter:
-                    if best_dir == "LONG" and (not nifty_uptrend or mkt_bull_breadth < 0.50):
-                        continue
-                    if best_dir == "SHORT" and (nifty_uptrend or mkt_bull_breadth > 0.50):
-                        continue
-                mock_event = {"headline": "NO_CATALYST"}
-                debate_res = ai_debate_engine.analyze_event(
-                    mock_event,
-                    {**f, "candidate_direction": best_dir, "ml_threshold": ml_threshold},
-                    ml_probability=prob,
-                )
-                if debate_res.get("final_decision") != "TRADE":
-                    continue
-                ml_candidates.append({**f, "candidate_direction": best_dir, "direction": best_dir, "_ml_prob": prob})
-
-            ml_candidates.sort(key=lambda x: x["_ml_prob"], reverse=True)
-            entered_this_bar = 0
-            for candidate in ml_candidates:
-                if len(broker.positions) >= max_concurrent_positions or entered_this_bar >= top_k_per_bar:
-                    break
-                if candidate["symbol"] in broker.positions:
-                    continue
-                if broker.buy(
-                    symbol=candidate["symbol"],
-                    price=candidate["ltp"],
-                    atr=candidate["atr14"],
-                    direction=candidate["candidate_direction"],
-                    time_str=t,
-                    features=candidate,
-                    take_profit_mult=take_profit_mult,
-                    stop_loss_mult=stop_loss_mult,
-                    max_hold_minutes=max_hold_minutes,
-                    ml_probability=candidate["_ml_prob"],
-                ):
-                    entered_this_bar += 1
-        elif use_phase1:
+        if use_phase1:
             scored = [opportunity_ranker.score(f) for f in current_features]
             ranked = opportunity_ranker.rank(scored)
             for candidate in ranked:
@@ -554,7 +450,7 @@ def run_backtest(
     perf_eq = broker.equity_curve if len(broker.equity_curve) >= 2 else [broker.initial_capital, broker.cash]
     strategy_name = "v1 Baseline (RSI+Fixed)"
     if use_phase1:
-        strategy_name = "Phase-2A (Ranker + ML)" if use_ml_filter else "Phase-1 (ATR+Ranker)"
+        strategy_name = "Phase-1 (ATR+Ranker)"
 
     return {
         "strategy": strategy_name,

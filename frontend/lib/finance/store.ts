@@ -4,7 +4,7 @@ import {
   fetchStateApi,
   sendChatMessageApi,
   switchArchetypeApi,
-  activateWormholeApi,
+  activateCashBridgeApi,
   simulateDelayApi,
   uploadInvoiceApi,
   saveProfileApi,
@@ -13,7 +13,7 @@ import {
   ChatResponse,
   ChatCardItem,
 } from "@/lib/finance/api";
-import { BusinessState, GSTSingularity, LiquidityWormhole } from "@/lib/finance/types";
+import { BusinessState, GSTHorizonAssessment, CashBridgePlan } from "@/lib/finance/types";
 import { playUiSound } from "@/components/finance/AudioController";
 
 export interface Live3DNode {
@@ -59,14 +59,14 @@ interface AetherStoreState {
   error: string | null;
 
   // Active view
-  activeView: "radar" | "wormhole" | "simulator";
+  activeView: "radar" | "bridge" | "simulator";
 
   // Business state
   businessKey: string;
   currentDate: string | null;
   state: BusinessState;
-  singularity: GSTSingularity;
-  candidates: LiquidityWormhole[];
+  gstHorizon: GSTHorizonAssessment;
+  candidates: CashBridgePlan[];
   selectedCandidateIdx: number;
 
   // 3D Scene graph
@@ -79,18 +79,18 @@ interface AetherStoreState {
   messages: ChatMessageItem[];
   isThinking: boolean;
   isAiThinking: boolean;
-  wormholePhase: "IDLE" | "SYNTHESIZED" | "WARPING" | "EXECUTED";
+  bridgePhase: "IDLE" | "SYNTHESIZED" | "ACTIVE" | "EXECUTED";
 
   // Actions
   init: () => Promise<void>;
   switchBusiness: (archetypeId: string) => Promise<void>;
   selectNode: (id: string | null) => void;
-  setActiveView: (view: "radar" | "wormhole" | "simulator") => void;
+  setActiveView: (view: "radar" | "bridge" | "simulator") => void;
   setSelectedCandidateIdx: (idx: number) => void;
   sendMessage: (text: string) => Promise<void>;
   sendMessageLive: (text: string) => Promise<void>;
-  activateWormhole: () => Promise<void>;
-  executeWormholeLive: () => Promise<void>;
+  activateCashBridge: () => Promise<void>;
+  executeCashBridgeLive: () => Promise<void>;
   simulateDelay: () => Promise<void>;
   simulateDelayLive: () => Promise<void>;
   createInvoiceLive: (customer: string, amount: number) => Promise<void>;
@@ -194,7 +194,7 @@ export const useAetherStore = create<AetherStoreState>((set, get) => ({
   businessKey: "STEEL_TRADER",
   currentDate: null,
   state: ARCHETYPES["STEEL_TRADER"].state,
-  singularity: ARCHETYPES["STEEL_TRADER"].singularity,
+  gstHorizon: ARCHETYPES["STEEL_TRADER"].gst_horizon,
   candidates: ARCHETYPES["STEEL_TRADER"].candidates,
   selectedCandidateIdx: 0,
 
@@ -206,7 +206,7 @@ export const useAetherStore = create<AetherStoreState>((set, get) => ({
   messages: [],
   isThinking: false,
   isAiThinking: false,
-  wormholePhase: "IDLE",
+  bridgePhase: "IDLE",
 
   init: async () => {
     set({ isLoading: true, error: null });
@@ -219,15 +219,15 @@ export const useAetherStore = create<AetherStoreState>((set, get) => ({
         id: "sys-init",
         sender: "ai",
         timestamp: now,
-        text: `The **Central Nervous System** is active for **${data.state.business.name}**.\n\nTracking **₹${(
+        text: `The **SME Cashflow Twin** is active for **${data.state.business.name}**.\n\nTracking **₹${(
           data.state.physics_state.total_rupees_conserved / 100000
-        ).toFixed(2)} Lakhs** with strict mathematical conservation.\n\n⚠️ **GST Accrual Singularity**: ₹${(
-          data.singularity.singularity_depth / 1000
+        ).toFixed(2)} Lakhs** in working capital.\n\n⚠️ **GST Accrual Shortfall**: ₹${(
+          data.gst_horizon.cash_shortfall_depth / 1000
         ).toFixed(1)}k net cash deficit converges on Nov 20th statutory cut-off. Ask me anything about your cash, invoices, or runway.`,
-        numbers: `• Bank Cash: ₹${data.state.physics_state.bank_cash.toLocaleString("en-IN")}\n• Net GST Due: ₹${data.state.gst_snapshot.net_gst_cash_payable.toLocaleString("en-IN")}\n• Cash Deficit: ₹${data.singularity.singularity_depth.toLocaleString("en-IN")}`,
+        numbers: `• Bank Cash: ₹${data.state.physics_state.bank_cash.toLocaleString("en-IN")}\n• Net GST Due: ₹${data.state.gst_snapshot.net_gst_cash_payable.toLocaleString("en-IN")}\n• Cash Deficit: ₹${data.gst_horizon.cash_shortfall_depth.toLocaleString("en-IN")}`,
         causalExplanation: "CGST Section 39 creates tax liabilities upon bill generation, preceding buyer settlement cycles.",
         recommendations: [
-          "Activate Liquidity Wormhole to ring-fence tax",
+          "Activate Cash Bridge to ring-fence tax",
           "Simulate customer collection delay",
         ],
         whatIf: "Tax default triggers Section 79 bank account attachment and E-way bill freezing.",
@@ -238,7 +238,7 @@ export const useAetherStore = create<AetherStoreState>((set, get) => ({
         isLoading: false,
         currentDate: data.current_date || null,
         state: data.state,
-        singularity: data.singularity,
+        gstHorizon: data.gst_horizon,
         candidates: data.candidates || [],
         nodes,
         edges,
@@ -276,7 +276,7 @@ export const useAetherStore = create<AetherStoreState>((set, get) => ({
         businessKey: archetypeId,
         currentDate: data.current_date || null,
         state: data.state,
-        singularity: data.singularity,
+        gstHorizon: data.gst_horizon,
         candidates: data.candidates || [],
         nodes,
         edges,
@@ -309,7 +309,7 @@ export const useAetherStore = create<AetherStoreState>((set, get) => ({
         businessKey: "CUSTOM",
         currentDate: res.current_date || null,
         state: res.state,
-        singularity: res.singularity,
+        gstHorizon: res.gst_horizon,
         nodes,
         edges,
         messages: [...get().messages, welcomeMsg],
@@ -376,8 +376,8 @@ export const useAetherStore = create<AetherStoreState>((set, get) => ({
       if (resp.state) {
         partialUpdates.state = resp.state;
       }
-      if (resp.singularity) {
-        partialUpdates.singularity = resp.singularity;
+      if (resp.gst_horizon) {
+        partialUpdates.gstHorizon = resp.gst_horizon;
       }
 
       set(partialUpdates);
@@ -411,11 +411,11 @@ export const useAetherStore = create<AetherStoreState>((set, get) => ({
     }
   },
 
-  activateWormhole: async () => {
-    playUiSound("wormhole");
+  activateCashBridge: async () => {
+    playUiSound("bridge");
     set({ isThinking: true });
     try {
-      const resp = await activateWormholeApi();
+      const resp = await activateCashBridgeApi();
       playUiSound("success");
       const aiMsg: ChatMessageItem = {
         id: Math.random().toString(),
@@ -437,7 +437,7 @@ export const useAetherStore = create<AetherStoreState>((set, get) => ({
         isThinking: false,
         currentDate: freshState.current_date || null,
         state: freshState.state,
-        singularity: freshState.singularity,
+        gstHorizon: freshState.gst_horizon,
         candidates: freshState.candidates || [],
         nodes,
         edges,
@@ -474,7 +474,7 @@ export const useAetherStore = create<AetherStoreState>((set, get) => ({
         isThinking: false,
         currentDate: freshState.current_date || null,
         state: freshState.state,
-        singularity: freshState.singularity,
+        gstHorizon: freshState.gst_horizon,
         nodes,
         edges,
         messages: [...get().messages, aiMsg],
@@ -511,7 +511,7 @@ export const useAetherStore = create<AetherStoreState>((set, get) => ({
         isThinking: false,
         currentDate: freshState.current_date || null,
         state: freshState.state,
-        singularity: freshState.singularity,
+        gstHorizon: freshState.gst_horizon,
         nodes,
         edges,
         messages: [...get().messages, aiMsg],
@@ -526,8 +526,8 @@ export const useAetherStore = create<AetherStoreState>((set, get) => ({
     return get().sendMessage(text);
   },
 
-  executeWormholeLive: async () => {
-    return get().activateWormhole();
+  executeCashBridgeLive: async () => {
+    return get().activateCashBridge();
   },
 
   simulateDelayLive: async () => {

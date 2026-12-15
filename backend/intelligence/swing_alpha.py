@@ -34,34 +34,72 @@ DAILY_CACHE_PATH = DATA_DIR / "historical_candles_upstox_daily.json"
 SWING_MODEL_PATH = DATA_DIR / "swing_15d_candidate.joblib"
 SWING_REPORT_PATH = DATA_DIR / "swing_15d_report.json"
 
-SWING_SCHEMA_VERSION = 4
+SWING_SCHEMA_VERSION = 5
 SWING_HORIZON_SESSIONS = 15
-SWING_REBALANCE_STEP = 5  # Weekly staggered tranches (3 concurrent tranches)
-SWING_MAX_POSITIONS = 5
-SWING_MAX_PER_SECTOR = 2
+SWING_HORIZON_CANDIDATES: tuple[int, ...] = (5, 10, 15, 20)
+SWING_REBALANCE_STEP = 5  # Weekly staggered tranches
+SWING_MAX_POSITIONS = 10  # De-concentrated slot count per tranche
+SWING_MAX_PER_SECTOR = 3
 SWING_TOTAL_ALLOCATION_PCT = 50.0
 SWING_PRODUCTION_ALLOCATION_PCT = 75.0
-SWING_DELIVERY_RT_COST_PCT = 0.32  # Delivery STT + brokerage + stamp/exchange/GST + slippage
-SWING_CONVICTION_ENTRY_PCT = 1.50  # High-conviction gross threshold (raises OOS WR & PF sharply)
-SWING_MAX_ENTRY_RSI = 75.0         # Avoid chasing overbought breakouts
-SWING_MAX_SMA20_DIST_PCT = 10.0    # Avoid chasing >10% extended above 20-SMA
-SWING_RIDGE_ALPHA = 1200.0
+SWING_DELIVERY_RT_COST_PCT = 0.32  # Baseline statutory variable delivery charges + slippage prior
+SWING_MIN_EDGE_BUFFER_PCT = 0.25   # Structural edge buffer above actual per-trade rupee CNC + DP costs
+SWING_CONVICTION_ENTRY_PCT = SWING_MIN_EDGE_BUFFER_PCT
+SWING_MAX_ENTRY_RSI = 75.0         # Optional caller ceiling; None by default in honest CV
+SWING_MAX_SMA20_DIST_PCT = 10.0    # Optional caller ceiling; None by default in honest CV
+SWING_RIDGE_ALPHA = 500.0          # Unbiased prior when auto_tune=False; nested inner CV picks alpha
+SWING_RIDGE_ALPHA_GRID: tuple[float, ...] = (200.0, 500.0, 1000.0, 2000.0)
+SWING_ENTRY_BUFFER_GRID: tuple[float, ...] = (0.0, 0.25, 0.50)
 SWING_TARGET_CLIP_PCT = 25.0
 SWING_PURGE_SESSIONS = 17  # Strictly >= H + 2 so zero target overlap across train/OOS
 SWING_HOLDOUT_SESSIONS = 250
+SWING_IMMUTABLE_HOLDOUT_START = "2026-01-01"
 SWING_HIGH_VOL_THRESHOLD_PCT = 20.0
 SWING_EXTREME_VOL_THRESHOLD_PCT = 30.0
-SWING_MAX_POSITION_PCT = 10.0
+SWING_MAX_POSITION_PCT = 12.0
+SWING_HARD_STOP_PCT = 7.5
+SWING_TRAILING_ARM_PCT = 5.5
+SWING_TRAILING_LOCK_PCT = 2.2
+SWING_ENTRY_MAX_GAP_PCT = 6.0
+SWING_SLIPPAGE_BPS = 5.0
+SWING_MIN_ADDV_INR = 50_000_000.0  # Rs.5 Cr 20d ADDV liquidity floor on NSE equities
+SWING_MAX_ADDV_PARTICIPATION = 0.01  # Max 1% of 20d daily turnover per order
+SWING_CAPITAL_BENCHMARKS_INR: tuple[float, ...] = (50_000.0, 100_000.0, 200_000.0, 500_000.0)
 
-# Core 37 NIFTY-50 equities where 10Y purged + blind holdout alpha cleared 8/8 gates cleanly
-CORE_SWING_SYMBOLS: tuple[str, ...] = (
-    "RELIANCE", "SBIN", "TCS", "INFY", "ITC", "ICICIBANK", "WIPRO", "HDFCBANK",
-    "BAJFINANCE", "LT", "AXISBANK", "KOTAKBANK", "BHARTIARTL", "SUNPHARMA",
-    "MARUTI", "M&M", "NTPC", "POWERGRID", "HCLTECH", "TECHM", "TITAN",
-    "ULTRACEMCO", "ASIANPAINT", "TATASTEEL", "JSWSTEEL", "HINDUNILVR",
-    "ADANIPORTS", "DRREDDY", "CIPLA", "COALINDIA", "ONGC", "GRASIM",
-    "NESTLEIND", "BAJAJFINSV", "TRENT", "BEL", "ETERNAL",
-)
+
+def compute_swing_trade_cost_inr(
+    buy_notional: float,
+    sell_notional: float | None = None,
+    *,
+    slippage_bps: float = SWING_SLIPPAGE_BPS,
+    dp_applicable: bool = True,
+) -> dict[str, float]:
+    """Compute exact NSE CNC delivery rupee costs (CDSL DP + brokerage + statutory + slippage)."""
+    from trading.paper_broker import compute_cnc_delivery_charges
+
+    buy_val = max(0.0, float(buy_notional))
+    sell_val = max(0.0, float(buy_notional if sell_notional is None else sell_notional))
+    if buy_val <= 0.0:
+        return {
+            "buy_charges_inr": 0.0,
+            "sell_charges_inr": 0.0,
+            "dp_charge_inr": 0.0,
+            "slippage_inr": 0.0,
+            "total_cost_inr": 0.0,
+            "total_cost_pct": 0.0,
+        }
+    buy_c = compute_cnc_delivery_charges("BUY", buy_val, dp_applicable=False)
+    sell_c = compute_cnc_delivery_charges("SELL", sell_val, dp_applicable=dp_applicable)
+    slip_inr = (buy_val + sell_val) * (max(0.0, float(slippage_bps)) / 10_000.0)
+    total_inr = float(buy_c["total_charges"]) + float(sell_c["total_charges"]) + slip_inr
+    return {
+        "buy_charges_inr": round(float(buy_c["total_charges"]), 2),
+        "sell_charges_inr": round(float(sell_c["total_charges"]), 2),
+        "dp_charge_inr": round(float(sell_c["dp_charge"]), 2),
+        "slippage_inr": round(slip_inr, 2),
+        "total_cost_inr": round(total_inr, 2),
+        "total_cost_pct": round(total_inr / buy_val * 100.0, 4),
+    }
 
 
 class _QuantileWinsorizer(BaseEstimator, TransformerMixin):
@@ -81,39 +119,16 @@ class _QuantileWinsorizer(BaseEstimator, TransformerMixin):
         arr = np.asarray(X, dtype=float)
         return np.clip(arr, self.lower_bounds_, self.upper_bounds_)
 
-SWING_FEATURE_COLUMNS = [
-    "ret_1",
-    "ret_3",
-    "ret_5",
-    "ret_10",
-    "ret_20",
-    "ret_60",
-    "ret_120",
-    "vol_20",
-    "vol_60",
-    "sharpe_20",
-    "sharpe_60",
-    "pos_frac_20",
-    "sma20_dist",
-    "sma50_dist",
-    "sma200_dist",
-    "dist_20_high",
-    "dist_60_high",
-    "vol_ratio",
-    "rsi14",
-    "rsi2",
-    "gap_pct",
-    "mkt_ret_1",
-    "mkt_ret_5",
-    "mkt_ret_20",
-    "mkt_ret_60",
-    "mkt_above_sma50",
-    "mkt_above_sma200",
-    "mkt_vol_20",
-    # Note: excess_5, excess_20, excess_60 removed (collinear with ret_* - mkt_ret_*)
-    # Dev-fold ablation confirms 28-orthogonal-feature Ridge(α=500) is superior.
-]
 
+from intelligence.swing.features import (
+    SWING_FEATURE_COLUMNS as _SWING_FEATURE_COLUMNS,
+    build_swing_feature_panel,
+    compute_rsi as _compute_rsi,
+    market_context_frame as _market_context_frame,
+    normalize_daily_candles as _normalize_daily_candles,
+)
+
+SWING_FEATURE_COLUMNS = _SWING_FEATURE_COLUMNS
 logger = logging.getLogger(__name__)
 
 
@@ -141,7 +156,7 @@ def block_bootstrap_mean_ci(
     iterations: int = 2000,
     decimals: int = 2,
 ) -> list[float] | None:
-    """Bootstrap overlapping outcomes with synchronized blocks across offsets."""
+    """Circular block bootstrap 95% CI on a chronological series (never pooling overlapping offsets)."""
     if isinstance(values, np.ndarray) and values.ndim == 1:
         sequences = [values.astype(float, copy=False)]
     elif isinstance(values, np.ndarray):
@@ -177,141 +192,17 @@ def block_bootstrap_mean_ci(
     return [round(float(low), decimals), round(float(high), decimals)]
 
 
-def _compute_rsi(close: pd.Series, window: int) -> pd.Series:
-    """Compute Wilder-style SMA RSI while guarding zero-loss/zero-gain edge cases."""
-    delta = close.diff()
-    gain = delta.clip(lower=0.0).rolling(window, min_periods=window).mean()
-    loss = (-delta.clip(upper=0.0)).rolling(window, min_periods=window).mean()
-    rs = gain / loss.replace(0.0, np.nan)
-    rsi = 100.0 - 100.0 / (1.0 + rs)
-    rsi = rsi.mask((loss == 0.0) & (gain > 0.0), 100.0)
-    rsi = rsi.mask((gain == 0.0) & (loss > 0.0), 0.0)
-    rsi = rsi.mask((gain == 0.0) & (loss == 0.0), 50.0)
-    return rsi
-
-
-def _normalize_daily_candles(candles: list[dict[str, Any]]) -> pd.DataFrame:
-    if not candles:
-        return pd.DataFrame()
-    df = pd.DataFrame(candles).copy()
-    required = {"timestamp", "open", "high", "low", "close", "volume"}
-    if not required.issubset(df.columns):
-        return pd.DataFrame()
-    df["_raw_ts"] = pd.to_datetime(df["timestamp"], utc=True, errors="coerce")
-    df["dt"] = df["_raw_ts"].dt.tz_convert("Asia/Kolkata").dt.normalize()
-    for col in ("open", "high", "low", "close", "volume"):
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-    df = df.dropna(subset=["dt", "open", "high", "low", "close", "volume"])
-    valid = (df[["open", "high", "low", "close"]] > 0).all(axis=1) & (df["volume"] >= 0)
-    return (
-        df.loc[valid]
-        .sort_values("_raw_ts")
-        .drop_duplicates("dt", keep="last")
-        .sort_values("dt")
-        .drop(columns="_raw_ts")
-        .reset_index(drop=True)
-    )
-
-
-def _market_context_frame(candles: list[dict[str, Any]]) -> pd.DataFrame:
-    df = _normalize_daily_candles(candles)
-    if len(df) < 200:
-        return pd.DataFrame()
-    cs = df["close"].astype(float)
-    df["mkt_ret_1"] = cs.pct_change(1) * 100.0
-    df["mkt_ret_5"] = cs.pct_change(5) * 100.0
-    df["mkt_ret_20"] = cs.pct_change(20) * 100.0
-    df["mkt_ret_60"] = cs.pct_change(60) * 100.0
-    df["mkt_sma50"] = cs.rolling(50).mean()
-    df["mkt_sma200"] = cs.rolling(200).mean()
-    df["mkt_above_sma50"] = (cs > df["mkt_sma50"]).astype(float)
-    df["mkt_above_sma200"] = (cs > df["mkt_sma200"]).astype(float)
-    df["mkt_vol_20"] = cs.pct_change().rolling(20).std() * 100.0 * np.sqrt(252)
-    return df[
-        [
-            "dt",
-            "mkt_ret_1",
-            "mkt_ret_5",
-            "mkt_ret_20",
-            "mkt_ret_60",
-            "mkt_above_sma50",
-            "mkt_above_sma200",
-            "mkt_vol_20",
-        ]
-    ]
-
-
 def build_swing_panel(
     historical_data: dict[str, list[dict[str, Any]]],
     include_targets: bool = True,
+    horizon_sessions: int = SWING_HORIZON_SESSIONS,
 ) -> pd.DataFrame:
-    """Build causal 31-feature cross-sectional panel (with optional 15d next-open target)."""
-    from trading.bot_engine import SYMBOL_SECTORS
-
-    mkt_candles = historical_data.get("NIFTY50") or []
-    nifty = _market_context_frame(mkt_candles)
-    if nifty.empty:
-        raise ValueError("NIFTY50 daily market context (>=200 sessions) is required for swing features.")
-
-    frames: list[pd.DataFrame] = []
-    for sym, candles in historical_data.items():
-        sym_u = sym.upper()
-        if sym_u == "NIFTY50":
-            continue
-        if sym_u == "ZOMATO" and "ETERNAL" in historical_data:
-            continue
-        df = _normalize_daily_candles(candles)
-        if len(df) < 220:
-            continue
-
-        cs = df["close"].astype(float)
-        os_ = df["open"].astype(float)
-        vs = df["volume"].astype(float)
-
-        df["ret_1"] = cs.pct_change(1) * 100.0
-        df["ret_3"] = cs.pct_change(3) * 100.0
-        df["ret_5"] = cs.pct_change(5) * 100.0
-        df["ret_10"] = cs.pct_change(10) * 100.0
-        df["ret_20"] = cs.pct_change(20) * 100.0
-        df["ret_60"] = cs.pct_change(60) * 100.0
-        df["ret_120"] = cs.pct_change(120) * 100.0
-        df["vol_20"] = cs.pct_change().rolling(20).std() * 100.0
-        df["vol_60"] = cs.pct_change().rolling(60).std() * 100.0
-        df["sharpe_20"] = df["ret_20"] / df["vol_20"].replace(0.0, np.nan)
-        df["sharpe_60"] = df["ret_60"] / df["vol_60"].replace(0.0, np.nan)
-        df["pos_frac_20"] = (cs.pct_change(1) > 0).rolling(20).mean()
-        df["sma20_dist"] = (cs / cs.rolling(20).mean() - 1.0) * 100.0
-        df["sma50_dist"] = (cs / cs.rolling(50).mean() - 1.0) * 100.0
-        df["sma200_dist"] = (cs / cs.rolling(200).mean() - 1.0) * 100.0
-        df["dist_20_high"] = (cs / cs.rolling(20).max() - 1.0) * 100.0
-        df["dist_60_high"] = (cs / cs.rolling(60).max() - 1.0) * 100.0
-        df["vol_ratio"] = vs / vs.rolling(20).mean().replace(0.0, np.nan)
-
-        df["rsi14"] = _compute_rsi(cs, 14)
-        df["rsi2"] = _compute_rsi(cs, 2)
-        df["gap_pct"] = (os_ / cs.shift(1) - 1.0) * 100.0
-
-        df["symbol"] = sym_u
-        # Keep unmapped custom symbols isolated so unrelated stocks do not collapse into one 2-slot bucket.
-        df["sector"] = SYMBOL_SECTORS.get(sym_u, f"UNMAPPED:{sym_u}")
-        if include_targets:
-            entry_open = os_.shift(-1)
-            exit_close = cs.shift(-SWING_HORIZON_SESSIONS)
-            df["fwd_15d"] = (exit_close / entry_open - 1.0) * 100.0
-
-        df = df.merge(nifty, on="dt", how="left")
-        df["excess_5"] = df["ret_5"] - df["mkt_ret_5"]
-        df["excess_20"] = df["ret_20"] - df["mkt_ret_20"]
-        df["excess_60"] = df["ret_60"] - df["mkt_ret_60"]
-        frames.append(df)
-
-    if not frames:
-        return pd.DataFrame()
-    panel = pd.concat(frames, ignore_index=True).sort_values(["dt", "symbol"]).reset_index(drop=True)
-    if include_targets:
-        panel["cross_sectional_mean_15d"] = panel.groupby("dt")["fwd_15d"].transform("mean")
-        panel["fwd_15d_excess"] = panel["fwd_15d"] - panel["cross_sectional_mean_15d"]
-    return panel
+    """Delegate causal cross-sectional panel build to decoupled swing.features module."""
+    return build_swing_feature_panel(
+        historical_data,
+        include_targets=include_targets,
+        horizon_sessions=horizon_sessions,
+    )
 
 
 class _SklearnXGBRegressor(RegressorMixin, BaseEstimator):
@@ -376,7 +267,8 @@ def _make_swing_pipeline(
     ensemble: bool = False,
     model_family: str = "default",
 ) -> Pipeline:
-    regressor = Ridge(alpha=ridge_alpha)
+    alpha_val = SWING_RIDGE_ALPHA if ridge_alpha is None else float(ridge_alpha)
+    regressor = Ridge(alpha=alpha_val)
     if ensemble and model_family == "gpu_ensemble" and xgb is not None and lgb is not None:
         try:
             probe_x = np.array([[0.0, 1.0], [1.0, 0.0], [0.5, 0.5], [1.5, -0.5]], dtype=np.float32)
@@ -478,6 +370,21 @@ def _make_swing_pipeline(
     )
 
 
+def _force_xgb_cpu_inference(estimator: Any) -> None:
+    """Keep XGBoost estimators single-threaded and CPU-bound during joblib/FastAPI execution."""
+    if estimator is None:
+        return
+    cls_name = type(estimator).__name__.lower()
+    if "xgb" not in cls_name and not hasattr(estimator, "get_booster"):
+        return
+    for attr, val in (("n_jobs", 1), ("tree_method", "hist"), ("device", "cpu")):
+        if hasattr(estimator, attr):
+            try:
+                setattr(estimator, attr, val)
+            except Exception:
+                pass
+
+
 def _fit_swing_model(
     frame: pd.DataFrame,
     target_column: str = "fwd_15d",
@@ -485,8 +392,6 @@ def _fit_swing_model(
     ensemble: bool = True,
     model_family: str = "default",
 ) -> Pipeline:
-    from intelligence.ml_filter import force_xgb_cpu_inference
-
     target = frame[target_column].clip(-SWING_TARGET_CLIP_PCT, SWING_TARGET_CLIP_PCT)
     pipe = _make_swing_pipeline(ridge_alpha, ensemble, model_family=model_family).fit(
         frame[SWING_FEATURE_COLUMNS], target
@@ -495,7 +400,7 @@ def _fit_swing_model(
     for est in getattr(reg, "estimators_", []) or []:
         if hasattr(est, "n_jobs"):
             est.n_jobs = 1
-        force_xgb_cpu_inference(est)
+        _force_xgb_cpu_inference(est)
     return pipe
 
 
@@ -508,161 +413,779 @@ def _regime_allocation_pct(mkt_above_sma200: float, mkt_vol_20: float) -> float:
     return SWING_TOTAL_ALLOCATION_PCT
 
 
+def _compute_nifty50_benchmark(
+    historical_data: dict[str, list[dict[str, Any]]] | None,
+    start_dt: Any,
+    end_dt: Any,
+    *,
+    initial_capital: float = 50_000.0,
+    slippage_bps: float = SWING_SLIPPAGE_BPS,
+    stcg_tax_rate_pct: float = 20.0,
+) -> dict[str, Any]:
+    """Compute Nifty 50 buy-and-hold net profit, return %, max DD (using intraday lows), and Sharpe."""
+    from backtesting.metrics import max_drawdown_pct, sharpe_ratio
+
+    candles = (historical_data or {}).get("NIFTY50") or []
+    df = _normalize_daily_candles(candles)
+    if df.empty or start_dt is None or end_dt is None:
+        return {
+            "net_profit": 0.0,
+            "return_pct": 0.0,
+            "max_drawdown_pct": 0.0,
+            "sharpe_ratio": 0.0,
+            "stcg_tax_inr": 0.0,
+        }
+    sub = df[(df["dt"] >= pd.Timestamp(start_dt)) & (df["dt"] <= pd.Timestamp(end_dt))].reset_index(drop=True)
+    if len(sub) < 2:
+        return {
+            "net_profit": 0.0,
+            "return_pct": 0.0,
+            "max_drawdown_pct": 0.0,
+            "sharpe_ratio": 0.0,
+            "stcg_tax_inr": 0.0,
+        }
+
+    entry_open = float(sub.iloc[0]["open"]) * (1.0 + slippage_bps / 10_000.0)
+    exit_close = float(sub.iloc[-1]["close"]) * (1.0 - slippage_bps / 10_000.0)
+    if entry_open <= 0 or exit_close <= 0:
+        return {
+            "net_profit": 0.0,
+            "return_pct": 0.0,
+            "max_drawdown_pct": 0.0,
+            "sharpe_ratio": 0.0,
+            "stcg_tax_inr": 0.0,
+        }
+
+    from trading.paper_broker import compute_cnc_delivery_charges
+
+    buy_charges = float(compute_cnc_delivery_charges("BUY", initial_capital, dp_applicable=False)["total_charges"])
+    investable = max(0.0, float(initial_capital) - buy_charges)
+    units = investable / entry_open
+
+    close_curve = [float(initial_capital)]
+    low_curve = [float(initial_capital)]
+    peak = float(initial_capital)
+    max_dd = 0.0
+    for row in sub.itertuples(index=False):
+        c_eq = units * float(row.close)
+        l_eq = units * float(row.low)
+        close_curve.append(c_eq)
+        low_curve.append(l_eq)
+        peak = max(peak, c_eq)
+        if peak > 0:
+            max_dd = max(max_dd, (peak - l_eq) / peak * 100.0)
+
+    gross_exit = units * exit_close
+    sell_charges = float(compute_cnc_delivery_charges("SELL", gross_exit, dp_applicable=True)["total_charges"])
+    pretax_net = gross_exit - sell_charges - float(initial_capital)
+    stcg_tax = max(0.0, pretax_net) * (max(0.0, float(stcg_tax_rate_pct)) / 100.0)
+    after_tax_net = pretax_net - stcg_tax
+    return {
+        "net_profit": round(after_tax_net, 2),
+        "pretax_net_profit": round(pretax_net, 2),
+        "return_pct": round(after_tax_net / max(float(initial_capital), 1.0) * 100.0, 2),
+        "max_drawdown_pct": round(max(max_dd, max_drawdown_pct(close_curve)), 2),
+        "sharpe_ratio": sharpe_ratio(close_curve, periods_per_year=252.0),
+        "stcg_tax_inr": round(stcg_tax, 2),
+    }
+
+
+def _simulate_swing_portfolio_chronological(
+    scored_df: pd.DataFrame,
+    *,
+    initial_capital: float = 50_000.0,
+    equal_weight_benchmark: bool = False,
+    target_column: str = "fwd_15d",
+    entry_buffer_pct: float = SWING_MIN_EDGE_BUFFER_PCT,
+    horizon_sessions: int = SWING_HORIZON_SESSIONS,
+    rebalance_step: int = SWING_REBALANCE_STEP,
+    rebalance_offset: int = 0,
+    regime_throttling: bool = False,
+    inverse_volatility: bool = False,
+    sizing_mode: str = "inverse_vol",
+    turnover_hysteresis_pct: float = 0.0,
+    meta_label_min_prob: float = 0.50,
+    conformal_abstain_width_pct: float = 22.0,
+    fallback_mode: str = "cash",
+    nifty_closes_by_dt: dict[pd.Timestamp, float] | None = None,
+    max_entry_rsi: float | None = None,
+    max_sma20_dist_pct: float | None = None,
+    total_allocation_pct: float = SWING_TOTAL_ALLOCATION_PCT,
+    max_positions: int = SWING_MAX_POSITIONS,
+    max_per_sector: int = SWING_MAX_PER_SECTOR,
+    max_position_pct: float = SWING_MAX_POSITION_PCT,
+    hard_stop_pct: float = SWING_HARD_STOP_PCT,
+    trail_arm_pct: float = SWING_TRAILING_ARM_PCT,
+    trail_lock_pct: float = SWING_TRAILING_LOCK_PCT,
+    slippage_bps: float = SWING_SLIPPAGE_BPS,
+    max_entry_gap_pct: float = SWING_ENTRY_MAX_GAP_PCT,
+    stcg_tax_rate_pct: float = 20.0,
+    enforce_rupee_cost_hurdle: bool = True,
+) -> dict[str, Any]:
+    """Simulate chronological equity curve with daily MTM, stops, next-open fills, HRP, turnover hysteresis, meta/conformal gating, ETF fallback, rupee DP fees & 20% STCG."""
+    import math
+    from backtesting.metrics import calmar_ratio, sharpe_ratio, sortino_ratio
+    from intelligence.swing.simulator import compute_hrp_weights
+    from trading.paper_broker import compute_cnc_delivery_charges
+
+    if scored_df.empty:
+        return {
+            "start": None,
+            "end": None,
+            "scored_sessions": 0,
+            "net_profit": 0.0,
+            "pretax_net_profit": 0.0,
+            "return_pct": 0.0,
+            "max_drawdown_inr": 0.0,
+            "max_drawdown_pct": 0.0,
+            "win_rate_pct": 0.0,
+            "profit_factor": 0.0,
+            "trades": 0,
+            "sharpe_ratio": 0.0,
+            "sortino_ratio": 0.0,
+            "calmar_ratio": 0.0,
+            "total_charges_inr": 0.0,
+            "total_stcg_tax_inr": 0.0,
+            "skipped_unaffordable": 0,
+            "skipped_cost_hurdle": 0,
+            "skipped_liquidity": 0,
+            "skipped_gap": 0,
+            "skipped_meta_conformal": 0,
+            "rolled_positions_count": 0,
+            "daily_returns": [],
+            "period_pnls": [],
+            "excess_alpha_pct": [],
+            "trade_pnls": [],
+            "stop_exit_counts": {},
+        }
+
+    pred_col = "pred_15d" if "pred_15d" in scored_df.columns else (
+        f"pred_{horizon_sessions}d" if f"pred_{horizon_sessions}d" in scored_df.columns else "pred_15d"
+    )
+    has_ohl = {"open", "high", "low"}.issubset(scored_df.columns)
+    has_addv = "addv_20_inr" in scored_df.columns
+    has_meta_prob = "meta_prob" in scored_df.columns
+    has_conf_w = "conf_width_90" in scored_df.columns
+    if has_addv:
+        med_addv = float(scored_df["addv_20_inr"].median())
+        effective_min_addv = SWING_MIN_ADDV_INR if med_addv >= 1e8 else 0.0
+    else:
+        effective_min_addv = 0.0
+
+    pivot_ret = None
+    if sizing_mode == "hrp" and not equal_weight_benchmark and "ret_1" in scored_df.columns:
+        try:
+            pivot_ret = scored_df.pivot_table(index="dt", columns="symbol", values="ret_1", aggfunc="last")
+        except Exception:
+            pivot_ret = None
+
+    # Pre-index OHLCV bars and cross-sectional rankings once per date
+    ohlcv_by_dt: dict[pd.Timestamp, dict[str, tuple[float, float, float, float, float]]] = {}
+    scored_by_dt: dict[pd.Timestamp, tuple[np.ndarray, ...]] = {}
+    for raw_dt, grp in scored_df.groupby("dt", sort=True):
+        dt_val = pd.Timestamp(raw_dt)
+        ordered = grp.sort_values(pred_col, ascending=False)
+        syms_arr = ordered["symbol"].astype(str).str.upper().to_numpy()
+        closes_arr = ordered["close"].to_numpy(float)
+        opens_arr = ordered["open"].to_numpy(float) if has_ohl else closes_arr
+        highs_arr = ordered["high"].to_numpy(float) if has_ohl else closes_arr
+        lows_arr = ordered["low"].to_numpy(float) if has_ohl else closes_arr
+        addv_arr = ordered["addv_20_inr"].to_numpy(float) if has_addv else np.full(len(ordered), 1e10)
+        preds_arr = ordered[pred_col].to_numpy(float)
+        secs_arr = ordered["sector"].astype(str).to_numpy()
+        vols_arr = ordered["vol_20"].to_numpy(float)
+        rsi_arr = ordered["rsi14"].to_numpy(float) if "rsi14" in ordered.columns else np.full(len(ordered), 50.0)
+        sma20_arr = ordered["sma20_dist"].to_numpy(float) if "sma20_dist" in ordered.columns else np.zeros(len(ordered))
+        meta_arr = ordered["meta_prob"].to_numpy(float) if has_meta_prob else np.ones(len(ordered))
+        cw_arr = ordered["conf_width_90"].to_numpy(float) if has_conf_w else np.zeros(len(ordered))
+        fwd_col = target_column if target_column in ordered.columns else "fwd_15d"
+        fwds_arr = ordered[fwd_col].to_numpy(float) if fwd_col in ordered.columns else np.zeros(len(ordered))
+        univ_mean = float(np.nanmean(fwds_arr)) if len(fwds_arr) else 0.0
+        mkt_up = float(ordered["mkt_above_sma200"].iloc[0])
+        mkt_v = float(ordered["mkt_vol_20"].iloc[0])
+
+        day_bars: dict[str, tuple[float, float, float, float, float]] = {}
+        for s_u, o_p, h_p, l_p, c_p, a_v in zip(syms_arr, opens_arr, highs_arr, lows_arr, closes_arr, addv_arr):
+            day_bars[str(s_u)] = (float(o_p), float(h_p), float(l_p), float(c_p), float(a_v))
+        ohlcv_by_dt[dt_val] = day_bars
+        scored_by_dt[dt_val] = (
+            syms_arr, preds_arr, secs_arr, vols_arr, rsi_arr, sma20_arr,
+            closes_arr, addv_arr, fwds_arr, meta_arr, cw_arr, univ_mean, mkt_up, mkt_v,
+        )
+
+    dates = sorted(ohlcv_by_dt.keys())
+    if not dates:
+        return {"start": None, "end": None, "scored_sessions": 0, "net_profit": 0.0}
+
+    n_tranches = max(1, horizon_sessions // max(1, rebalance_step))
+    slots_per_tranche = len(scored_df["symbol"].unique()) if equal_weight_benchmark else max(1, math.ceil(max_positions / n_tranches))
+    stcg_rate = max(0.0, float(stcg_tax_rate_pct)) / 100.0
+    slip_frac = max(0.0, float(slippage_bps)) / 10_000.0
+    apply_stops = not equal_weight_benchmark
+
+    cash = float(initial_capital)
+    cum_realized_pretax = 0.0
+    tax_reserve = 0.0
+    total_charges_inr = 0.0
+    positions: list[dict[str, Any]] = []
+    pending_orders: list[dict[str, Any]] = []
+    last_marks: dict[str, float] = {}
+    etf_units = 0.0
+    etf_basis = 0.0
+    last_etf_px = 0.0
+
+    peak_eq = float(initial_capital)
+    max_dd_inr = 0.0
+    max_dd_pct = 0.0
+    cur_dd_pct = 0.0
+    daily_close_curve: list[float] = [float(initial_capital)]
+    period_pnls: list[float] = []
+    period_equity_start = float(initial_capital)
+    excess_alphas: list[float] = []
+    trade_pnls: list[float] = []
+    stop_counts: dict[str, int] = {}
+    skipped_unaffordable = 0
+    skipped_cost_hurdle = 0
+    skipped_liquidity = 0
+    skipped_gap = 0
+    skipped_meta_conformal = 0
+    rolled_positions_count = 0
+
+    def _sell_etf(units_to_sell: float, px: float) -> None:
+        nonlocal cash, etf_units, etf_basis, cum_realized_pretax, tax_reserve, total_charges_inr
+        if units_to_sell <= 0 or etf_units <= 0 or px <= 0:
+            return
+        u = min(units_to_sell, etf_units)
+        frac = u / etf_units
+        exec_px = px * (1.0 - slip_frac)
+        notional = u * exec_px
+        chg = float(compute_cnc_delivery_charges("SELL", notional, dp_applicable=True)["total_charges"])
+        total_charges_inr += chg
+        basis_slice = etf_basis * frac
+        etf_basis -= basis_slice
+        etf_units -= u
+        pretax = (notional - chg) - basis_slice
+        cum_realized_pretax += pretax
+        new_tax = max(0.0, cum_realized_pretax) * stcg_rate
+        tax_delta = new_tax - tax_reserve
+        tax_reserve = new_tax
+        cash += (notional - chg) - tax_delta
+
+    def _close_position(pos: dict[str, Any], raw_exit_px: float, reason: str, dt_exit: pd.Timestamp) -> float:
+        nonlocal cash, cum_realized_pretax, tax_reserve, total_charges_inr
+        exec_exit = max(0.01, float(raw_exit_px) * (1.0 - slip_frac))
+        sell_notional = float(pos["qty"]) * exec_exit
+        sell_charges = (
+            round(sell_notional * 0.0011, 2)
+            if equal_weight_benchmark
+            else float(compute_cnc_delivery_charges("SELL", sell_notional, dp_applicable=True)["total_charges"])
+        )
+        total_charges_inr += sell_charges
+        net_proceeds = sell_notional - sell_charges
+        trade_pretax = net_proceeds - (pos["entry_notional"] + pos["buy_charges"])
+        cum_realized_pretax += trade_pretax
+        new_tax_reserve = max(0.0, cum_realized_pretax) * stcg_rate
+        tax_delta = new_tax_reserve - tax_reserve
+        tax_reserve = new_tax_reserve
+        cash += net_proceeds - tax_delta
+        trade_after_tax = trade_pretax - tax_delta
+        trade_pnls.append(round(trade_after_tax, 2))
+        stop_counts[reason] = stop_counts.get(reason, 0) + 1
+        return trade_after_tax
+
+    use_etf_fallback = bool(fallback_mode == "nifty_etf" and not equal_weight_benchmark and nifty_closes_by_dt)
+
+    for idx, dt_val in enumerate(dates):
+        bars = ohlcv_by_dt[dt_val]
+        for sym_k, bar_v in bars.items():
+            last_marks[sym_k] = bar_v[3]
+        if use_etf_fallback and nifty_closes_by_dt:
+            last_etf_px = float(nifty_closes_by_dt.get(dt_val) or last_etf_px)
+
+        # 1. Execute scheduled next-day OPEN entries (liquidate idle Nifty ETF if needed)
+        if pending_orders:
+            if use_etf_fallback and etf_units > 0 and last_etf_px > 0:
+                needed = sum(float(o["target_inr"]) for o in pending_orders)
+                if needed > cash:
+                    _sell_etf((needed - cash) / max(last_etf_px * 0.99, 1e-3), last_etf_px)
+            for order in pending_orders:
+                sym = order["symbol"]
+                bar = bars.get(sym)
+                if bar is None:
+                    continue
+                open_px, _, _, _, addv_val = bar
+                if open_px <= 0:
+                    continue
+                sig_close = float(order["sig_close"])
+                if not equal_weight_benchmark and sig_close > 0:
+                    gap_abs = abs(open_px / sig_close - 1.0) * 100.0
+                    if gap_abs > max_entry_gap_pct:
+                        skipped_gap += 1
+                        continue
+                exec_buy = open_px * (1.0 + slip_frac)
+                alloc = min(float(order["target_inr"]), cash * 0.98)
+                if alloc <= 0:
+                    continue
+                if not equal_weight_benchmark and addv_val > 0 and alloc > addv_val * SWING_MAX_ADDV_PARTICIPATION:
+                    alloc = addv_val * SWING_MAX_ADDV_PARTICIPATION
+                if equal_weight_benchmark:
+                    qty_f = alloc / exec_buy
+                    if qty_f <= 0:
+                        continue
+                    qty: float = qty_f
+                else:
+                    qty_i = int(alloc // exec_buy)
+                    if qty_i < 1:
+                        skipped_unaffordable += 1
+                        continue
+                    qty = float(qty_i)
+                buy_notional = qty * exec_buy
+                buy_charges = (
+                    round(buy_notional * 0.0011, 2)
+                    if equal_weight_benchmark
+                    else float(compute_cnc_delivery_charges("BUY", buy_notional, dp_applicable=False)["total_charges"])
+                )
+                if buy_notional + buy_charges > cash:
+                    if not equal_weight_benchmark:
+                        qty_i = int(max(0.0, (cash - buy_charges)) // exec_buy)
+                        if qty_i < 1:
+                            skipped_unaffordable += 1
+                            continue
+                        qty = float(qty_i)
+                        buy_notional = qty * exec_buy
+                        buy_charges = float(compute_cnc_delivery_charges("BUY", buy_notional, dp_applicable=False)["total_charges"])
+                    else:
+                        buy_notional = max(0.0, cash / 1.0011)
+                        buy_charges = round(buy_notional * 0.0011, 2)
+                        qty = buy_notional / exec_buy if exec_buy > 0 else 0.0
+                if qty <= 0 or buy_notional + buy_charges > cash:
+                    continue
+                cash -= (buy_notional + buy_charges)
+                total_charges_inr += buy_charges
+                positions.append({
+                    "symbol": sym,
+                    "qty": qty,
+                    "entry_px": exec_buy,
+                    "entry_notional": buy_notional,
+                    "buy_charges": buy_charges,
+                    "entry_idx": idx,
+                    "peak_high": max(open_px, exec_buy),
+                    "trail_active": False,
+                })
+            pending_orders = []
+
+        # Lookup today's scores for turnover hysteresis checks
+        today_score_map: dict[str, float] = {}
+        top_today_score = -999.0
+        if turnover_hysteresis_pct > 0 and dt_val in scored_by_dt:
+            s_tuple = scored_by_dt[dt_val]
+            today_score_map = {str(s): float(p) for s, p in zip(s_tuple[0], s_tuple[1])}
+            top_today_score = float(s_tuple[1][0]) if len(s_tuple[1]) else -999.0
+
+        # 2. Daily intraday & gap stop / trailing-lock / horizon exit checks (+ turnover control)
+        surviving: list[dict[str, Any]] = []
+        is_final_day = idx == len(dates) - 1
+        for pos in positions:
+            sym = pos["symbol"]
+            bar = bars.get(sym)
+            if bar is None:
+                if is_final_day:
+                    _close_position(pos, last_marks.get(sym, pos["entry_px"]), "FINAL_CLOSE", dt_val)
+                else:
+                    surviving.append(pos)
+                continue
+            o_px, h_px, l_px, c_px, _ = bar
+            held_sessions = idx - int(pos["entry_idx"]) + 1
+            exit_px: float | None = None
+            exit_reason = ""
+
+            if apply_stops:
+                hard_px = pos["entry_px"] * (1.0 - hard_stop_pct / 100.0)
+                lock_px = pos["entry_px"] * (1.0 + trail_lock_pct / 100.0)
+                if o_px <= hard_px:
+                    exit_px, exit_reason = o_px, "GAP_HARD_STOP"
+                elif pos["trail_active"] and o_px <= lock_px:
+                    exit_px, exit_reason = o_px, "GAP_TRAILING_STOP"
+                elif l_px <= hard_px:
+                    exit_px, exit_reason = hard_px, "INTRADAY_HARD_STOP"
+                elif pos["trail_active"] and l_px <= lock_px:
+                    exit_px, exit_reason = lock_px, "INTRADAY_TRAILING_STOP"
+                else:
+                    pos["peak_high"] = max(pos["peak_high"], h_px)
+                    if (pos["peak_high"] / pos["entry_px"] - 1.0) * 100.0 >= trail_arm_pct:
+                        pos["trail_active"] = True
+                        if c_px <= lock_px:
+                            exit_px, exit_reason = c_px, "CLOSE_TRAILING_STOP"
+
+            if exit_px is None and not is_final_day and held_sessions >= horizon_sessions:
+                if turnover_hysteresis_pct > 0 and sym in today_score_map:
+                    inc_sc = today_score_map[sym]
+                    if inc_sc > 0.5 and inc_sc >= (top_today_score - turnover_hysteresis_pct):
+                        pos["entry_idx"] = idx
+                        rolled_positions_count += 1
+                        surviving.append(pos)
+                        continue
+                exit_px, exit_reason = c_px, "HORIZON_EXIT"
+            elif exit_px is None and is_final_day:
+                exit_px, exit_reason = c_px, "FINAL_CLOSE"
+
+            if exit_px is not None:
+                _close_position(pos, exit_px, exit_reason, dt_val)
+            else:
+                surviving.append(pos)
+        positions = surviving
+
+        if is_final_day and use_etf_fallback and etf_units > 0 and last_etf_px > 0:
+            _sell_etf(etf_units, last_etf_px)
+
+        # 3. Daily Mark-to-Market (close AND intraday low equity)
+        mv_close = etf_units * last_etf_px if (use_etf_fallback and etf_units > 0 and last_etf_px > 0) else 0.0
+        mv_low = mv_close
+        for pos in positions:
+            bar = bars.get(pos["symbol"])
+            mark_c = bar[3] if bar is not None else last_marks.get(pos["symbol"], pos["entry_px"])
+            mark_l = bar[2] if bar is not None else mark_c
+            mv_close += pos["qty"] * mark_c
+            mv_low += pos["qty"] * mark_l
+        eq_close = cash + mv_close
+        eq_low = cash + mv_low
+        daily_close_curve.append(eq_close)
+        peak_eq = max(peak_eq, eq_close)
+        dd_low = max(0.0, peak_eq - eq_low)
+        max_dd_inr = max(max_dd_inr, dd_low)
+        if peak_eq > 0:
+            cur_dd_pct = max(0.0, (peak_eq - eq_close) / peak_eq * 100.0)
+            max_dd_pct = max(max_dd_pct, (dd_low / peak_eq) * 100.0)
+
+        if idx > 0 and (idx % rebalance_step == rebalance_offset or is_final_day):
+            period_pnls.append(round(eq_close - period_equity_start, 2))
+            period_equity_start = eq_close
+
+        # 4. Queue next-day OPEN entries on scheduled rebalance dates
+        if (
+            not is_final_day
+            and (idx % rebalance_step == rebalance_offset)
+            and dt_val in scored_by_dt
+            and len(positions) < (len(scored_df["symbol"].unique()) * 2 if equal_weight_benchmark else max_positions)
+        ):
+            (
+                syms_arr, preds_arr, secs_arr, vols_arr, rsi_arr, sma20_arr,
+                closes_arr, addv_arr, fwds_arr, meta_arr, cw_arr, univ_mean, mkt_up, mkt_v,
+            ) = scored_by_dt[dt_val]
+
+            deployed_pct = _regime_allocation_pct(mkt_up, mkt_v) if regime_throttling else float(total_allocation_pct)
+            if not equal_weight_benchmark:
+                if cur_dd_pct >= 12.0:
+                    deployed_pct = 0.0
+                elif cur_dd_pct >= 8.0:
+                    deployed_pct *= 0.5
+                elif (inverse_volatility or sizing_mode == "hrp") and mkt_v > 0:
+                    vol_scale = min(1.0, 16.0 / max(mkt_v, 1.0))
+                    deployed_pct *= max(0.5, vol_scale)
+
+            held_syms = {p["symbol"] for p in positions}
+            open_slots_left = max(0, max_positions - len(positions)) if not equal_weight_benchmark else len(syms_arr)
+            n_pick_cap = min(slots_per_tranche, open_slots_left) if not equal_weight_benchmark else len(syms_arr)
+
+            if deployed_pct > 0 and n_pick_cap > 0:
+                nominal_slot_inr = eq_close * (deployed_pct / 100.0) / max(1, max_positions if not equal_weight_benchmark else len(syms_arr))
+                cost_info = compute_swing_trade_cost_inr(nominal_slot_inr, slippage_bps=slippage_bps)
+                min_hurdle_pct = (cost_info["total_cost_pct"] + float(entry_buffer_pct)) if enforce_rupee_cost_hurdle else float(entry_buffer_pct)
+
+                sec_counts: dict[str, int] = {}
+                picked_indices: list[int] = []
+                for c_i in range(len(syms_arr)):
+                    sym_u = str(syms_arr[c_i])
+                    if not equal_weight_benchmark and sym_u in held_syms:
+                        continue
+                    if not equal_weight_benchmark:
+                        if effective_min_addv > 0 and float(addv_arr[c_i]) < effective_min_addv:
+                            skipped_liquidity += 1
+                            continue
+                        if max_entry_rsi is not None and float(rsi_arr[c_i]) > max_entry_rsi:
+                            continue
+                        if max_sma20_dist_pct is not None and float(sma20_arr[c_i]) > max_sma20_dist_pct:
+                            continue
+                        if has_meta_prob and float(meta_arr[c_i]) < meta_label_min_prob:
+                            skipped_meta_conformal += 1
+                            continue
+                        if has_conf_w and float(cw_arr[c_i]) > conformal_abstain_width_pct:
+                            skipped_meta_conformal += 1
+                            continue
+                        if float(preds_arr[c_i]) < min_hurdle_pct:
+                            skipped_cost_hurdle += 1
+                            break
+                        sec = str(secs_arr[c_i])
+                        if sec_counts.get(sec, 0) >= max_per_sector:
+                            continue
+                        sec_counts[sec] = sec_counts.get(sec, 0) + 1
+                    picked_indices.append(c_i)
+                    if len(picked_indices) >= n_pick_cap:
+                        break
+
+                if picked_indices:
+                    tranche_budget = eq_close * (deployed_pct / 100.0) / n_tranches * (len(picked_indices) / max(slots_per_tranche, 1))
+                    tranche_budget = min(tranche_budget, max(0.0, cash * 0.96 + etf_units * last_etf_px * 0.85))
+                    picked_syms = [str(syms_arr[k]) for k in picked_indices]
+                    picked_vols = np.array([max(float(vols_arr[k]), 0.5) for k in picked_indices], dtype=float)
+                    if sizing_mode == "hrp" and not equal_weight_benchmark and pivot_ret is not None:
+                        ret_win = pivot_ret.loc[:dt_val].tail(60)
+                        weights = compute_hrp_weights(ret_win, picked_syms, picked_vols)
+                    elif inverse_volatility and not equal_weight_benchmark:
+                        inv_v = 1.0 / picked_vols
+                        weights = inv_v / inv_v.sum()
+                    else:
+                        weights = np.full(len(picked_indices), 1.0 / len(picked_indices))
+
+                    if not equal_weight_benchmark and (has_meta_prob or has_conf_w):
+                        g_scales = np.array([
+                            (0.5 + float(meta_arr[k])) * (max(0.5, min(1.2, 1.2 - float(cw_arr[k]) / 45.0)) if has_conf_w else 1.0)
+                            for k in picked_indices
+                        ], dtype=float)
+                        weights = weights * g_scales
+                        weights /= max(float(weights.sum()), 1e-12)
+
+                    for w, c_i in zip(weights, picked_indices):
+                        target_inr = tranche_budget * float(w)
+                        if not equal_weight_benchmark:
+                            target_inr = min(target_inr, eq_close * (max_position_pct / 100.0))
+                        pending_orders.append({
+                            "symbol": str(syms_arr[c_i]),
+                            "target_inr": target_inr,
+                            "sig_close": float(closes_arr[c_i]),
+                        })
+                    excess_alphas.append(float(np.mean([fwds_arr[k] for k in picked_indices])) - univ_mean)
+
+            # Deploy remaining excess idle cash into Nifty 50 Index ETF when in uptrend & fallback_mode=='nifty_etf'
+            if use_etf_fallback and last_etf_px > 0:
+                pending_sum = sum(float(o["target_inr"]) for o in pending_orders)
+                if mkt_up >= 0.5:
+                    excess_cash = max(0.0, cash - pending_sum - eq_close * 0.15)
+                    if excess_cash > max(2_000.0, eq_close * 0.10):
+                        buy_etf_px = last_etf_px * (1.0 + slip_frac)
+                        etf_chg = float(compute_cnc_delivery_charges("BUY", excess_cash, dp_applicable=False)["total_charges"])
+                        invest_etf = max(0.0, excess_cash - etf_chg)
+                        if invest_etf > 0:
+                            cash -= (invest_etf + etf_chg)
+                            total_charges_inr += etf_chg
+                            etf_units += invest_etf / buy_etf_px
+                            etf_basis += invest_etf + etf_chg
+                elif etf_units > 0:
+                    _sell_etf(etf_units, last_etf_px)
+
+    final_eq = daily_close_curve[-1]
+    net_profit = final_eq - float(initial_capital)
+    pretax_profit = net_profit + tax_reserve
+    gw = sum(x for x in trade_pnls if x > 0)
+    gl = abs(sum(x for x in trade_pnls if x <= 0))
+    pf = round(gw / gl, 2) if gl > 0 else round(gw, 2)
+    wr = round((sum(1 for x in trade_pnls if x > 0) / len(trade_pnls)) * 100.0, 2) if trade_pnls else 0.0
+    eq_arr = np.asarray(daily_close_curve, dtype=float)
+    d_rets = (np.diff(eq_arr) / np.maximum(eq_arr[:-1], 1.0)).tolist() if len(eq_arr) >= 2 else []
+
+    return {
+        "start": dates[0].isoformat(),
+        "end": dates[-1].isoformat(),
+        "scored_sessions": len(dates),
+        "net_profit": round(net_profit, 2),
+        "pretax_net_profit": round(pretax_profit, 2),
+        "return_pct": round(net_profit / max(float(initial_capital), 1.0) * 100.0, 2),
+        "max_drawdown_inr": round(max_dd_inr, 2),
+        "max_drawdown_pct": round(max_dd_pct, 2),
+        "win_rate_pct": wr,
+        "profit_factor": pf,
+        "trades": len(trade_pnls),
+        "sharpe_ratio": sharpe_ratio(daily_close_curve, periods_per_year=252.0),
+        "sortino_ratio": sortino_ratio(daily_close_curve, periods_per_year=252.0),
+        "calmar_ratio": calmar_ratio(daily_close_curve, periods_per_year=252.0),
+        "total_charges_inr": round(total_charges_inr, 2),
+        "total_stcg_tax_inr": round(tax_reserve, 2),
+        "skipped_unaffordable": skipped_unaffordable,
+        "skipped_cost_hurdle": skipped_cost_hurdle,
+        "skipped_liquidity": skipped_liquidity,
+        "skipped_gap": skipped_gap,
+        "skipped_meta_conformal": skipped_meta_conformal,
+        "rolled_positions_count": rolled_positions_count,
+        "stop_exit_counts": stop_counts,
+        "daily_returns": d_rets,
+        "period_pnls": period_pnls,
+        "excess_alpha_pct": excess_alphas,
+        "trade_pnls": trade_pnls,
+    }
+
+
 def _simulate_swing_partition_all_offsets(
     scored_df: pd.DataFrame,
     initial_capital: float = 50_000.0,
     equal_weight_benchmark: bool = False,
     target_column: str = "fwd_15d",
-    entry_threshold: float = SWING_DELIVERY_RT_COST_PCT,
+    entry_threshold: float = SWING_MIN_EDGE_BUFFER_PCT,
     regime_throttling: bool = False,
     inverse_volatility: bool = False,
+    sizing_mode: str = "inverse_vol",
+    turnover_hysteresis_pct: float = 0.0,
+    fallback_mode: str = "cash",
+    nifty_closes_by_dt: dict[pd.Timestamp, float] | None = None,
     max_entry_rsi: float | None = None,
     max_sma20_dist_pct: float | None = None,
     total_allocation_pct: float = SWING_TOTAL_ALLOCATION_PCT,
+    horizon_sessions: int = SWING_HORIZON_SESSIONS,
+    rebalance_step: int = SWING_REBALANCE_STEP,
+    max_positions: int = SWING_MAX_POSITIONS,
+    max_per_sector: int = SWING_MAX_PER_SECTOR,
+    stcg_tax_rate_pct: float = 20.0,
 ) -> dict[str, Any]:
-    """Evaluate weekly-staggered 15d CNC delivery across all 5 weekday offsets."""
-    n_tranches = SWING_HORIZON_SESSIONS // SWING_REBALANCE_STEP
-    slot_cap = len(scored_df["symbol"].unique()) if equal_weight_benchmark else SWING_MAX_POSITIONS
-
-    date_map: dict[pd.Timestamp, tuple[np.ndarray, np.ndarray, np.ndarray, float, np.ndarray, np.ndarray, np.ndarray, float, float]] = {}
+    """Run primary chronological Offset-0 daily-MTM sim + separate non-pooled weekday offset sensitivity."""
+    pred_col = "pred_15d" if "pred_15d" in scored_df.columns else f"pred_{horizon_sessions}d"
     daily_ics: list[float] = []
-    for dt_val, grp in scored_df.groupby("dt"):
-        ic = grp["pred_15d"].rank().corr(grp[target_column].rank())
-        if pd.notna(ic):
-            daily_ics.append(float(ic))
-        ordered = grp.sort_values("pred_15d", ascending=False)
-        rsi_arr = ordered["rsi14"].to_numpy(float) if "rsi14" in ordered.columns else np.full(len(ordered), 50.0)
-        sma20_arr = ordered["sma20_dist"].to_numpy(float) if "sma20_dist" in ordered.columns else np.zeros(len(ordered))
-        date_map[pd.Timestamp(dt_val)] = (
-            ordered["pred_15d"].to_numpy(float),
-            ordered["fwd_15d"].to_numpy(float),
-            ordered["sector"].to_numpy(str),
-            float(ordered["fwd_15d"].mean()),
-            ordered["vol_20"].to_numpy(float),
-            rsi_arr,
-            sma20_arr,
-            float(ordered["mkt_above_sma200"].iloc[0]),
-            float(ordered["mkt_vol_20"].iloc[0]),
-        )
+    if pred_col in scored_df.columns and target_column in scored_df.columns:
+        for _, grp in scored_df.groupby("dt"):
+            ic = grp[pred_col].rank().corr(grp[target_column].rank())
+            if pd.notna(ic):
+                daily_ics.append(float(ic))
 
-    dates = sorted(date_map.keys())
-    offset_pnls: list[float] = []
-    offset_dd_pcts: list[float] = []
-    offset_dds_inr: list[float] = []
-    offset_pfs: list[float] = []
-    offset_wrs: list[float] = []
-    offset_trades: list[int] = []
-    all_trade_pnls: list[float] = []
-    all_excess_vs_univ: list[float] = []
-    all_period_pnls: list[float] = []
-    excess_alpha_by_offset: list[list[float]] = []
-    period_pnls_by_offset: list[list[float]] = []
+    common_kw = dict(
+        initial_capital=initial_capital,
+        equal_weight_benchmark=equal_weight_benchmark,
+        target_column=target_column,
+        entry_buffer_pct=entry_threshold,
+        horizon_sessions=horizon_sessions,
+        rebalance_step=rebalance_step,
+        regime_throttling=regime_throttling,
+        inverse_volatility=inverse_volatility,
+        sizing_mode=sizing_mode,
+        turnover_hysteresis_pct=turnover_hysteresis_pct,
+        fallback_mode=fallback_mode,
+        nifty_closes_by_dt=nifty_closes_by_dt,
+        max_entry_rsi=max_entry_rsi,
+        max_sma20_dist_pct=max_sma20_dist_pct,
+        total_allocation_pct=total_allocation_pct,
+        max_positions=max_positions,
+        max_per_sector=max_per_sector,
+        stcg_tax_rate_pct=stcg_tax_rate_pct,
+    )
+    primary = _simulate_swing_portfolio_chronological(scored_df, rebalance_offset=0, **common_kw)
+    off_runs = [primary] + [
+        _simulate_swing_portfolio_chronological(scored_df, rebalance_offset=off, **common_kw)
+        for off in range(1, max(1, rebalance_step))
+    ]
+    off_pnls = [r["net_profit"] for r in off_runs]
+    off_dd_pcts = [r["max_drawdown_pct"] for r in off_runs]
+    off_dd_inrs = [r["max_drawdown_inr"] for r in off_runs]
 
-    for off in range(SWING_REBALANCE_STEP):
-        eq = float(initial_capital)
-        peak = eq
-        max_dd_inr = 0.0
-        max_dd_pct = 0.0
-        trade_pnls: list[float] = []
-        offset_excess_alpha: list[float] = []
-        offset_period_pnls: list[float] = []
-
-        for dt_val in dates[off::SWING_REBALANCE_STEP]:
-            preds, rets, secs, univ_mean, volatilities, rsis, sma20_dists, mkt_above_sma200, mkt_vol_20 = date_map[dt_val]
-            deployed_pct = (
-                _regime_allocation_pct(mkt_above_sma200, mkt_vol_20)
-                if regime_throttling
-                else float(total_allocation_pct)
-            )
-            if deployed_pct <= 0:
-                continue
-            picked: list[int] = []
-            sec_counts: dict[str, int] = {}
-            for idx in range(len(preds)):
-                if not equal_weight_benchmark and preds[idx] < entry_threshold:
-                    break
-                if not equal_weight_benchmark:
-                    if max_entry_rsi is not None and rsis[idx] > max_entry_rsi:
-                        continue
-                    if max_sma20_dist_pct is not None and sma20_dists[idx] > max_sma20_dist_pct:
-                        continue
-                sec = str(secs[idx])
-                if not equal_weight_benchmark and sec_counts.get(sec, 0) >= SWING_MAX_PER_SECTOR:
-                    continue
-                picked.append(idx)
-                sec_counts[sec] = sec_counts.get(sec, 0) + 1
-                if len(picked) >= slot_cap:
-                    break
-            if not picked:
-                continue
-
-            tranche_budget = (
-                eq
-                * (deployed_pct / 100.0)
-                / max(n_tranches, 1)
-                * (len(picked) / max(slot_cap, 1))
-            )
-            if inverse_volatility and not equal_weight_benchmark:
-                inverse_vols = np.array(
-                    [1.0 / max(float(volatilities[idx]), 0.1) for idx in picked],
-                    dtype=float,
-                )
-                weights = inverse_vols / inverse_vols.sum()
-            else:
-                weights = np.full(len(picked), 1.0 / len(picked))
-            per_pnl = 0.0
-            for weight, idx in zip(weights, picked):
-                alloc = tranche_budget * float(weight)
-                if inverse_volatility and not equal_weight_benchmark:
-                    alloc = min(alloc, eq * (SWING_MAX_POSITION_PCT / 100.0))
-                tp = alloc * ((rets[idx] - SWING_DELIVERY_RT_COST_PCT) / 100.0)
-                per_pnl += tp
-                trade_pnls.append(tp)
-            all_period_pnls.append(per_pnl)
-            offset_period_pnls.append(per_pnl)
-            excess_alpha = float(np.mean([rets[i] for i in picked])) - univ_mean
-            all_excess_vs_univ.append(excess_alpha)
-            offset_excess_alpha.append(excess_alpha)
-
-            eq += per_pnl
-            peak = max(peak, eq)
-            dd_inr = peak - eq
-            max_dd_inr = max(max_dd_inr, dd_inr)
-            if peak > 0:
-                max_dd_pct = max(max_dd_pct, (dd_inr / peak) * 100.0)
-
-        offset_pnls.append(eq - initial_capital)
-        offset_dds_inr.append(max_dd_inr)
-        offset_dd_pcts.append(max_dd_pct)
-        offset_trades.append(len(trade_pnls))
-        excess_alpha_by_offset.append(offset_excess_alpha)
-        period_pnls_by_offset.append(offset_period_pnls)
-        all_trade_pnls.extend(trade_pnls)
-        gw = sum(x for x in trade_pnls if x > 0)
-        gl = abs(sum(x for x in trade_pnls if x <= 0))
-        offset_pfs.append(gw / gl if gl > 0 else (gw if gw > 0 else 0.0))
-        offset_wrs.append((sum(1 for x in trade_pnls if x > 0) / len(trade_pnls) * 100.0) if trade_pnls else 0.0)
-
+    # Bootstrap CI strictly from single chronological Offset-0 period sequence (never pooling offsets)
+    block_sz = max(1, horizon_sessions // max(1, rebalance_step))
     return {
-        "start": dates[0].isoformat() if dates else None,
-        "end": dates[-1].isoformat() if dates else None,
-        "scored_sessions": len(dates),
+        "start": primary["start"],
+        "end": primary["end"],
+        "scored_sessions": primary["scored_sessions"],
         "mean_daily_spearman_ic": round(float(np.mean(daily_ics)), 4) if daily_ics else 0.0,
-        "mean_net_profit": round(float(np.mean(offset_pnls)), 2) if offset_pnls else 0.0,
-        "min_offset_net_profit": round(float(np.min(offset_pnls)), 2) if offset_pnls else 0.0,
-        "max_offset_net_profit": round(float(np.max(offset_pnls)), 2) if offset_pnls else 0.0,
-        "mean_win_rate_pct": round(float(np.mean(offset_wrs)), 2) if offset_wrs else 0.0,
-        "mean_profit_factor": round(float(np.mean(offset_pfs)), 2) if offset_pfs else 0.0,
-        "worst_offset_max_drawdown": round(float(np.max(offset_dds_inr)), 2) if offset_dds_inr else 0.0,
-        "worst_offset_max_drawdown_pct": round(float(np.max(offset_dd_pcts)), 2) if offset_dd_pcts else 0.0,
-        "mean_trades_per_offset": round(float(np.mean(offset_trades)), 1) if offset_trades else 0.0,
-        "mean_excess_alpha_pct": round(float(np.mean(all_excess_vs_univ)), 3) if all_excess_vs_univ else 0.0,
-        "excess_alpha_95pct_ci_pct": bootstrap_mean_ci(all_excess_vs_univ, decimals=3),
-        "period_pnl_95pct_ci": bootstrap_mean_ci(all_period_pnls, decimals=2),
-        "_period_pnls": all_period_pnls,
-        "_excess_alpha": all_excess_vs_univ,
-        "_trade_pnls": all_trade_pnls,
+        "mean_net_profit": round(float(primary["net_profit"]), 2),
+        "pretax_net_profit": round(float(primary["pretax_net_profit"]), 2),
+        "return_pct": float(primary["return_pct"]),
+        "median_offset_net_profit": round(float(np.median(off_pnls)), 2) if off_pnls else 0.0,
+        "min_offset_net_profit": round(float(np.min(off_pnls)), 2) if off_pnls else 0.0,
+        "max_offset_net_profit": round(float(np.max(off_pnls)), 2) if off_pnls else 0.0,
+        "mean_win_rate_pct": float(primary["win_rate_pct"]),
+        "mean_profit_factor": float(primary["profit_factor"]),
+        "sharpe_ratio": float(primary["sharpe_ratio"]),
+        "sortino_ratio": float(primary["sortino_ratio"]),
+        "calmar_ratio": float(primary["calmar_ratio"]),
+        "worst_offset_max_drawdown": round(float(np.max(off_dd_inrs)), 2) if off_dd_inrs else 0.0,
+        "worst_offset_max_drawdown_pct": round(float(np.max(off_dd_pcts)), 2) if off_dd_pcts else 0.0,
+        "daily_mtm_max_drawdown_pct": float(primary["max_drawdown_pct"]),
+        "mean_trades_per_offset": float(primary["trades"]),
+        "total_charges_inr": float(primary["total_charges_inr"]),
+        "total_stcg_tax_inr": float(primary["total_stcg_tax_inr"]),
+        "skipped_unaffordable": int(primary["skipped_unaffordable"]),
+        "skipped_cost_hurdle": int(primary["skipped_cost_hurdle"]),
+        "skipped_liquidity": int(primary["skipped_liquidity"]),
+        "skipped_gap": int(primary["skipped_gap"]),
+        "skipped_meta_conformal": int(primary.get("skipped_meta_conformal", 0)),
+        "rolled_positions_count": int(primary.get("rolled_positions_count", 0)),
+        "stop_exit_counts": primary["stop_exit_counts"],
+        "mean_excess_alpha_pct": round(float(np.mean(primary["excess_alpha_pct"])), 3) if primary["excess_alpha_pct"] else 0.0,
+        "excess_alpha_95pct_ci_pct": block_bootstrap_mean_ci(primary["excess_alpha_pct"], block_size=block_sz, decimals=3),
+        "period_pnl_95pct_ci": block_bootstrap_mean_ci(primary["period_pnls"], block_size=block_sz, decimals=2),
+        "_daily_returns": primary["daily_returns"],
+        "_period_pnls": primary["period_pnls"],
+        "_excess_alpha": primary["excess_alpha_pct"],
+        "_trade_pnls": primary["trade_pnls"],
     }
+
+
+def _tune_hyperparameters_inner_cv(
+    clean_dev: pd.DataFrame,
+    dev_dates: list[Any],
+    *,
+    target_column: str,
+    ensemble: bool,
+    model_family: str,
+    initial_capital: float,
+    regime_throttling: bool,
+    inverse_volatility: bool,
+    total_allocation_pct: float,
+    horizon_sessions: int,
+    purge_sessions: int,
+    extra_clean: pd.DataFrame | None = None,
+) -> tuple[float, float, int, list[float]]:
+    """Select (ridge_alpha, entry_buffer_pct) strictly on inner dev folds (zero holdout peek)."""
+    usable = [d for d in dev_dates if d >= dev_dates[min(len(dev_dates) - 1, min(350, len(dev_dates) // 3))]]
+    inner_buckets = [b for b in np.array_split(usable, 3) if len(b) >= 20]
+    if not inner_buckets:
+        return SWING_RIDGE_ALPHA, SWING_MIN_EDGE_BUFFER_PCT, 1, []
+
+    best_score = -1e18
+    best_alpha = SWING_RIDGE_ALPHA
+    best_buf = SWING_MIN_EDGE_BUFFER_PCT
+    trial_sharpes: list[float] = []
+    n_trials = 0
+
+    for alpha in SWING_RIDGE_ALPHA_GRID:
+        fold_preds: list[pd.DataFrame] = []
+        fold_ics: list[float] = []
+        for bucket in inner_buckets:
+            oos_s, oos_e = bucket[0], bucket[-1]
+            tr_idx = max(0, dev_dates.index(oos_s) - purge_sessions)
+            cutoff = dev_dates[tr_idx]
+            tr = clean_dev[clean_dev["dt"] <= cutoff]
+            if extra_clean is not None:
+                tr = pd.concat([tr, extra_clean[extra_clean["dt"] <= cutoff]], ignore_index=True)
+            val = clean_dev[(clean_dev["dt"] >= oos_s) & (clean_dev["dt"] <= oos_e)].copy()
+            if len(tr) < 100 or val.empty:
+                continue
+            mdl = _fit_swing_model(tr, target_column, float(alpha), ensemble=False, model_family="default")
+            val["pred_15d"] = mdl.predict(val[SWING_FEATURE_COLUMNS])
+            fold_preds.append(val)
+            ic_vals = val.groupby("dt").apply(lambda g: g["pred_15d"].rank().corr(g[target_column].rank()), include_groups=False)
+            if len(ic_vals):
+                fold_ics.append(float(ic_vals.dropna().mean()))
+        if not fold_preds:
+            continue
+        val_cat = pd.concat(fold_preds, ignore_index=True)
+        for buf in SWING_ENTRY_BUFFER_GRID:
+            n_trials += 1
+            sim = _simulate_swing_portfolio_chronological(
+                val_cat,
+                initial_capital=initial_capital,
+                target_column=target_column,
+                entry_buffer_pct=float(buf),
+                horizon_sessions=horizon_sessions,
+                regime_throttling=regime_throttling,
+                inverse_volatility=inverse_volatility,
+                total_allocation_pct=total_allocation_pct,
+                rebalance_offset=0,
+            )
+            sr = float(sim.get("sharpe_ratio") or 0.0)
+            trial_sharpes.append(sr)
+            mean_ic = float(np.mean(fold_ics)) if fold_ics else 0.0
+            score = sr + 8.0 * mean_ic + 0.05 * float(sim.get("return_pct") or 0.0)
+            if score > best_score:
+                best_score = score
+                best_alpha = float(alpha)
+                best_buf = float(buf)
+
+    return best_alpha, best_buf, max(1, n_trials), trial_sharpes
 
 
 def train_and_evaluate_swing_alpha(
@@ -672,54 +1195,133 @@ def train_and_evaluate_swing_alpha(
     save_artifacts: bool = True,
     extra_training_data: dict[str, list[dict[str, Any]]] | None = None,
     target_mode: str = "absolute_return",
-    ridge_alpha: float = SWING_RIDGE_ALPHA,
+    ridge_alpha: float | None = None,
     ensemble: bool = True,
     regime_throttling: bool = False,
     inverse_volatility: bool = False,
     model_family: str = "default",
     total_allocation_pct: float = SWING_TOTAL_ALLOCATION_PCT,
+    holdout_start_date: str | None = SWING_IMMUTABLE_HOLDOUT_START,
+    horizon_sessions: int = SWING_HORIZON_SESSIONS,
+    horizon_candidates: tuple[int, ...] = SWING_HORIZON_CANDIDATES,
+    evaluate_horizons: bool = True,
+    evaluate_capitals: bool = True,
+    auto_tune: bool = True,
+    pit_constituent_filter: bool | None = None,
+    sizing_mode: str = "hrp",
+    turnover_hysteresis_pct: float = 0.75,
+    fallback_mode: str = "cash",
+    run_cpcv: bool = True,
+    run_model_comparison: bool = True,
 ) -> dict[str, Any]:
-    """Evaluate one 15-day CNC model configuration across purged folds and a blind holdout."""
+    """Evaluate zero-leakage PIT CNC swing strategy with quality audit, Triple-Barrier Meta-Label, LambdaRank, Baseline, CPCV, HRP, DSR & immutable 2026 holdout."""
+    from backtesting.historical_constituents import (
+        NIFTY50_CONSTITUENT_WINDOWS,
+        fetch_missing_pit_constituents,
+        is_pit_constituent,
+    )
+    from backtesting.metrics import deflated_sharpe_ratio
+    from core.config import get_settings
+    from core.experiment_config import SwingExperimentConfig, log_experiment_run
+    from intelligence.swing.labels import compute_triple_barrier_labels
+    from intelligence.swing.models import (
+        LambdaRankCrossSectionalModel,
+        MetaLabelGateModel,
+        MonotonicSimpleGBDT,
+        SimpleMomentumQualityBaseline,
+    )
+    from intelligence.swing.reporting import evaluate_feature_drift, run_cpcv_validation
+    from services.parquet_store import audit_ohlcv_quality
+
     if target_mode not in {"absolute_return", "cross_sectional_excess"}:
         raise ValueError("target_mode must be 'absolute_return' or 'cross_sectional_excess'")
-    target_column = "fwd_15d" if target_mode == "absolute_return" else "fwd_15d_excess"
+
+    cfg = get_settings()
+    stcg_rate_pct = float(getattr(cfg, "stcg_tax_rate_pct", 20.0))
+    horizon = max(1, int(horizon_sessions))
+    purge_sessions = max(SWING_PURGE_SESSIONS, horizon + 2)
+    fwd_col = f"fwd_{horizon}d" if horizon != 15 else "fwd_15d"
+    target_column = fwd_col if target_mode == "absolute_return" else (
+        f"fwd_{horizon}d_excess" if horizon != 15 else "fwd_15d_excess"
+    )
+
     combined_data = dict(historical_data)
     if extra_training_data:
         for symbol, candles in extra_training_data.items():
             if symbol not in combined_data:
                 combined_data[symbol] = candles
-    panel = build_swing_panel(combined_data, include_targets=True)
-    required_columns = [*SWING_FEATURE_COLUMNS, "fwd_15d", target_column]
+
+    raw_eval_symbols = {s.upper() for s in historical_data if s.upper() != "NIFTY50"}
+    apply_pit = (
+        bool(pit_constituent_filter)
+        if pit_constituent_filter is not None
+        else len(raw_eval_symbols & set(NIFTY50_CONSTITUENT_WINDOWS)) >= 15
+    )
+    pit_meta: dict[str, Any] = {"pit_filter_enabled": apply_pit, "filtered_non_constituent_rows": 0}
+    if apply_pit:
+        combined_data, fetch_meta = fetch_missing_pit_constituents(combined_data, allow_network=False)
+        pit_meta.update(fetch_meta)
+        evaluation_symbols = {s.upper() for s in combined_data if s.upper() != "NIFTY50"}
+    else:
+        evaluation_symbols = raw_eval_symbols
+
+    # Pre-flight data-quality checks (splits/bonuses, stale candles, OHLC anomalies, missing sessions)
+    data_quality_audit = audit_ohlcv_quality(combined_data)
+    nifty_df = _normalize_daily_candles(combined_data.get("NIFTY50") or [])
+    nifty_closes_by_dt = (
+        {pd.Timestamp(r.dt): float(r.close) for r in nifty_df.itertuples(index=False)}
+        if not nifty_df.empty
+        else {}
+    )
+
+    panel = build_swing_panel(combined_data, include_targets=True, horizon_sessions=horizon)
+    required_columns = [*SWING_FEATURE_COLUMNS, fwd_col, target_column]
     clean_all = panel.dropna(subset=required_columns).copy()
-    evaluation_symbols = {symbol.upper() for symbol in historical_data if symbol.upper() != "NIFTY50"}
+
+    if apply_pit and not clean_all.empty:
+        before_n = len(clean_all)
+        pit_mask = [is_pit_constituent(sym, dt_v) for sym, dt_v in zip(clean_all["symbol"], clean_all["dt"])]
+        clean_all = clean_all.loc[pit_mask].copy()
+        pit_meta["filtered_non_constituent_rows"] = int(before_n - len(clean_all))
+
     clean = clean_all[clean_all["symbol"].isin(evaluation_symbols)].copy()
     extra_symbols = {
         symbol.upper()
         for symbol in (extra_training_data or {})
         if symbol.upper() != "NIFTY50" and symbol.upper() not in evaluation_symbols
     }
-    extra_clean = (
-        clean_all[clean_all["symbol"].isin(extra_symbols)].copy()
-        if extra_symbols
-        else None
-    )
+    extra_clean = clean_all[clean_all["symbol"].isin(extra_symbols)].copy() if extra_symbols else None
     if extra_clean is not None and extra_clean.empty:
         extra_clean = None
+
     all_dates = sorted(clean["dt"].unique())
-    if len(all_dates) < holdout_sessions + 600:
-        raise ValueError(f"Insufficient daily sessions ({len(all_dates)}) for purged 5-fold + {holdout_sessions}-day holdout.")
+    use_calendar_lock = False
+    if holdout_start_date and all_dates:
+        lock_ts = pd.Timestamp(holdout_start_date)
+        sample_tz = getattr(pd.Timestamp(all_dates[0]), "tzinfo", None)
+        if sample_tz is not None and lock_ts.tzinfo is None:
+            lock_ts = lock_ts.tz_localize(sample_tz)
+        elif sample_tz is None and lock_ts.tzinfo is not None:
+            lock_ts = lock_ts.tz_localize(None)
+        post_lock = [d for d in all_dates if d >= lock_ts]
+        pre_lock = [d for d in all_dates if d < lock_ts]
+        if len(post_lock) >= 40 and len(pre_lock) >= 550:
+            use_calendar_lock = True
 
-    holdout_start = all_dates[-holdout_sessions]
-    holdout_train_cutoff = all_dates[-holdout_sessions - SWING_PURGE_SESSIONS]
-    dev_dates = all_dates[:-holdout_sessions]
-    usable_dev_dates = [d for d in dev_dates if d >= dev_dates[500]]
+    if use_calendar_lock:
+        dev_dates = [d for d in all_dates if d < lock_ts]
+        holdout_start = [d for d in all_dates if d >= lock_ts][0]
+        holdout_policy = f"immutable_calendar_lock>={holdout_start_date}"
+    else:
+        if len(all_dates) < holdout_sessions + 600:
+            raise ValueError(f"Insufficient daily sessions ({len(all_dates)}) for purged 5-fold + {holdout_sessions}-day holdout.")
+        dev_dates = all_dates[:-holdout_sessions]
+        holdout_start = all_dates[-holdout_sessions]
+        holdout_policy = f"trailing_{holdout_sessions}_sessions"
+
+    holdout_train_cutoff = dev_dates[-min(len(dev_dates), purge_sessions)]
+    usable_dev_dates = [d for d in dev_dates if d >= dev_dates[min(len(dev_dates) - 1, 500)]]
     fold_buckets = np.array_split(usable_dev_dates, 5)
-
-    dev_folds: list[dict[str, Any]] = []
-    pooled_excess: list[float] = []
-    pooled_periods: list[float] = []
-    pooled_trades: list[float] = []
-    all_ics: list[float] = []
 
     def _purged_train_slice(cutoff) -> pd.DataFrame:
         base_tr = clean[clean["dt"] <= cutoff]
@@ -727,85 +1329,375 @@ def train_and_evaluate_swing_alpha(
             return base_tr
         return pd.concat([base_tr, extra_clean[extra_clean["dt"] <= cutoff]], ignore_index=True)
 
+    # Nested Inner Walk-Forward Tuning strictly inside dev_dates (when ridge_alpha is None & auto_tune)
+    n_trials = 1
+    trial_sharpes: list[float] = []
+    if ridge_alpha is None and auto_tune:
+        selected_alpha, selected_buffer, n_trials, trial_sharpes = _tune_hyperparameters_inner_cv(
+            clean[clean["dt"].isin(set(dev_dates))],
+            dev_dates,
+            target_column=target_column,
+            ensemble=ensemble,
+            model_family=model_family,
+            initial_capital=initial_capital,
+            regime_throttling=regime_throttling,
+            inverse_volatility=inverse_volatility,
+            total_allocation_pct=total_allocation_pct,
+            horizon_sessions=horizon,
+            purge_sessions=purge_sessions,
+            extra_clean=extra_clean,
+        )
+    else:
+        selected_alpha = float(SWING_RIDGE_ALPHA if ridge_alpha is None else ridge_alpha)
+        selected_buffer = SWING_MIN_EDGE_BUFFER_PCT if target_mode == "absolute_return" else 0.0
+    if target_mode != "absolute_return" and ridge_alpha is not None:
+        selected_buffer = 0.0
+
+    dev_folds: list[dict[str, Any]] = []
+    oof_dev_frames: list[pd.DataFrame] = []
+    oos_daily_returns: list[float] = []
+    oos_periods: list[float] = []
+    oos_excess: list[float] = []
+    oos_trades: list[float] = []
+    all_ics: list[float] = []
+
     for idx, bucket in enumerate(fold_buckets, start=1):
         oos_start, oos_end = bucket[0], bucket[-1]
         oos_idx = dev_dates.index(oos_start)
-        tr_cutoff = dev_dates[max(0, oos_idx - SWING_PURGE_SESSIONS)]
+        tr_cutoff = dev_dates[max(0, oos_idx - purge_sessions)]
         tr = _purged_train_slice(tr_cutoff)
         oos = clean[(clean["dt"] >= oos_start) & (clean["dt"] <= oos_end)].copy()
-        model = _fit_swing_model(tr, target_column, ridge_alpha, ensemble, model_family=model_family)
+        model = _fit_swing_model(tr, target_column, selected_alpha, ensemble, model_family=model_family)
         oos["pred_15d"] = model.predict(oos[SWING_FEATURE_COLUMNS])
+        oof_dev_frames.append(oos)
 
         fold_res = _simulate_swing_partition_all_offsets(
             oos,
             initial_capital=initial_capital,
             target_column=target_column,
-            entry_threshold=(
-                SWING_CONVICTION_ENTRY_PCT if target_mode == "absolute_return" else 0.0
-            ),
+            entry_threshold=selected_buffer,
             regime_throttling=regime_throttling,
             inverse_volatility=inverse_volatility,
-            max_entry_rsi=SWING_MAX_ENTRY_RSI,
-            max_sma20_dist_pct=SWING_MAX_SMA20_DIST_PCT,
+            sizing_mode=sizing_mode if inverse_volatility else "equal",
+            turnover_hysteresis_pct=turnover_hysteresis_pct,
+            fallback_mode=fallback_mode,
+            nifty_closes_by_dt=nifty_closes_by_dt,
             total_allocation_pct=total_allocation_pct,
+            horizon_sessions=horizon,
+            stcg_tax_rate_pct=stcg_rate_pct,
         )
-        bench_res = _simulate_swing_partition_all_offsets(
+        bench_ew = _simulate_swing_portfolio_chronological(
             oos,
             initial_capital=initial_capital,
             equal_weight_benchmark=True,
+            target_column=target_column,
             total_allocation_pct=total_allocation_pct,
+            horizon_sessions=horizon,
+            stcg_tax_rate_pct=stcg_rate_pct,
+            rebalance_offset=0,
         )
-        pooled_excess.extend(fold_res.pop("_excess_alpha"))
-        pooled_periods.extend(fold_res.pop("_period_pnls"))
-        pooled_trades.extend(fold_res.pop("_trade_pnls"))
-        bench_res.pop("_excess_alpha", None)
-        bench_res.pop("_period_pnls", None)
-        bench_res.pop("_trade_pnls", None)
+        bench_nifty = _compute_nifty50_benchmark(
+            combined_data, oos_start, oos_end, initial_capital=initial_capital, stcg_tax_rate_pct=stcg_rate_pct,
+        )
+        oos_daily_returns.extend(fold_res.pop("_daily_returns"))
+        oos_excess.extend(fold_res.pop("_excess_alpha"))
+        oos_periods.extend(fold_res.pop("_period_pnls"))
+        oos_trades.extend(fold_res.pop("_trade_pnls"))
         all_ics.append(fold_res["mean_daily_spearman_ic"])
         fold_res["fold"] = f"dev_fold_{idx}"
-        fold_res["benchmark_equal_weight_profit"] = bench_res["mean_net_profit"]
+        fold_res["benchmark_equal_weight_profit"] = bench_ew["net_profit"]
+        fold_res["benchmark_equal_weight_return_pct"] = bench_ew["return_pct"]
+        fold_res["benchmark_nifty50_buy_hold_profit"] = bench_nifty["net_profit"]
+        fold_res["benchmark_nifty50_buy_hold_return_pct"] = bench_nifty["return_pct"]
         dev_folds.append(fold_res)
 
-    # Strict zero-leakage blind holdout evaluation
+    # Strict zero-leakage immutable final holdout evaluation
     ho_train = _purged_train_slice(holdout_train_cutoff)
     ho_test = clean[clean["dt"] >= holdout_start].copy()
-    ho_model = _fit_swing_model(ho_train, target_column, ridge_alpha, ensemble, model_family=model_family)
+    ho_end_dt = ho_test["dt"].max()
+    ho_model = _fit_swing_model(ho_train, target_column, selected_alpha, ensemble, model_family=model_family)
     ho_test["pred_15d"] = ho_model.predict(ho_test[SWING_FEATURE_COLUMNS])
+
     holdout_res = _simulate_swing_partition_all_offsets(
         ho_test,
         initial_capital=initial_capital,
         target_column=target_column,
-        entry_threshold=SWING_CONVICTION_ENTRY_PCT if target_mode == "absolute_return" else 0.0,
+        entry_threshold=selected_buffer,
         regime_throttling=regime_throttling,
         inverse_volatility=inverse_volatility,
-        max_entry_rsi=SWING_MAX_ENTRY_RSI,
-        max_sma20_dist_pct=SWING_MAX_SMA20_DIST_PCT,
+        sizing_mode=sizing_mode if inverse_volatility else "equal",
+        turnover_hysteresis_pct=turnover_hysteresis_pct,
+        fallback_mode=fallback_mode,
+        nifty_closes_by_dt=nifty_closes_by_dt,
         total_allocation_pct=total_allocation_pct,
+        horizon_sessions=horizon,
+        stcg_tax_rate_pct=stcg_rate_pct,
     )
-    holdout_bench = _simulate_swing_partition_all_offsets(
+    holdout_ew = _simulate_swing_portfolio_chronological(
         ho_test,
         initial_capital=initial_capital,
         equal_weight_benchmark=True,
+        target_column=target_column,
         total_allocation_pct=total_allocation_pct,
+        horizon_sessions=horizon,
+        stcg_tax_rate_pct=stcg_rate_pct,
+        rebalance_offset=0,
+    )
+    holdout_nifty = _compute_nifty50_benchmark(
+        combined_data, holdout_start, ho_end_dt, initial_capital=initial_capital, stcg_tax_rate_pct=stcg_rate_pct,
     )
 
-    pooled_excess.extend(holdout_res.pop("_excess_alpha"))
-    pooled_periods.extend(holdout_res.pop("_period_pnls"))
-    pooled_trades.extend(holdout_res.pop("_trade_pnls"))
-    holdout_bench.pop("_excess_alpha", None)
-    holdout_bench.pop("_period_pnls", None)
-    holdout_bench.pop("_trade_pnls", None)
-    holdout_res["benchmark_equal_weight_profit"] = holdout_bench["mean_net_profit"]
+    oos_daily_returns.extend(holdout_res.pop("_daily_returns"))
+    oos_excess.extend(holdout_res.pop("_excess_alpha"))
+    oos_periods.extend(holdout_res.pop("_period_pnls"))
+    oos_trades.extend(holdout_res.pop("_trade_pnls"))
+    holdout_res["benchmark_equal_weight_profit"] = holdout_ew["net_profit"]
+    holdout_res["benchmark_equal_weight_return_pct"] = holdout_ew["return_pct"]
+    holdout_res["benchmark_nifty50_buy_hold_profit"] = holdout_nifty["net_profit"]
+    holdout_res["benchmark_nifty50_buy_hold_return_pct"] = holdout_nifty["return_pct"]
+    holdout_res["benchmark_nifty50_max_drawdown_pct"] = holdout_nifty["max_drawdown_pct"]
+
+    # Head-to-head model & rule comparison on immutable blind holdout (net of rupee fees & 20% STCG)
+    model_comparison: dict[str, Any] = {}
+    meta_model_prod: MetaLabelGateModel | None = None
+    if run_model_comparison and not ho_test.empty:
+        def _eval_ho(df_sc: pd.DataFrame, *, fback: str = "cash", smode: str = sizing_mode if inverse_volatility else "equal") -> dict[str, Any]:
+            s = _simulate_swing_portfolio_chronological(
+                df_sc,
+                initial_capital=initial_capital,
+                target_column=target_column,
+                entry_buffer_pct=selected_buffer,
+                horizon_sessions=horizon,
+                regime_throttling=regime_throttling,
+                inverse_volatility=inverse_volatility,
+                sizing_mode=smode,
+                turnover_hysteresis_pct=turnover_hysteresis_pct,
+                fallback_mode=fback,
+                nifty_closes_by_dt=nifty_closes_by_dt,
+                total_allocation_pct=total_allocation_pct,
+                rebalance_offset=0,
+                stcg_tax_rate_pct=stcg_rate_pct,
+            )
+            ic_s = df_sc.groupby("dt").apply(lambda g: g["pred_15d"].rank().corr(g[target_column].rank()), include_groups=False)
+            return {
+                "net_profit_inr": float(s["net_profit"]),
+                "return_pct": float(s["return_pct"]),
+                "profit_factor": float(s["profit_factor"]),
+                "sharpe_ratio": float(s["sharpe_ratio"]),
+                "max_drawdown_pct": float(s["max_drawdown_pct"]),
+                "trades": int(s["trades"]),
+                "mean_daily_ic": round(float(ic_s.dropna().mean()), 4) if len(ic_s.dropna()) else 0.0,
+            }
+
+        # 1. Zero-ML Simple 12-1m Momentum + Low-Vol/Quality Baseline
+        ho_base = ho_test.copy()
+        base_mdl = SimpleMomentumQualityBaseline().fit(ho_train)
+        ho_base["pred_15d"] = base_mdl.predict(ho_base)
+        base_res = _eval_ho(ho_base, fback="cash", smode="inverse_vol")
+
+        # 2. Monotonic Simple GBDT + Ridge
+        ho_mono = ho_test.copy()
+        mono_mdl = MonotonicSimpleGBDT(ridge_alpha=selected_alpha).fit(ho_train, target_column)
+        ho_mono["pred_15d"] = mono_mdl.predict(ho_mono)
+        mono_res = _eval_ho(ho_mono, fback="cash")
+
+        # 3. LightGBM LambdaRank + OOF Meta-Labeler (trained on Triple-Barrier labels)
+        ho_lgr = ho_test.copy()
+        lgr_mdl = LambdaRankCrossSectionalModel().fit(ho_train, target_ret_col=fwd_col)
+        ho_lgr["pred_15d"] = lgr_mdl.predict(ho_lgr)
+        lgr_res = _eval_ho(ho_lgr, fback="cash")
+
+        if oof_dev_frames:
+            try:
+                oof_cat = pd.concat(oof_dev_frames, ignore_index=True)
+                tb_oof = compute_triple_barrier_labels(oof_cat, horizon_sessions=horizon)
+                tb_col = f"tb_profitable_{horizon}d"
+                if tb_col in tb_oof.columns and len(tb_oof) >= 40:
+                    meta_mdl = MetaLabelGateModel(threshold=0.50).fit(
+                        tb_oof, tb_oof["pred_15d"].to_numpy(float), tb_oof[tb_col].to_numpy(int)
+                    )
+                    meta_model_prod = meta_mdl
+                    ho_meta = ho_test.copy()
+                    ho_meta["meta_prob"] = meta_mdl.predict_proba(ho_meta, ho_meta["pred_15d"].to_numpy(float))
+                    meta_res = _eval_ho(ho_meta, fback="cash")
+                else:
+                    meta_res = {}
+            except Exception as exc:
+                logger.debug("OOF Meta-label evaluation skipped: %s", exc)
+                meta_res = {}
+        else:
+            meta_res = {}
+
+        # 4. Nifty 50 ETF Fallback comparison on idle cash
+        etf_fb_res = _eval_ho(ho_test, fback="nifty_etf") if nifty_closes_by_dt else {}
+
+        model_comparison = {
+            "primary_strategy": {
+                "net_profit_inr": holdout_res["mean_net_profit"],
+                "return_pct": holdout_res["return_pct"],
+                "profit_factor": holdout_res["mean_profit_factor"],
+                "sharpe_ratio": holdout_res["sharpe_ratio"],
+                "max_drawdown_pct": holdout_res["daily_mtm_max_drawdown_pct"],
+                "mean_daily_ic": holdout_res["mean_daily_spearman_ic"],
+                "sizing_mode": sizing_mode if inverse_volatility else "equal",
+            },
+            "simple_baseline_12_1_quality": base_res,
+            "monotonic_simple_gbdt": mono_res,
+            "lambdarank_cross_sectional": lgr_res,
+            "primary_with_oof_meta_labeler": meta_res,
+            "primary_with_nifty_etf_fallback": etf_fb_res,
+            "nifty50_buy_hold": {
+                "net_profit_inr": holdout_nifty["net_profit"],
+                "return_pct": holdout_nifty["return_pct"],
+                "max_drawdown_pct": holdout_nifty["max_drawdown_pct"],
+                "sharpe_ratio": holdout_nifty["sharpe_ratio"],
+            },
+            "equal_weight_pit": {
+                "net_profit_inr": holdout_ew["net_profit"],
+                "return_pct": holdout_ew["return_pct"],
+                "max_drawdown_pct": holdout_ew["max_drawdown_pct"],
+                "sharpe_ratio": holdout_ew["sharpe_ratio"],
+            },
+            "ml_beats_simple_baseline": bool(holdout_res["mean_net_profit"] > base_res["net_profit_inr"]),
+            "lambdarank_beats_simple_baseline": bool(lgr_res["net_profit_inr"] > base_res["net_profit_inr"]),
+        }
+
+    # Combinatorial Purged Cross-Validation (CPCV: 15 paths across C(6, 2))
+    cpcv_summary: dict[str, Any] = {"status": "skipped", "paths": 0}
+    if run_cpcv:
+        try:
+            dev_clean = clean[clean["dt"].isin(set(usable_dev_dates))]
+            cpcv_summary = run_cpcv_validation(
+                dev_clean,
+                feature_cols=SWING_FEATURE_COLUMNS,
+                target_column=target_column,
+                fit_fn=lambda tr_df: _fit_swing_model(tr_df, target_column, selected_alpha, ensemble=False, model_family="default"),
+                sim_fn=lambda te_df: _simulate_swing_portfolio_chronological(
+                    te_df,
+                    initial_capital=initial_capital,
+                    target_column=target_column,
+                    entry_buffer_pct=selected_buffer,
+                    horizon_sessions=horizon,
+                    regime_throttling=regime_throttling,
+                    inverse_volatility=inverse_volatility,
+                    sizing_mode="inverse_vol" if inverse_volatility else "equal",
+                    total_allocation_pct=total_allocation_pct,
+                    rebalance_offset=0,
+                    stcg_tax_rate_pct=stcg_rate_pct,
+                ),
+                n_blocks=6,
+                n_test_blocks=2,
+                purge_sessions=purge_sessions,
+            )
+        except Exception as exc:
+            logger.debug("CPCV validation skipped: %s", exc)
+
+    # PSI feature distribution shift audit (dev train vs blind holdout)
+    psi_feature_drift = (
+        evaluate_feature_drift(ho_train, ho_test, SWING_FEATURE_COLUMNS)
+        if not ho_train.empty and not ho_test.empty
+        else {"drift_detected": False, "max_psi": 0.0, "mean_psi": 0.0}
+    )
+
+    # Capital sensitivity across real Indian account sizes
+    capital_sensitivity: list[dict[str, Any]] = []
+    min_viable_capital = None
+    if evaluate_capitals and not ho_test.empty:
+        for cap_val in SWING_CAPITAL_BENCHMARKS_INR:
+            c_sim = _simulate_swing_portfolio_chronological(
+                ho_test,
+                initial_capital=float(cap_val),
+                target_column=target_column,
+                entry_buffer_pct=selected_buffer,
+                horizon_sessions=horizon,
+                regime_throttling=regime_throttling,
+                inverse_volatility=inverse_volatility,
+                total_allocation_pct=total_allocation_pct,
+                rebalance_offset=0,
+                stcg_tax_rate_pct=stcg_rate_pct,
+            )
+            gross_plus_fees = float(c_sim["pretax_net_profit"]) + float(c_sim["total_charges_inr"])
+            fee_drag_pct = (
+                round(float(c_sim["total_charges_inr"]) / max(gross_plus_fees, 1.0) * 100.0, 2)
+                if gross_plus_fees > 0
+                else 100.0
+            )
+            entry_cap = {
+                "capital_inr": float(cap_val),
+                "net_profit_inr": float(c_sim["net_profit"]),
+                "return_pct": float(c_sim["return_pct"]),
+                "profit_factor": float(c_sim["profit_factor"]),
+                "max_drawdown_pct": float(c_sim["max_drawdown_pct"]),
+                "trades": int(c_sim["trades"]),
+                "total_charges_inr": float(c_sim["total_charges_inr"]),
+                "stcg_tax_inr": float(c_sim["total_stcg_tax_inr"]),
+                "fee_drag_pct_of_gross": fee_drag_pct,
+                "skipped_unaffordable": int(c_sim["skipped_unaffordable"]),
+                "skipped_cost_hurdle": int(c_sim["skipped_cost_hurdle"]),
+            }
+            capital_sensitivity.append(entry_cap)
+            if min_viable_capital is None and float(c_sim["net_profit"]) > 0 and fee_drag_pct < 35.0:
+                min_viable_capital = float(cap_val)
+
+    # Multi-horizon sensitivity across (5, 10, 15, 20) trading sessions
+    horizon_sensitivity: dict[str, Any] = {}
+    if evaluate_horizons and not ho_test.empty:
+        for h_days in horizon_candidates:
+            if int(h_days) == horizon:
+                horizon_sensitivity[f"{h_days}d"] = {
+                    "horizon_sessions": int(h_days),
+                    "mean_daily_ic": holdout_res["mean_daily_spearman_ic"],
+                    "net_profit_inr": holdout_res["mean_net_profit"],
+                    "return_pct": holdout_res["return_pct"],
+                    "profit_factor": holdout_res["mean_profit_factor"],
+                    "max_drawdown_pct": holdout_res["daily_mtm_max_drawdown_pct"],
+                    "sharpe_ratio": holdout_res["sharpe_ratio"],
+                }
+                continue
+            try:
+                p_h = build_swing_panel(combined_data, include_targets=True, horizon_sessions=int(h_days))
+                fwd_h = f"fwd_{h_days}d"
+                tgt_h = fwd_h if target_mode == "absolute_return" else f"fwd_{h_days}d_excess"
+                c_h = p_h.dropna(subset=[*SWING_FEATURE_COLUMNS, fwd_h, tgt_h]).copy()
+                if apply_pit:
+                    c_h = c_h.loc[[is_pit_constituent(s, d) for s, d in zip(c_h["symbol"], c_h["dt"])]].copy()
+                c_h = c_h[c_h["symbol"].isin(evaluation_symbols)]
+                p_cut = dev_dates[-min(len(dev_dates), int(h_days) + 2)]
+                tr_h = c_h[c_h["dt"] <= p_cut]
+                te_h = c_h[c_h["dt"] >= holdout_start].copy()
+                if len(tr_h) >= 200 and not te_h.empty:
+                    m_h = _fit_swing_model(tr_h, tgt_h, selected_alpha, ensemble=False, model_family="default")
+                    te_h["pred_15d"] = m_h.predict(te_h[SWING_FEATURE_COLUMNS])
+                    ic_h = te_h.groupby("dt").apply(lambda g: g["pred_15d"].rank().corr(g[tgt_h].rank()), include_groups=False)
+                    sim_h = _simulate_swing_portfolio_chronological(
+                        te_h,
+                        initial_capital=initial_capital,
+                        target_column=tgt_h,
+                        entry_buffer_pct=selected_buffer,
+                        horizon_sessions=int(h_days),
+                        regime_throttling=regime_throttling,
+                        inverse_volatility=inverse_volatility,
+                        total_allocation_pct=total_allocation_pct,
+                        rebalance_offset=0,
+                        stcg_tax_rate_pct=stcg_rate_pct,
+                    )
+                    horizon_sensitivity[f"{h_days}d"] = {
+                        "horizon_sessions": int(h_days),
+                        "mean_daily_ic": round(float(ic_h.dropna().mean()), 4) if len(ic_h.dropna()) else 0.0,
+                        "net_profit_inr": float(sim_h["net_profit"]),
+                        "return_pct": float(sim_h["return_pct"]),
+                        "profit_factor": float(sim_h["profit_factor"]),
+                        "max_drawdown_pct": float(sim_h["max_drawdown_pct"]),
+                        "sharpe_ratio": float(sim_h["sharpe_ratio"]),
+                    }
+            except Exception as exc:
+                logger.debug("Horizon sensitivity skipped for %sd: %s", h_days, exc)
 
     # Fit production artifact on full labeled dataset
     full_train = pd.concat([clean, extra_clean], ignore_index=True) if extra_clean is not None else clean
-    final_model = _fit_swing_model(full_train, target_column, ridge_alpha, ensemble, model_family=model_family)
+    final_model = _fit_swing_model(full_train, target_column, selected_alpha, ensemble, model_family=model_family)
     final_regressor = final_model.named_steps["regressor"]
-    ridge_model = (
-        final_regressor.named_estimators_["ridge"]
-        if ensemble
-        else final_regressor
-    )
+    ridge_model = final_regressor.named_estimators_["ridge"] if ensemble else final_regressor
     coefs = {
         col: round(float(val), 4)
         for col, val in sorted(
@@ -816,14 +1708,27 @@ def train_and_evaluate_swing_alpha(
     }
 
     combined_net = round(sum(f["mean_net_profit"] for f in dev_folds) + holdout_res["mean_net_profit"], 2)
-    combined_bench = round(
-        sum(f["benchmark_equal_weight_profit"] for f in dev_folds) + holdout_bench["mean_net_profit"], 2
+    combined_ew_bench = round(
+        sum(f["benchmark_equal_weight_profit"] for f in dev_folds) + holdout_res["benchmark_equal_weight_profit"], 2
     )
-    gw = sum(x for x in pooled_trades if x > 0)
-    gl = abs(sum(x for x in pooled_trades if x <= 0))
+    combined_nifty_bench = round(
+        sum(f["benchmark_nifty50_buy_hold_profit"] for f in dev_folds) + holdout_res["benchmark_nifty50_buy_hold_profit"], 2
+    )
+    gw = sum(x for x in oos_trades if x > 0)
+    gl = abs(sum(x for x in oos_trades if x <= 0))
     combined_pf = round(gw / gl, 2) if gl > 0 else round(gw, 2)
-    excess_ci = bootstrap_mean_ci(pooled_excess, decimals=3)
-    period_ci = bootstrap_mean_ci(pooled_periods, decimals=2)
+    block_sz = max(1, horizon // SWING_REBALANCE_STEP)
+    excess_ci = block_bootstrap_mean_ci(oos_excess, block_size=block_sz, decimals=3)
+    period_ci = block_bootstrap_mean_ci(oos_periods, block_size=block_sz, decimals=2)
+
+    combined_trials = max(1, n_trials + len(model_comparison) + int(cpcv_summary.get("paths") or 0))
+    all_trial_sharpes = list(trial_sharpes) + list(cpcv_summary.get("path_sharpes") or [])
+    dsr_result = deflated_sharpe_ratio(
+        oos_daily_returns,
+        n_trials=combined_trials,
+        trial_sharpes_annual=all_trial_sharpes or None,
+        periods_per_year=252.0,
+    )
 
     all_fold_profits = [f["mean_net_profit"] for f in dev_folds] + [holdout_res["mean_net_profit"]]
     worst_dd_pct = round(
@@ -842,30 +1747,57 @@ def train_and_evaluate_swing_alpha(
             holdout_res["excess_alpha_95pct_ci_pct"] and holdout_res["excess_alpha_95pct_ci_pct"][0] > 0
         ),
         "blind_holdout_max_dd_within_10pct": bool(holdout_res["worst_offset_max_drawdown_pct"] <= 10.0),
+        "beats_nifty50_after_tax": bool(holdout_res["mean_net_profit"] > holdout_res["benchmark_nifty50_buy_hold_profit"]),
+        "beats_equal_weight_after_tax": bool(holdout_res["mean_net_profit"] > holdout_res["benchmark_equal_weight_profit"]),
+        "deflated_sharpe_positive": bool(dsr_result["deflated_sharpe_ratio"] >= 0.0 and dsr_result["dsr_probability"] >= 0.50),
     }
 
     latest_dt = clean_all["dt"].max()
+    exp_cfg = SwingExperimentConfig(
+        schema_version=SWING_SCHEMA_VERSION,
+        horizon_sessions=horizon,
+        ridge_alpha_default=float(selected_alpha),
+        entry_edge_buffer_pct=float(selected_buffer),
+        turnover_hysteresis_pct=float(turnover_hysteresis_pct),
+        regime_throttling=bool(regime_throttling),
+        sizing_mode=sizing_mode if sizing_mode in ("hrp", "inverse_vol", "equal") else "hrp",
+        fallback_mode=fallback_mode if fallback_mode in ("nifty_etf", "cash") else "cash",
+        holdout_start_date=holdout_start_date,
+        stcg_tax_rate_pct=stcg_rate_pct,
+    )
     report = {
         "schema_version": SWING_SCHEMA_VERSION,
         "architecture": (
-            "long_only_15d_cnc_ridge_hgb_xgb_lgbm_ensemble_staggered_5d"
+            f"long_only_{horizon}d_cnc_ridge_hgb_xgb_lgbm_ensemble_staggered_5d"
             if (ensemble and model_family == "gpu_ensemble")
             else (
-                "long_only_15d_cnc_ridge_hgb_ensemble_staggered_5d"
+                f"long_only_{horizon}d_cnc_ridge_hgb_ensemble_staggered_5d"
                 if ensemble
-                else "long_only_15d_cnc_ridge_staggered_5d"
+                else f"long_only_{horizon}d_cnc_ridge_staggered_5d"
             )
         ),
+        "experiment_config": exp_cfg.to_dict(),
+        "holdout_policy": holdout_policy,
+        "data_quality_audit": data_quality_audit,
+        "pit_constituency_audit": pit_meta,
         "model_configuration": {
             "target_mode": target_mode,
             "target_column": target_column,
-            "ridge_alpha": ridge_alpha,
+            "horizon_sessions": horizon,
+            "ridge_alpha": selected_alpha,
+            "entry_edge_buffer_pct": selected_buffer,
+            "inner_cv_trials": combined_trials,
             "feature_count": len(SWING_FEATURE_COLUMNS),
             "ensemble": ensemble,
             "model_family": model_family,
             "regime_throttling": regime_throttling,
             "inverse_volatility": inverse_volatility,
+            "sizing_mode": sizing_mode if inverse_volatility else "equal",
+            "turnover_hysteresis_pct": float(turnover_hysteresis_pct),
+            "fallback_mode": fallback_mode,
             "total_allocation_pct": float(total_allocation_pct),
+            "initial_capital_inr": float(initial_capital),
+            "stcg_tax_rate_pct": stcg_rate_pct,
         },
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "data_through": latest_dt.isoformat() if pd.notna(latest_dt) else None,
@@ -874,14 +1806,22 @@ def train_and_evaluate_swing_alpha(
         "training_symbols_count": int(full_train["symbol"].nunique()),
         "symbols_count": int(clean["symbol"].nunique()),
         "strategy_rules": {
-            "holding_horizon_sessions": SWING_HORIZON_SESSIONS,
+            "holding_horizon_sessions": horizon,
             "rebalance_step_sessions": SWING_REBALANCE_STEP,
+            "max_positions_concurrent": SWING_MAX_POSITIONS,
             "max_positions_per_tranche": SWING_MAX_POSITIONS,
             "max_per_sector": SWING_MAX_PER_SECTOR,
+            "max_position_pct": SWING_MAX_POSITION_PCT,
             "total_deployed_pct": float(total_allocation_pct),
+            "hard_stop_pct": SWING_HARD_STOP_PCT,
+            "trailing_arm_pct": SWING_TRAILING_ARM_PCT,
+            "trailing_lock_pct": SWING_TRAILING_LOCK_PCT,
+            "execution_fill": "next_session_open_plus_5bps",
+            "cost_model": "rupee_cnc_delivery_brokerage_dp_23_60_statutory_and_20pct_stcg",
             "delivery_round_trip_cost_pct": SWING_DELIVERY_RT_COST_PCT,
             "regime_throttling": regime_throttling,
             "inverse_volatility_sizing": inverse_volatility,
+            "sizing_mode": sizing_mode if inverse_volatility else "equal",
             "product": "D",
         },
         "swing_oos_ready": bool(all(gates.values())),
@@ -890,18 +1830,35 @@ def train_and_evaluate_swing_alpha(
             "folds_evaluated": len(dev_folds) + 1,
             "folds_profitable": int(sum(1 for p in all_fold_profits if p > 0)),
             "combined_net_profit": combined_net,
-            "combined_benchmark_profit": combined_bench,
-            "combined_outperformance_vs_benchmark": round(float(combined_net - combined_bench), 2),
+            "combined_benchmark_profit": combined_ew_bench,
+            "combined_nifty50_buy_hold_profit": combined_nifty_bench,
+            "combined_outperformance_vs_benchmark": round(float(combined_net - combined_ew_bench), 2),
+            "combined_outperformance_vs_nifty50": round(float(combined_net - combined_nifty_bench), 2),
             "combined_profit_factor": combined_pf,
             "worst_fold_max_drawdown_pct": worst_dd_pct,
             "mean_daily_spearman_ic": round(float(np.mean([*all_ics, holdout_res["mean_daily_spearman_ic"]])), 4),
             "combined_excess_alpha_95pct_ci_pct": excess_ci,
             "combined_period_pnl_95pct_ci": period_ci,
+            "deflated_sharpe_ratio": dsr_result["deflated_sharpe_ratio"],
+            "dsr_probability": dsr_result["dsr_probability"],
+            "observed_sharpe_annual": dsr_result["observed_sharpe_annual"],
+            "expected_max_null_sharpe_annual": dsr_result["expected_max_null_sharpe_annual"],
+            "minimum_viable_capital_inr": min_viable_capital,
+            "cpcv_median_sharpe": cpcv_summary.get("median_path_sharpe"),
+            "cpcv_pbo": cpcv_summary.get("probability_backtest_overfitting"),
+            "psi_max_drift": psi_feature_drift.get("max_psi"),
         },
         "dev_folds": dev_folds,
         "blind_holdout": holdout_res,
+        "capital_sensitivity": capital_sensitivity,
+        "horizon_sensitivity": horizon_sensitivity,
+        "model_comparison": model_comparison,
+        "cpcv_summary": cpcv_summary,
+        "psi_feature_drift": psi_feature_drift,
         "top_ridge_coefficients": coefs,
     }
+
+    log_experiment_run("swing_alpha_eval", exp_cfg, report["summary"], tags={"holdout_policy": holdout_policy})
 
     if save_artifacts:
         SWING_MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -910,6 +1867,7 @@ def train_and_evaluate_swing_alpha(
         joblib.dump(
             {
                 "model": final_model,
+                "meta_model": meta_model_prod,
                 "schema_version": SWING_SCHEMA_VERSION,
                 "feature_cols": SWING_FEATURE_COLUMNS,
                 "model_configuration": report["model_configuration"],
@@ -937,6 +1895,9 @@ def get_swing_status() -> dict[str, Any]:
             "swing_oos_ready": bool(report.get("swing_oos_ready", False)),
             "schema_version": report.get("schema_version"),
             "architecture": report.get("architecture"),
+            "holdout_policy": report.get("holdout_policy"),
+            "data_quality_audit": report.get("data_quality_audit"),
+            "pit_constituency_audit": report.get("pit_constituency_audit"),
             "data_through": report.get("data_through"),
             "symbols_count": report.get("symbols_count"),
             "model_configuration": report.get("model_configuration"),
@@ -944,6 +1905,11 @@ def get_swing_status() -> dict[str, Any]:
             "summary": report.get("summary"),
             "dev_folds": report.get("dev_folds", []),
             "blind_holdout": report.get("blind_holdout"),
+            "capital_sensitivity": report.get("capital_sensitivity", []),
+            "horizon_sensitivity": report.get("horizon_sensitivity", {}),
+            "model_comparison": report.get("model_comparison", {}),
+            "cpcv_summary": report.get("cpcv_summary", {}),
+            "psi_feature_drift": report.get("psi_feature_drift", {}),
             "gates": report.get("gates"),
             "top_ridge_coefficients": report.get("top_ridge_coefficients", {}),
         }
@@ -961,9 +1927,7 @@ def score_latest_swing_universe(
     capital: float = 50_000.0,
     total_allocation_pct: float = SWING_PRODUCTION_ALLOCATION_PCT,
 ) -> dict[str, Any]:
-    """Score the NIFTY-50 universe for today's 15-day CNC swing rebalance tranche."""
-    from trading.bot_engine import SYMBOL_SECTORS
-
+    """Score the NIFTY-50 universe for today's CNC swing rebalance tranche with rupee cost checks."""
     if not SWING_MODEL_PATH.is_file():
         return {"status": "not_trained", "recommendations": [], "all_ranked": []}
 
@@ -974,8 +1938,9 @@ def score_latest_swing_universe(
         try:
             from intelligence.online_learner import online_learner as _ol
 
-            online_learner = _ol
-            learner_ts = str(_ol.get_summary().get("updated_at") or "")
+            if getattr(_ol, "enabled", False):
+                online_learner = _ol
+                learner_ts = str(_ol.get_summary().get("updated_at") or "")
         except Exception:
             online_learner = None
         try:
@@ -1031,8 +1996,11 @@ def score_latest_swing_universe(
         bundle = joblib.load(SWING_MODEL_PATH)
         model = bundle["model"]
         feat_cols = bundle["feature_cols"]
+        model_cfg = bundle.get("model_configuration") or {}
+        horizon_s = int(model_cfg.get("horizon_sessions") or SWING_HORIZON_SESSIONS)
+        edge_buf = float(model_cfg.get("entry_edge_buffer_pct", SWING_MIN_EDGE_BUFFER_PCT))
         eligible_set = {str(s).upper() for s in (bundle.get("eligible_symbols") or [])}
-        panel = build_swing_panel(historical_data, include_targets=False)
+        panel = build_swing_panel(historical_data, include_targets=False, horizon_sessions=horizon_s)
         latest_rows = (
             panel.dropna(subset=feat_cols)
             .sort_values("dt")
@@ -1043,7 +2011,6 @@ def score_latest_swing_universe(
         if latest_rows.empty:
             return {"status": "insufficient_history", "recommendations": [], "all_ranked": []}
 
-        # Keep only symbols on the latest session date and avoid duplicate ZOMATO/ETERNAL ISIN
         latest_dt = latest_rows["dt"].max()
         latest_rows = latest_rows[latest_rows["dt"] == latest_dt].copy()
         present_syms = {str(s).upper() for s in latest_rows["symbol"]}
@@ -1053,8 +2020,15 @@ def score_latest_swing_universe(
             eligible_set = set()
 
         latest_rows["pred_15d"] = model.predict(latest_rows[feat_cols])
+        meta_model = bundle.get("meta_model")
+        if meta_model is not None and hasattr(meta_model, "predict_proba"):
+            try:
+                latest_rows["meta_prob"] = meta_model.predict_proba(latest_rows, latest_rows["pred_15d"].to_numpy(float))
+            except Exception:
+                latest_rows["meta_prob"] = 1.0
+        else:
+            latest_rows["meta_prob"] = 1.0
 
-        # Blend with PyTorch TemporalAlphaPatchNet + Online Mistake Learner when active
         w_swing, w_deep = online_learner.get_ensemble_weights() if online_learner else (1.0, 0.0)
         eff_preds: list[float] = []
         raw_deep_vals: list[float | None] = []
@@ -1115,12 +2089,21 @@ def score_latest_swing_universe(
         latest_rows["size_multiplier"] = size_mults
         latest_rows = latest_rows.sort_values("pred_15d", ascending=False).reset_index(drop=True)
 
-        n_tranches = SWING_HORIZON_SESSIONS // SWING_REBALANCE_STEP
-        tranche_slot_pct = (float(total_allocation_pct) / SWING_MAX_POSITIONS) / max(n_tranches, 1)
-        tranche_budget = capital * (tranche_slot_pct / 100.0)
+        med_addv = float(latest_rows["addv_20_inr"].median()) if "addv_20_inr" in latest_rows.columns else 0.0
+        min_addv_req = SWING_MIN_ADDV_INR if med_addv >= 1e8 else 0.0
+
+        # Target per-position rupee allocation across diversified concurrent slots
+        nominal_slot_pct = float(total_allocation_pct) / max(1, SWING_MAX_POSITIONS)
+        nominal_slot_pct = min(nominal_slot_pct, SWING_MAX_POSITION_PCT)
+        base_budget = float(capital) * (nominal_slot_pct / 100.0)
+
+        from intelligence.indian_factors import get_symbol_factor_profile
 
         recommendations: list[dict[str, Any]] = []
         skipped_unaffordable: list[dict[str, Any]] = []
+        skipped_cost_hurdle: list[dict[str, Any]] = []
+        skipped_liquidity: list[dict[str, Any]] = []
+        skipped_risk_veto: list[dict[str, Any]] = []
         all_ranked: list[dict[str, Any]] = []
         sec_counts: dict[str, int] = {}
 
@@ -1131,31 +2114,55 @@ def score_latest_swing_universe(
                 continue
             spark_map[s_up] = [round(float(c["close"]), 2) for c in candles[-15:]]
 
+        # Inverse-volatility median anchor for live relative weighting
+        med_vol = float(latest_rows["vol_20"].median()) if len(latest_rows) else 1.5
+        med_vol = max(med_vol, 0.5)
+
         for rank_idx, row in latest_rows.iterrows():
             sym = str(row["symbol"])
             sym_u = sym.upper()
             pred_pct = round(float(row["pred_15d"]), 3)
             close_px = round(float(row["close"]), 2)
             sector = str(row["sector"])
-            net_after_cost = round(pred_pct - SWING_DELIVERY_RT_COST_PCT, 3)
+            vol_20 = max(float(row["vol_20"]), 0.5)
+            addv_inr = float(row.get("addv_20_inr", 0.0) or 0.0)
+            vol_mult = float(np.clip(med_vol / vol_20, 0.5, 1.5))
+            eff_budget = min(base_budget * vol_mult * float(row["size_multiplier"]), float(capital) * (SWING_MAX_POSITION_PCT / 100.0))
+            if min_addv_req > 0 and addv_inr > 0:
+                eff_budget = min(eff_budget, addv_inr * SWING_MAX_ADDV_PARTICIPATION)
+
+            qty = int(eff_budget / close_px) if close_px > 0 else 0
+            actual_notional = qty * close_px if qty > 0 else eff_budget
+            rt_cost = compute_swing_trade_cost_inr(actual_notional)
+            cost_pct = float(rt_cost["total_cost_pct"]) if actual_notional > 0 else 100.0
+            net_after_cost = round(pred_pct - cost_pct, 3)
+            clears_rupee_cost = bool(pred_pct >= (cost_pct + edge_buf))
+            is_liquid = bool(min_addv_req <= 0 or addv_inr >= min_addv_req)
             is_core = (not eligible_set) or (sym_u in eligible_set)
             vetoed_by_learner = bool(row["cooldown_veto"])
-            overextended = bool(
-                float(row["rsi14"]) > SWING_MAX_ENTRY_RSI
-                or float(row.get("sma20_dist", 0.0)) > SWING_MAX_SMA20_DIST_PCT
-            )
+            meta_p = round(float(row.get("meta_prob", 1.0)), 3)
+            factor_prof = get_symbol_factor_profile(sym_u, as_of_date=latest_dt.date(), allow_network=False)
+            fund_info = factor_prof.get("fundamentals") or {}
+            cal_info = factor_prof.get("calendar") or {}
+            nse_info = factor_prof.get("nse_microstructure") or {}
+            risk_veto = bool(factor_prof.get("entry_risk_veto", False))
+            risk_reasons = list(factor_prof.get("entry_risk_reasons") or [])
 
             entry = {
                 "rank": rank_idx + 1,
                 "symbol": sym,
                 "sector": sector,
                 "core_eligible": is_core,
-                "direction": "LONG" if (pred_pct >= SWING_CONVICTION_ENTRY_PCT and not vetoed_by_learner and not overextended) else "NO_TRADE",
+                "direction": "LONG" if (clears_rupee_cost and is_liquid and not vetoed_by_learner and not risk_veto and meta_p >= 0.45) else "NO_TRADE",
                 "product": "D",
-                "horizon_sessions": SWING_HORIZON_SESSIONS,
+                "horizon_sessions": horizon_s,
                 "last_close": close_px,
                 "predicted_15d_gross_pct": pred_pct,
                 "predicted_15d_net_pct": net_after_cost,
+                "meta_win_probability": meta_p,
+                "estimated_rt_cost_inr": rt_cost["total_cost_inr"],
+                "estimated_rt_cost_pct": round(cost_pct, 3),
+                "addv_20_cr": round(addv_inr / 1e7, 2),
                 "base_ensemble_gross_pct": round(float(row["base_pred_15d"]), 3),
                 "deep_pred_15d_pct": round(float(row["deep_pred_15d"]), 3) if pd.notna(row["deep_pred_15d"]) else None,
                 "online_adjustment_pct": round(float(row["online_adj_pct"]), 3),
@@ -1164,7 +2171,23 @@ def score_latest_swing_universe(
                 "conformal_width_90_pct": float(row["conf_width_90"]) if pd.notna(row["conf_width_90"]) else None,
                 "uncertainty_abstain": bool(row["uncertainty_abstain"]),
                 "cooldown_veto": vetoed_by_learner,
-                "overextended_guard": overextended,
+                "entry_risk_veto": risk_veto,
+                "entry_risk_reasons": risk_reasons,
+                "quality_score": fund_info.get("quality_score"),
+                "value_score": fund_info.get("value_score"),
+                "roe_pct": fund_info.get("roe_pct"),
+                "debt_to_equity": fund_info.get("debt_to_equity"),
+                "delivery_pct": nse_info.get("delivery_pct"),
+                "bulk_block_net_qty": nse_info.get("bulk_block_net_qty"),
+                "stock_pcr": nse_info.get("stock_pcr"),
+                "rollover_pct": nse_info.get("rollover_pct"),
+                "promoter_pledge_pct": nse_info.get("promoter_pledge_pct"),
+                "earnings_blackout": bool(cal_info.get("earnings_blackout", False)),
+                "next_earnings_date": cal_info.get("next_earnings_date"),
+                "post_earnings_drift_signal": cal_info.get("post_earnings_drift_signal", 0.0),
+                "sector_relative_20d_pct": factor_prof.get("sector_relative_20d_pct"),
+                "fii_net_cr": factor_prof.get("fii_net_cr"),
+                "dii_net_cr": factor_prof.get("dii_net_cr"),
                 "rsi14": round(float(row["rsi14"]), 1),
                 "sharpe_20": round(float(row["sharpe_20"]), 2),
                 "sma200_dist_pct": round(float(row["sma200_dist"]), 2),
@@ -1176,31 +2199,34 @@ def score_latest_swing_universe(
             }
             all_ranked.append(entry)
 
-            if (
-                is_core
-                and not vetoed_by_learner
-                and not overextended
-                and not bool(row["uncertainty_abstain"])
-                and pred_pct >= SWING_CONVICTION_ENTRY_PCT
-                and sec_counts.get(sector, 0) < SWING_MAX_PER_SECTOR
-                and len(recommendations) < SWING_MAX_POSITIONS
-            ):
-                eff_budget = tranche_budget * float(row["size_multiplier"])
-                qty = int(eff_budget / close_px) if close_px > 0 else 0
-                # NSE equities require >= 1 integer share; allow 1 share when it respects the 10% single-name cap.
-                if qty == 0 and 0 < close_px <= capital * 0.10:
-                    qty = 1
-                if qty <= 0:
-                    skipped_unaffordable.append({
-                        **entry,
-                        "reason": f"1 share Rs.{close_px:.2f} exceeds 10% position cap (Rs.{capital * 0.10:.0f})",
-                    })
-                    continue
+            if not is_core or vetoed_by_learner or bool(row["uncertainty_abstain"]):
+                continue
+            if risk_veto:
+                skipped_risk_veto.append({**entry, "reason": "; ".join(risk_reasons) or "Governance/Earnings risk veto"})
+                continue
+            if meta_p < 0.45:
+                continue
+            if not is_liquid:
+                skipped_liquidity.append({**entry, "reason": f"ADDV Rs.{addv_inr/1e7:.2f}Cr below Rs.{min_addv_req/1e7:.1f}Cr floor"})
+                continue
+            if qty <= 0:
+                skipped_unaffordable.append({
+                    **entry,
+                    "reason": f"1 share Rs.{close_px:.2f} exceeds {SWING_MAX_POSITION_PCT:.0f}% position cap / slot budget Rs.{eff_budget:.0f}",
+                })
+                continue
+            if not clears_rupee_cost:
+                skipped_cost_hurdle.append({
+                    **entry,
+                    "reason": f"Predicted +{pred_pct:.2f}% < rupee cost {cost_pct:.2f}% (Rs.{rt_cost['total_cost_inr']:.1f}) + buffer {edge_buf:.2f}%",
+                })
+                continue
+            if sec_counts.get(sector, 0) < SWING_MAX_PER_SECTOR and len(recommendations) < SWING_MAX_POSITIONS:
                 recommendations.append(
                     {
                         **entry,
-                        "suggested_tranche_pct": round(tranche_slot_pct, 2),
-                        "suggested_budget_inr": round(eff_budget, 2),
+                        "suggested_tranche_pct": round((actual_notional / max(float(capital), 1.0)) * 100.0, 2),
+                        "suggested_budget_inr": round(actual_notional, 2),
                         "suggested_qty": qty,
                     }
                 )
@@ -1215,10 +2241,13 @@ def score_latest_swing_universe(
             "nifty_above_sma200": bool(float(latest_rows["mkt_above_sma200"].iloc[0]) >= 0.5),
             "nifty_above_sma50": bool(float(latest_rows["mkt_above_sma50"].iloc[0]) >= 0.5),
             "capital": float(capital),
-            "tranche_slot_pct": round(tranche_slot_pct, 2),
+            "tranche_slot_pct": round(nominal_slot_pct, 2),
             "ensemble_weights": {"swing_ensemble": w_swing, "deep_pytorch": w_deep},
             "recommendations": recommendations,
             "skipped_unaffordable": skipped_unaffordable,
+            "skipped_cost_hurdle": skipped_cost_hurdle,
+            "skipped_liquidity": skipped_liquidity,
+            "skipped_risk_veto": skipped_risk_veto,
             "all_ranked": all_ranked,
         }
         if use_cache and cache_key is not None:
@@ -1337,9 +2366,11 @@ def resolve_swing_paper_tranche(
             pnl = float(realized_pnls[sym])
             net_pct = (pnl / max(1.0, budget) * 100.0)
         else:
-            raw_pct = (ep - entry) / entry * 100.0
-            net_pct = raw_pct - SWING_DELIVERY_RT_COST_PCT
-            pnl = budget * net_pct / 100.0
+            sell_notional = ep * qty
+            cost_info = compute_swing_trade_cost_inr(budget, sell_notional)
+            gross_pnl = (ep - entry) * qty
+            pnl = gross_pnl - float(cost_info["total_cost_inr"])
+            net_pct = pnl / max(1.0, budget) * 100.0
         pos["exit_close"] = round(ep, 4)
         pos["realized_pct"] = round(net_pct, 4)
         pos["realized_pnl_inr"] = round(pnl, 2)

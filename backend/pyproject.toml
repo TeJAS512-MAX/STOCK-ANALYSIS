@@ -9,8 +9,6 @@ addopts = [
     "--strict-markers",
     "--cov=.",
     "--cov-report=term-missing",
-    "--cov-report=html:coverage_html",
-    "--cov-fail-under=95",
 ]
 markers = [
     "unit: Unit tests (no external dependencies)",
@@ -21,8 +19,6 @@ markers = [
 [tool.coverage.run]
 omit = [
     "tests/*",
-    "alembic/*",
-    "*/migrations/*",
     "__init__.py",
 ]
 

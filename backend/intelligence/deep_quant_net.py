@@ -157,124 +157,6 @@ class CrossSectionalICQuantileLoss(nn.Module):
         return self.ic_weight * ic_loss + self.pinball_weight * pinball + self.huber_weight * huber
 
 
-class DeepIntradayResNet(nn.Module):
-    """PyTorch Gated Residual Neural Network with LayerNorm + SiLU for 23-feature intraday probability."""
-
-    def __init__(self, n_features: int, hidden: int = 128, dropout: float = 0.25) -> None:
-        super().__init__()
-        self.in_proj = nn.Sequential(
-            nn.Linear(n_features, hidden),
-            nn.LayerNorm(hidden),
-            nn.SiLU(),
-            nn.Dropout(dropout),
-        )
-        self.block1 = nn.Sequential(
-            nn.Linear(hidden, hidden),
-            nn.LayerNorm(hidden),
-            nn.SiLU(),
-            nn.Dropout(dropout),
-            nn.Linear(hidden, hidden),
-        )
-        self.block2 = nn.Sequential(
-            nn.Linear(hidden, hidden),
-            nn.LayerNorm(hidden),
-            nn.SiLU(),
-            nn.Dropout(dropout),
-            nn.Linear(hidden, hidden),
-        )
-        self.head = nn.Sequential(
-            nn.LayerNorm(hidden),
-            nn.SiLU(),
-            nn.Linear(hidden, 1),
-        )
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        h = self.in_proj(x)
-        h = h + 0.5 * self.block1(h)
-        h = h + 0.5 * self.block2(h)
-        return self.head(h).squeeze(-1)
-
-
-class SklearnDeepIntradayClassifier:
-    """Scikit-learn compatible PyTorch Gated ResNet classifier for intraday setup quality."""
-
-    def __init__(self, epochs: int = 12, batch_size: int = 1024, lr: float = 2e-3, hidden: int = 128, pos_weight: float = 1.0, seed: int = 42) -> None:
-        self.epochs = epochs
-        self.batch_size = batch_size
-        self.lr = lr
-        self.hidden = hidden
-        self.pos_weight = pos_weight
-        self.seed = seed
-        self.n_jobs = 1
-        self.n_features_ = 0
-        self.state_dict_: dict[str, Any] | None = None
-
-    def fit(self, X: Any, y: Any) -> "SklearnDeepIntradayClassifier":
-        torch.manual_seed(self.seed)
-        arr_x = np.asarray(X, dtype=np.float32)
-        arr_y = np.asarray(y, dtype=np.float32)
-        self.n_features_ = arr_x.shape[1]
-        _configure_torch_threads(train=True)
-        model = DeepIntradayResNet(n_features=self.n_features_, hidden=self.hidden)
-        pw = torch.tensor([float(max(0.5, min(3.0, self.pos_weight)))], dtype=torch.float32)
-        loss_fn = nn.BCEWithLogitsLoss(pos_weight=pw)
-        opt = torch.optim.AdamW(model.parameters(), lr=self.lr, weight_decay=1e-2)
-        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, self.epochs))
-        xt = torch.from_numpy(arr_x)
-        yt = torch.from_numpy(arr_y)
-        n = len(arr_x)
-        rng = np.random.default_rng(self.seed)
-        model.train()
-        for _ in range(self.epochs):
-            perm = rng.permutation(n)
-            for start in range(0, n, self.batch_size):
-                idx = perm[start : start + self.batch_size]
-                if len(idx) < 4:
-                    continue
-                opt.zero_grad(set_to_none=True)
-                logits = model(xt[idx])
-                loss = loss_fn(logits, yt[idx])
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-                opt.step()
-            sched.step()
-        model.eval()
-        self.state_dict_ = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-        self._cached_net = model
-        return self
-
-    def _get_net(self) -> DeepIntradayResNet:
-        net = getattr(self, "_cached_net", None)
-        if net is None:
-            net = DeepIntradayResNet(n_features=self.n_features_, hidden=self.hidden)
-            if self.state_dict_ is not None:
-                net.load_state_dict(self.state_dict_)
-            net.eval()
-            self._cached_net = net
-        return net
-
-    def predict_proba(self, X: Any) -> np.ndarray:
-        _configure_torch_threads(train=False)
-        net = self._get_net()
-        arr_x = np.asarray(X, dtype=np.float32)
-        probs = []
-        with torch.no_grad():
-            for start in range(0, len(arr_x), 4096):
-                logits = net(torch.from_numpy(arr_x[start : start + 4096]))
-                probs.append(torch.sigmoid(logits).cpu().numpy())
-        p1 = np.concatenate(probs) if probs else np.empty((0,), dtype=np.float32)
-        return np.column_stack([1.0 - p1, p1])
-
-    def __getstate__(self) -> dict[str, Any]:
-        st = self.__dict__.copy()
-        st.pop("_cached_net", None)
-        return st
-
-    def __setstate__(self, state: dict[str, Any]) -> None:
-        self.__dict__.update(state)
-        self._cached_net = None
-
-
 def _configure_torch_threads(train: bool = True) -> None:
     try:
         if train:
@@ -307,7 +189,13 @@ def build_swing_sequence_dataset(
         win = sliding_window_view(arr, (seq_len, len(SEQ_FEATURE_COLS)))[:, 0, :, :]  # [M, seq_len, C]
         seqs.append(np.ascontiguousarray(win, dtype=np.float32))
         tail_df = grp_clean.iloc[seq_len - 1 :].reset_index(drop=True)
-        meta_rows.append(tail_df[["dt", "symbol", "sector", "close", "vol_20", "mkt_above_sma200", "mkt_vol_20", *(["fwd_15d", "fwd_15d_excess"] if include_targets and "fwd_15d" in tail_df.columns else [])]])
+        extra_meta = [c for c in ("open", "high", "low", "addv_20_inr", "rsi14", "sma20_dist") if c in tail_df.columns]
+        meta_cols = [
+            "dt", "symbol", "sector", "close", "vol_20", "mkt_above_sma200", "mkt_vol_20",
+            *extra_meta,
+            *(["fwd_15d", "fwd_15d_excess"] if include_targets and "fwd_15d" in tail_df.columns else []),
+        ]
+        meta_rows.append(tail_df[meta_cols])
         if include_targets:
             targets.append(tail_df["fwd_15d"].clip(-25.0, 25.0).to_numpy(dtype=np.float32))
 
@@ -418,29 +306,67 @@ def train_and_evaluate_deep_swing_net(
     *,
     initial_capital: float = 50_000.0,
     holdout_sessions: int = 250,
+    holdout_start_date: str | None = "2026-01-01",
     epochs: int = 18,
     save_artifacts: bool = True,
     total_allocation_pct: float = 75.0,
 ) -> dict[str, Any]:
-    """Train TemporalAlphaPatchNet with purged split conformal calibration and full blind holdout audit."""
+    """Train TemporalAlphaPatchNet on PIT constituents against immutable 2026 holdout & compare head-to-head vs Ridge."""
+    from backtesting.historical_constituents import (
+        NIFTY50_CONSTITUENT_WINDOWS,
+        fetch_missing_pit_constituents,
+        is_pit_constituent,
+    )
+    from backtesting.metrics import deflated_sharpe_ratio
+    from core.config import get_settings
     from intelligence.swing_alpha import (
-        SWING_DELIVERY_RT_COST_PCT,
+        SWING_FEATURE_COLUMNS,
+        SWING_MIN_EDGE_BUFFER_PCT,
         SWING_PURGE_SESSIONS,
+        SWING_RIDGE_ALPHA,
+        _fit_swing_model,
         _simulate_swing_partition_all_offsets,
         build_swing_panel,
     )
 
+    stcg_rate_pct = float(getattr(get_settings(), "stcg_tax_rate_pct", 20.0))
     if "ETERNAL" in historical_data and "ZOMATO" in historical_data:
         historical_data = {k: v for k, v in historical_data.items() if k != "ZOMATO"}
 
+    eval_syms = {s.upper() for s in historical_data if s.upper() != "NIFTY50"}
+    apply_pit = len(eval_syms & set(NIFTY50_CONSTITUENT_WINDOWS)) >= 15
+    if apply_pit:
+        historical_data, _ = fetch_missing_pit_constituents(historical_data, allow_network=False)
+
     panel = build_swing_panel(historical_data, include_targets=True)
+    if apply_pit and not panel.empty:
+        panel = panel.loc[[is_pit_constituent(s, d) for s, d in zip(panel["symbol"], panel["dt"])]].copy()
+
     X_seq, y_all, meta = build_swing_sequence_dataset(panel, seq_len=SEQ_LOOKBACK, include_targets=True)
     all_dates = sorted(meta["dt"].unique())
-    if len(all_dates) < holdout_sessions + 400:
-        raise ValueError(f"Insufficient sequence sessions ({len(all_dates)}) for deep model.")
+    use_cal_lock = False
+    if holdout_start_date and all_dates:
+        lock_ts = pd.Timestamp(holdout_start_date)
+        sample_tz = getattr(pd.Timestamp(all_dates[0]), "tzinfo", None)
+        if sample_tz is not None and lock_ts.tzinfo is None:
+            lock_ts = lock_ts.tz_localize(sample_tz)
+        elif sample_tz is None and lock_ts.tzinfo is not None:
+            lock_ts = lock_ts.tz_localize(None)
+        if sum(1 for d in all_dates if d >= lock_ts) >= 40 and sum(1 for d in all_dates if d < lock_ts) >= 400:
+            use_cal_lock = True
 
-    holdout_start = all_dates[-holdout_sessions]
-    train_cutoff = all_dates[-holdout_sessions - SWING_PURGE_SESSIONS]
+    if use_cal_lock:
+        pre_dates = [d for d in all_dates if d < lock_ts]
+        holdout_start = [d for d in all_dates if d >= lock_ts][0]
+        train_cutoff = pre_dates[-min(len(pre_dates), SWING_PURGE_SESSIONS)]
+        holdout_policy = f"immutable_calendar_lock>={holdout_start_date}"
+    else:
+        if len(all_dates) < holdout_sessions + 400:
+            raise ValueError(f"Insufficient sequence sessions ({len(all_dates)}) for deep model.")
+        holdout_start = all_dates[-holdout_sessions]
+        train_cutoff = all_dates[-holdout_sessions - SWING_PURGE_SESSIONS]
+        holdout_policy = f"trailing_{holdout_sessions}_sessions"
+
     # Reserve final 180 dev sessions (purged before holdout) exclusively for Split Conformal calibration!
     cal_dates = [d for d in all_dates if d <= train_cutoff][-180:]
     cal_start = cal_dates[0]
@@ -466,7 +392,6 @@ def train_and_evaluate_deep_swing_net(
     )
     cal_preds = _predict_quantiles(ho_model, X_seq[cal_mask], ho_mean, ho_std)
     cal_y = y_all[cal_mask]
-    # Split Conformal 90% finite-sample residual score (alpha = 0.10) with small regime-shift safety cushion
     cal_scores = np.maximum(cal_preds[:, 0] - cal_y, cal_y - cal_preds[:, 2])
     n_cal = len(cal_scores)
     q_level = min(1.0, np.ceil((n_cal + 1) * 0.90) / max(1, n_cal))
@@ -487,23 +412,64 @@ def train_and_evaluate_deep_swing_net(
         ho_df,
         initial_capital=initial_capital,
         target_column="fwd_15d",
-        entry_threshold=SWING_DELIVERY_RT_COST_PCT,
-        max_entry_rsi=75.0,
-        max_sma20_dist_pct=10.0,
+        entry_threshold=SWING_MIN_EDGE_BUFFER_PCT,
+        inverse_volatility=True,
         total_allocation_pct=total_allocation_pct,
+        stcg_tax_rate_pct=stcg_rate_pct,
     )
     bench_res = _simulate_swing_partition_all_offsets(
         ho_df,
         initial_capital=initial_capital,
         equal_weight_benchmark=True,
         total_allocation_pct=total_allocation_pct,
+        stcg_tax_rate_pct=stcg_rate_pct,
     )
+    deep_daily_rets = sim_res.pop("_daily_returns", [])
     sim_res.pop("_excess_alpha", None)
     sim_res.pop("_period_pnls", None)
     sim_res.pop("_trade_pnls", None)
+    bench_res.pop("_daily_returns", None)
     bench_res.pop("_excess_alpha", None)
     bench_res.pop("_period_pnls", None)
     bench_res.pop("_trade_pnls", None)
+
+    dsr_res = deflated_sharpe_ratio(deep_daily_rets, n_trials=max(1, epochs), periods_per_year=252.0)
+
+    # Head-to-head Ridge baseline over identical split & cost model
+    ridge_vs_deep: dict[str, Any] = {}
+    try:
+        panel_clean = panel.dropna(subset=[*SWING_FEATURE_COLUMNS, "fwd_15d"]).copy()
+        r_tr = panel_clean[panel_clean["dt"] <= train_cutoff]
+        r_te = panel_clean[panel_clean["dt"] >= holdout_start].copy()
+        if len(r_tr) >= 100 and not r_te.empty:
+            r_mdl = _fit_swing_model(r_tr, "fwd_15d", SWING_RIDGE_ALPHA, ensemble=False, model_family="default")
+            r_te["pred_15d"] = r_mdl.predict(r_te[SWING_FEATURE_COLUMNS])
+            r_sim = _simulate_swing_partition_all_offsets(
+                r_te,
+                initial_capital=initial_capital,
+                target_column="fwd_15d",
+                entry_threshold=SWING_MIN_EDGE_BUFFER_PCT,
+                inverse_volatility=True,
+                total_allocation_pct=total_allocation_pct,
+                stcg_tax_rate_pct=stcg_rate_pct,
+            )
+            r_sim.pop("_daily_returns", None)
+            r_sim.pop("_excess_alpha", None)
+            r_sim.pop("_period_pnls", None)
+            r_sim.pop("_trade_pnls", None)
+            ridge_vs_deep = {
+                "ridge_net_profit": r_sim["mean_net_profit"],
+                "ridge_return_pct": r_sim["return_pct"],
+                "ridge_sharpe": r_sim["sharpe_ratio"],
+                "ridge_ic": r_sim["mean_daily_spearman_ic"],
+                "deep_net_profit": sim_res["mean_net_profit"],
+                "deep_return_pct": sim_res["return_pct"],
+                "deep_sharpe": sim_res["sharpe_ratio"],
+                "deep_ic": sim_res["mean_daily_spearman_ic"],
+                "deep_beats_ridge": bool(sim_res["mean_net_profit"] > r_sim["mean_net_profit"]),
+            }
+    except Exception:
+        ridge_vs_deep = {}
 
     # Fit production PyTorch artifact across full non-overlapping history reserving recent 180 sessions for fresh Conformal calibration
     prod_cal_dates = all_dates[-180:]
@@ -526,6 +492,8 @@ def train_and_evaluate_deep_swing_net(
     report = {
         "architecture": "PyTorch TemporalAlphaPatchNet (RevIN + Causal Multi-Scale Conv1D + MultiheadAttention + ICQuantileLoss + Split Conformal)",
         "torch_version": torch.__version__,
+        "holdout_policy": holdout_policy,
+        "pit_constituents_enabled": apply_pit,
         "seq_lookback": SEQ_LOOKBACK,
         "feature_cols": list(SEQ_FEATURE_COLS),
         "symbols_count": int(meta["symbol"].nunique()),
@@ -544,7 +512,10 @@ def train_and_evaluate_deep_swing_net(
         "blind_holdout": {
             **sim_res,
             "benchmark_equal_weight_profit": bench_res["mean_net_profit"],
+            "deflated_sharpe_ratio": dsr_res["deflated_sharpe_ratio"],
+            "dsr_probability": dsr_res["dsr_probability"],
         },
+        "deep_vs_ridge_comparison": ridge_vs_deep,
         "passed_blind_holdout": bool(sim_res["mean_net_profit"] > 0 and sim_res["min_offset_net_profit"] > 0),
     }
 

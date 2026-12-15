@@ -60,11 +60,11 @@ class ActiveSensorSwarm:
                 raw_input=query
             )
 
-        # 2. Wormhole activation
-        if any(term in q for term in ["wormhole", "activate wormhole", "execute wormhole", "trigger wormhole", "apply solution", "bridge liquidity", "fix this"]):
+        # 2. Cash Bridge activation
+        if any(term in q for term in ["cash bridge", "activate bridge", "execute bridge", "apply solution", "bridge liquidity", "fix this"]):
             return SensorExtractionResult(
-                intent="ACTIVATE_WORMHOLE",
-                extracted_data={"action": "EXECUTE_CURRENT_WORMHOLE"},
+                intent="ACTIVATE_CASH_BRIDGE",
+                extracted_data={"action": "EXECUTE_CASH_BRIDGE"},
                 confidence=0.95,
                 raw_input=query
             )
@@ -105,8 +105,8 @@ class ActiveSensorSwarm:
                 raw_input=query
             )
 
-        # 7. Concept explanation ("what is gst accrual", "singularity kya hai", "wormhole kya hai")
-        if any(term in q for term in ["what is gst accrual", "explain gst", "accrual kya", "singularity kya", "wormhole kya", "samjhao", "explain", "meaning"]):
+        # 7. Concept explanation ("what is gst accrual", "gst shortfall")
+        if any(term in q for term in ["what is gst accrual", "explain gst", "accrual kya", "shortfall kya", "cash bridge", "samjhao", "explain", "meaning"]):
             return SensorExtractionResult(
                 intent="QUERY_EXPLANATION",
                 extracted_data={"topic": query},
@@ -125,7 +125,7 @@ class ActiveSensorSwarm:
 
         # 9. Health query intent
         # e.g., "How is my money?", "Paisa kaisa hai?", "Health check", "GST status"
-        if any(term in q for term in ["how is my money", "paisa kaisa", "kaisa chal raha", "health", "singularity", "gst", "status", "runway", "overview"]):
+        if any(term in q for term in ["how is my money", "paisa kaisa", "kaisa chal raha", "health", "shortfall", "gst", "status", "runway", "overview"]):
             return SensorExtractionResult(
                 intent="QUERY_HEALTH",
                 extracted_data={"focus": "ORGANISM_HEALTH"},

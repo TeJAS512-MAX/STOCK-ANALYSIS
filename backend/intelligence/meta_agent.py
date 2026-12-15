@@ -108,16 +108,7 @@ def snapshot_model_artifacts(
         "swing_15d_report.json",
         "deep_quant_swing.pt",
         "deep_quant_swing_report.json",
-        "microstructure_lgbm.joblib",
-        "microstructure_lstm.pt",
-        "microstructure_report.json",
-        "ml_model_ensemble_upstox_scaler.joblib",
-        "ml_model_ensemble_upstox_meta.json",
     ]
-    # Also snapshot intraday member estimators if present
-    for pfile in src_root.glob("ml_model_ensemble_upstox_*.joblib"):
-        if pfile.name not in candidate_files:
-            candidate_files.append(pfile.name)
 
     copied: list[str] = []
     for fname in candidate_files:
@@ -133,7 +124,7 @@ def snapshot_model_artifacts(
 
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     write_header = not csv_path.is_file()
-    row_agents = ",".join(agents or ["swing_15d", "pytorch_deep_quant", "microstructure_30m", "intraday_tribunal"])
+    row_agents = ",".join(agents or ["swing_quant", "pytorch_deep_quant"])
     m_json = json.dumps(metrics or {}, sort_keys=True)
     with csv_path.open("a", encoding="utf-8", newline="") as fh:
         writer = csv.writer(fh)
@@ -162,13 +153,10 @@ def evaluate_agent_drift(
     closed_trades: list[dict[str, Any]] | None = None,
     data_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Audit Swing 15d, PyTorch DeepQuant, Intraday 30m Tribunal, Monte Carlo Stress & live Sharpe."""
+    """Audit Swing Quant, PyTorch DeepQuant, Monte Carlo Stress & live Sharpe vs backtest expectation."""
     root = data_dir or DATA_DIR
     swing_rep = _load_json_safe(root / "swing_15d_report.json")
     deep_rep = _load_json_safe(root / "deep_quant_swing_report.json")
-    micro_rep = _load_json_safe(root / "microstructure_report.json")
-    intra_meta = _load_json_safe(root / "ml_model_ensemble_upstox_meta.json")
-    readiness = _load_json_safe(root / "system_readiness_report.json")
     stress_rep = _load_json_safe(root / "monte_carlo_stress_report.json")
 
     if closed_trades is None:
@@ -192,19 +180,34 @@ def evaluate_agent_drift(
         except Exception:
             pass
 
+    psi_drift = swing_rep.get("psi_feature_drift") or {}
+    psi_flagged = bool(psi_drift.get("drift_detected", False))
+    fwd_hit_rate: float | None = None
+    fwd_trades = 0
+    try:
+        from trading.forward_ledger import get_forward_ledger_summary
+        fwd_agg = (get_forward_ledger_summary() or {}).get("aggregate") or {}
+        fwd_trades = int(fwd_agg.get("resolved_trades") or 0)
+        if fwd_trades >= 8:
+            fwd_hit_rate = float(fwd_agg.get("win_rate_pct") or 0.0)
+    except Exception:
+        pass
+
     retrain_triggers: list[str] = []
     if live_7d["trades_count"] >= 5 and live_7d["rolling_sharpe"] is not None and live_7d["rolling_sharpe"] < MIN_LIVE_SHARPE:
         retrain_triggers.append(
             f"live_7d_sharpe_below_{MIN_LIVE_SHARPE} ({live_7d['rolling_sharpe']:.2f} over {live_7d['trades_count']} trades)"
         )
+    if psi_flagged:
+        retrain_triggers.append(f"psi_feature_drift_max={psi_drift.get('max_psi')}")
+    if fwd_hit_rate is not None and fwd_hit_rate < 40.0:
+        retrain_triggers.append(f"forward_hit_rate_low_{fwd_hit_rate:.1f}%_over_{fwd_trades}_trades")
     if not swing_rep.get("swing_oos_ready"):
         retrain_triggers.append("swing_oos_gates_failed")
     if swing_age_days is not None and swing_age_days > MAX_ARTIFACT_STALE_DAYS:
         retrain_triggers.append(f"swing_artifact_stale_{swing_age_days}d")
     if not deep_rep.get("passed_blind_holdout"):
         retrain_triggers.append("pytorch_deep_quant_holdout_failed")
-    if not readiness.get("intraday_oos_ready"):
-        retrain_triggers.append("intraday_oos_gate_blocked")
     if stress_rep and not stress_rep.get("stress_gate_passed"):
         retrain_triggers.append("monte_carlo_stress_gate_failed")
 
@@ -213,6 +216,9 @@ def evaluate_agent_drift(
         "needs_retrain": bool(retrain_triggers),
         "retrain_triggers": retrain_triggers,
         "live_7d_performance": live_7d,
+        "psi_feature_drift": psi_drift,
+        "forward_ledger_hit_rate_pct": fwd_hit_rate,
+        "forward_ledger_resolved_trades": fwd_trades,
         "agents": {
             "swing_15d_ensemble": {
                 "healthy": bool(swing_rep.get("swing_oos_ready")),
@@ -228,20 +234,6 @@ def evaluate_agent_drift(
                 "blind_holdout_profit_inr": (deep_rep.get("blind_holdout") or {}).get("mean_net_profit"),
                 "conformal_q90_pct": (deep_rep.get("conformal_calibration") or {}).get("prod_conformal_q90_pct"),
                 "empirical_coverage_pct": (deep_rep.get("conformal_calibration") or {}).get("blind_holdout_empirical_coverage_pct"),
-            },
-            "intraday_30m_tribunal": {
-                "healthy": bool(readiness.get("intraday_oos_ready")),
-                "models_count": len(intra_meta.get("models") or []),
-                "approval_threshold": intra_meta.get("approval_threshold"),
-                "validation_selected_win_rate": intra_meta.get("validation_selected_win_rate"),
-                "oos_profit_factor": (readiness.get("walk_forward_oos") or {}).get("combined_profit_factor"),
-            },
-            "microstructure_30m_agent": {
-                "healthy": bool(micro_rep.get("trained")),
-                "total_samples": micro_rep.get("total_samples"),
-                "holdout_accuracy": (micro_rep.get("holdout_test_metrics") or {}).get("accuracy"),
-                "holdout_macro_f1": (micro_rep.get("holdout_test_metrics") or {}).get("macro_f1"),
-                "holdout_confident_dir_win_rate_pct": (micro_rep.get("holdout_test_metrics") or {}).get("confident_dir_win_rate_pct"),
             },
         },
     }

@@ -1,6 +1,6 @@
-import { BusinessState, GSTSingularity, LiquidityWormhole } from "./types";
+import { BusinessState, GSTHorizonAssessment, CashBridgePlan } from "./types";
 
-export const ARCHETYPES: Record<string, { state: BusinessState; singularity: GSTSingularity; candidates: LiquidityWormhole[] }> = {
+export const ARCHETYPES: Record<string, { state: BusinessState; gst_horizon: GSTHorizonAssessment; candidates: CashBridgePlan[] }> = {
   STEEL_TRADER: {
     state: {
       business: {
@@ -131,14 +131,14 @@ export const ARCHETYPES: Record<string, { state: BusinessState; singularity: GST
           priority: 2,
         },
       ],
-      active_wormholes: [],
+      active_cash_bridges: [],
     },
-    singularity: {
-      id: "SINGULARITY-BST-2026-11",
+    gst_horizon: {
+      id: "GSTH-BST-2026-11",
       detection_timestamp: "2026-11-16T09:00:00Z",
       event_horizon_date: "2026-11-20",
       days_to_event_horizon: 4,
-      singularity_depth: 152915.0,
+      cash_shortfall_depth: 152915.0,
       statutory_tax_demand: 284915.0,
       tax_vault_deficit: 249915.0,
       severity: "CRITICAL",
@@ -147,14 +147,14 @@ export const ARCHETYPES: Record<string, { state: BusinessState; singularity: GST
       causal_root_chains: [
         "Invoice BST/2026/1042 (₹14.75L) issued to Reliance with ₹2.25L GST accrued",
         "Reliance payment cycle is 35 days; cash will not land until Dec 21",
-        "On Nov 20th GSTR-3B filing, bank balance drops below zero, triggering statutory freeze",
+        "On Nov 20th GSTR-3B filing, bank balance drops below zero",
       ],
     },
     candidates: [
       {
-        id: "WRM-TRIDENT",
-        title: "Wormhole-Trident: Balanced Teleportation",
-        singularity_id: "SINGULARITY-BST-2026-11",
+        id: "BRG-TRIDENT",
+        title: "Balanced Early-Discount & Tax Vault Bridge",
+        horizon_id: "GSTH-BST-2026-11",
         steps: [
           {
             step_number: 1,
@@ -165,36 +165,35 @@ export const ARCHETYPES: Record<string, { state: BusinessState; singularity: GST
             implementation_time_hours: 36,
             confidence: 0.88,
             causal_mechanism:
-              "Send behavioral incentive via DIRECTOR_CALL: 2.0% instant settlement rebate unlocks ₹14,45,500 within 36 hours.",
+              "Offer 2.0% prompt-settlement rebate: unlocks ₹14,45,500 within 36 hours.",
           },
           {
             step_number: 2,
             action_type: "TAX_VAULT_AUTO_SWEEP",
-            target_entity: "Statutory Escrow / Intelligent Tax Vault",
+            target_entity: "Statutory Escrow / Tax Vault",
             amount_unlocked: 249915.0,
             cost_or_haircut: 0.0,
             implementation_time_hours: 1,
             confidence: 0.99,
             causal_mechanism:
-              "Ring-fence ₹2,49,915 directly from unlocked inflows into the Intelligent Tax Vault.",
+              "Ring-fence ₹2,49,915 directly from unlocked inflows into the Tax Vault.",
           },
         ],
         gross_liquidity_created: 1445500.0,
         total_net_cost: 29500.0,
         effective_apr_annualized: 24.83,
         runway_days_restored: 60,
-        singularity_evasion_probability: 0.94,
-        constitutional_clearance: true,
+        shortfall_coverage_probability: 0.94,
         status: "SYNTHESIZED",
         explanation_narrative:
-          "The AI Financial Organism detected a catastrophic GST Accrual Singularity of ₹1,52,915 converging on 20 Nov 2026. This Wormhole collapses temporal delays via dynamic discounting and automatic tax reservation.",
+          "Identified a ₹1,52,915 GSTR-3B cash shortfall converging on 20 Nov 2026. This bridge accelerates receivables via prompt discounting and Tax Vault reservation.",
         counterfactual_inaction_damage:
-          "Without this Wormhole, liquid cash falls to -₹1,52,915 on 20 Nov. GST E-way bills blocked, bank accounts frozen under Garnishee statutory order.",
+          "Without intervention, liquid cash falls to -₹1,52,915 on 20 Nov with E-way bill restrictions.",
       },
       {
-        id: "WRM-VELOCITY",
-        title: "Wormhole-⚡: Velocity Lightning Surge",
-        singularity_id: "SINGULARITY-BST-2026-11",
+        id: "BRG-VELOCITY",
+        title: "Rapid Receivable Factoring Bridge",
+        horizon_id: "GSTH-BST-2026-11",
         steps: [
           {
             step_number: 1,
@@ -204,35 +203,34 @@ export const ARCHETYPES: Record<string, { state: BusinessState; singularity: GST
             cost_or_haircut: 36875.0,
             implementation_time_hours: 24,
             confidence: 0.94,
-            causal_mechanism: "Flash 2.5% rebate directly to treasury desk with 24h settlement guarantee.",
+            causal_mechanism: "2.5% rebate directly to treasury desk with 24h settlement.",
           },
           {
             step_number: 2,
             action_type: "TAX_VAULT_AUTO_SWEEP",
-            target_entity: "Intelligent Tax Vault",
+            target_entity: "Tax Vault",
             amount_unlocked: 284915.0,
             cost_or_haircut: 0.0,
             implementation_time_hours: 1,
             confidence: 0.99,
-            causal_mechanism: "Full 100% statutory tax liability isolated on wire arrival.",
+            causal_mechanism: "100% statutory tax liability isolated on wire arrival.",
           },
         ],
         gross_liquidity_created: 1438125.0,
         total_net_cost: 36875.0,
         effective_apr_annualized: 31.2,
         runway_days_restored: 72,
-        singularity_evasion_probability: 0.98,
-        constitutional_clearance: true,
+        shortfall_coverage_probability: 0.98,
         status: "SYNTHESIZED",
         explanation_narrative:
-          "Maximizes cash velocity by deploying a 2.5% flash settlement rebate across primary institutional receivables, restoring 70+ days of operational runway in under 24 hours.",
+          "Accelerates institutional receivables with a 2.5% prompt-payment rebate within 24 hours.",
         counterfactual_inaction_damage:
-          "Immediate working capital exhaustion and credit rating downgrade.",
+          "Working capital exhaustion ahead of statutory debit.",
       },
       {
-        id: "WRM-SHIELD",
-        title: "Wormhole-🛡️: Sovereign Shield (Minimal Haircut)",
-        singularity_id: "SINGULARITY-BST-2026-11",
+        id: "BRG-SHIELD",
+        title: "Selective Deficit-Only Shield Bridge",
+        horizon_id: "GSTH-BST-2026-11",
         steps: [
           {
             step_number: 1,
@@ -242,12 +240,12 @@ export const ARCHETYPES: Record<string, { state: BusinessState; singularity: GST
             cost_or_haircut: 3748.72,
             implementation_time_hours: 48,
             confidence: 0.86,
-            causal_mechanism: "Accelerates only the exact rupee deficit needed to satisfy the statutory GSTR-3B tax deadline.",
+            causal_mechanism: "Accelerates only the rupee deficit needed to satisfy the statutory GSTR-3B tax deadline.",
           },
           {
             step_number: 2,
             action_type: "TAX_VAULT_AUTO_SWEEP",
-            target_entity: "Intelligent Tax Vault",
+            target_entity: "Tax Vault",
             amount_unlocked: 249915.0,
             cost_or_haircut: 0.0,
             implementation_time_hours: 1,
@@ -259,13 +257,12 @@ export const ARCHETYPES: Record<string, { state: BusinessState; singularity: GST
         total_net_cost: 3748.72,
         effective_apr_annualized: 18.25,
         runway_days_restored: 21,
-        singularity_evasion_probability: 0.91,
-        constitutional_clearance: true,
+        shortfall_coverage_probability: 0.91,
         status: "SYNTHESIZED",
         explanation_narrative:
-          "A conservative, margin-protective bridge that targets only the exact tax deficit of ₹2,49,915, minimizing discount costs while keeping the business compliant.",
+          "Conservative bridge targeting only the exact tax deficit of ₹2,49,915 to minimize discount cost.",
         counterfactual_inaction_damage:
-          "Statutory interest penalty under Section 50 of 18% p.a. + loss of Input Tax Credit eligibility.",
+          "Statutory interest penalty under Section 50 of 18% p.a.",
       },
     ],
   },
@@ -346,14 +343,14 @@ export const ARCHETYPES: Record<string, { state: BusinessState; singularity: GST
           priority: 1,
         },
       ],
-      active_wormholes: [],
+      active_cash_bridges: [],
     },
-    singularity: {
-      id: "SINGULARITY-VKT-2026-11",
+    gst_horizon: {
+      id: "GSTH-VKT-2026-11",
       detection_timestamp: "2026-11-16T09:00:00Z",
       event_horizon_date: "2026-11-20",
       days_to_event_horizon: 4,
-      singularity_depth: 184000.0,
+      cash_shortfall_depth: 184000.0,
       statutory_tax_demand: 324000.0,
       tax_vault_deficit: 264000.0,
       severity: "CRITICAL",
@@ -367,9 +364,9 @@ export const ARCHETYPES: Record<string, { state: BusinessState; singularity: GST
     },
     candidates: [
       {
-        id: "WRM-VKT-TRIDENT",
-        title: "Wormhole-Trident: Textile Inventory Teleportation",
-        singularity_id: "SINGULARITY-VKT-2026-11",
+        id: "BRG-VKT-TRIDENT",
+        title: "Textile Receivables Cash Bridge",
+        horizon_id: "GSTH-VKT-2026-11",
         steps: [
           {
             step_number: 1,
@@ -384,7 +381,7 @@ export const ARCHETYPES: Record<string, { state: BusinessState; singularity: GST
           {
             step_number: 2,
             action_type: "TAX_VAULT_AUTO_SWEEP",
-            target_entity: "Intelligent Tax Vault",
+            target_entity: "Tax Vault",
             amount_unlocked: 264000.0,
             cost_or_haircut: 0.0,
             implementation_time_hours: 1,
@@ -396,13 +393,12 @@ export const ARCHETYPES: Record<string, { state: BusinessState; singularity: GST
         total_net_cost: 40320.0,
         effective_apr_annualized: 24.5,
         runway_days_restored: 65,
-        singularity_evasion_probability: 0.95,
-        constitutional_clearance: true,
+        shortfall_coverage_probability: 0.95,
         status: "SYNTHESIZED",
         explanation_narrative:
-          "Teleports ₹19.75 Lakhs from retail accounts payable, clearing all statutory liabilities and replenishing operating buffer.",
+          "Unlocks ₹19.75 Lakhs from retail accounts receivable, clearing statutory liabilities.",
         counterfactual_inaction_damage:
-          "Production halt due to yarn supplier stop-order and GSTR-3B late filing penal fees.",
+          "Production delay and GSTR-3B late filing fees.",
       },
     ],
   },
@@ -483,14 +479,14 @@ export const ARCHETYPES: Record<string, { state: BusinessState; singularity: GST
           priority: 1,
         },
       ],
-      active_wormholes: [],
+      active_cash_bridges: [],
     },
-    singularity: {
-      id: "SINGULARITY-NPM-2026-11",
+    gst_horizon: {
+      id: "GSTH-NPM-2026-11",
       detection_timestamp: "2026-11-16T09:00:00Z",
       event_horizon_date: "2026-11-20",
       days_to_event_horizon: 4,
-      singularity_depth: 140000.0,
+      cash_shortfall_depth: 140000.0,
       statutory_tax_demand: 200000.0,
       tax_vault_deficit: 180000.0,
       severity: "CRITICAL",
@@ -504,9 +500,9 @@ export const ARCHETYPES: Record<string, { state: BusinessState; singularity: GST
     },
     candidates: [
       {
-        id: "WRM-NPM-TRIDENT",
-        title: "Wormhole-Trident: Digital Retainer Acceleration",
-        singularity_id: "SINGULARITY-NPM-2026-11",
+        id: "BRG-NPM-TRIDENT",
+        title: "Digital Retainer Early-Settlement Bridge",
+        horizon_id: "GSTH-NPM-2026-11",
         steps: [
           {
             step_number: 1,
@@ -516,12 +512,12 @@ export const ARCHETYPES: Record<string, { state: BusinessState; singularity: GST
             cost_or_haircut: 25960.0,
             implementation_time_hours: 24,
             confidence: 0.92,
-            causal_mechanism: "2.0% prompt settlement rebate via Slack Connect treasury channel.",
+            causal_mechanism: "2.0% prompt settlement rebate via treasury channel.",
           },
           {
             step_number: 2,
             action_type: "TAX_VAULT_AUTO_SWEEP",
-            target_entity: "Intelligent Tax Vault",
+            target_entity: "Tax Vault",
             amount_unlocked: 180000.0,
             cost_or_haircut: 0.0,
             implementation_time_hours: 1,
@@ -533,13 +529,12 @@ export const ARCHETYPES: Record<string, { state: BusinessState; singularity: GST
         total_net_cost: 25960.0,
         effective_apr_annualized: 24.5,
         runway_days_restored: 55,
-        singularity_evasion_probability: 0.96,
-        constitutional_clearance: true,
+        shortfall_coverage_probability: 0.96,
         status: "SYNTHESIZED",
         explanation_narrative:
-          "Unlocks ₹12.72 Lakhs within 24 hours, guaranteeing cloud compute continuity and 100% GST compliance.",
+          "Unlocks ₹12.72 Lakhs within 24 hours, protecting payroll continuity and GST compliance.",
         counterfactual_inaction_damage:
-          "Suspension of cloud services, team payroll disruption, and GST E-way bill portal lock.",
+          "Cloud compute disruptions and GSTR-3B portal restrictions.",
       },
     ],
   },

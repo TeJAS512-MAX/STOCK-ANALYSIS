@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 import zoneinfo
 
+from core.universe import NSE_SYMBOL_SECTORS, SYMBOL_SECTORS
 from intelligence.decision_engine import evaluate_ensemble_consensus
 from risk.risk_manager import RiskManager
 from services.providers.upstox_market_data import get_live_quote
@@ -20,30 +21,6 @@ SWING_ENTRY_MIN_GAP_PCT = -4.0
 SWING_MAX_SPREAD_PCT = 0.8
 MAX_SWING_ENTRY_GAP_PCT = SWING_ENTRY_MAX_GAP_PCT
 SWING_TRAILING_ARM_PCT = SWING_TRAILING_ACTIVATION_PCT
-
-SYMBOL_SECTORS: Dict[str, str] = {
-    "TCS": "IT", "INFY": "IT", "WIPRO": "IT", "HCLTECH": "IT", "TECHM": "IT",
-    "LTIM": "IT", "PERSISTENT": "IT", "COFORGE": "IT",
-    "SBIN": "BANKING_FINANCE", "ICICIBANK": "BANKING_FINANCE", "HDFCBANK": "BANKING_FINANCE",
-    "BAJFINANCE": "BANKING_FINANCE", "AXISBANK": "BANKING_FINANCE", "KOTAKBANK": "BANKING_FINANCE",
-    "BAJAJFINSV": "BANKING_FINANCE", "CHOLAFIN": "BANKING_FINANCE", "SHRIRAMFIN": "BANKING_FINANCE",
-    "BANKBARODA": "BANKING_FINANCE", "PNB": "BANKING_FINANCE",
-    "RELIANCE": "ENERGY_POWER", "NTPC": "ENERGY_POWER", "POWERGRID": "ENERGY_POWER",
-    "COALINDIA": "ENERGY_POWER", "ONGC": "ENERGY_POWER", "TATAPOWER": "ENERGY_POWER", "GAIL": "ENERGY_POWER",
-    "MARUTI": "AUTO", "M&M": "AUTO", "EICHERMOT": "AUTO", "BAJAJ-AUTO": "AUTO",
-    "HEROMOTOCO": "AUTO", "TVSMOTOR": "AUTO",
-    "ITC": "CONSUMER", "TITAN": "CONSUMER", "ASIANPAINT": "CONSUMER",
-    "HINDUNILVR": "CONSUMER", "NESTLEIND": "CONSUMER", "ZOMATO": "CONSUMER", "TRENT": "CONSUMER",
-    "BRITANNIA": "CONSUMER", "GODREJCP": "CONSUMER", "DABUR": "CONSUMER", "VBL": "CONSUMER", "COLPAL": "CONSUMER",
-    "SUNPHARMA": "PHARMA", "DRREDDY": "PHARMA", "CIPLA": "PHARMA",
-    "DIVISLAB": "PHARMA", "APOLLOHOSP": "PHARMA", "TORNTPHARM": "PHARMA", "LUPIN": "PHARMA",
-    "LT": "METALS_IND", "ULTRACEMCO": "METALS_IND", "TATASTEEL": "METALS_IND",
-    "JSWSTEEL": "METALS_IND", "ADANIPORTS": "METALS_IND", "GRASIM": "METALS_IND", "BEL": "METALS_IND",
-    "HAL": "INDUSTRIALS", "SIEMENS": "INDUSTRIALS", "ABB": "INDUSTRIALS", "BHEL": "INDUSTRIALS",
-    "PIDILITIND": "INDUSTRIALS", "HAVELLS": "INDUSTRIALS", "DLF": "REALTY", "INDIGO": "AVIATION",
-    "BHARTIARTL": "TELECOM",
-    "ETERNAL": "CONSUMER",
-}
 
 IST_ZONE = zoneinfo.ZoneInfo("Asia/Kolkata")
 
@@ -268,6 +245,16 @@ class AITradingEngine:
         if len(self._closed_trades) > 500:
             self._closed_trades = self._closed_trades[-500:]
 
+        # Evaluate automated live-vs-backtest Kill Rule and auto-halt on performance breakdown
+        try:
+            base_cap = float(getattr(self.broker, "_initial_capital", 0.0) or 50_000.0)
+            kr = self.risk_manager.evaluate_kill_rule(self._closed_trades, initial_capital=base_cap)
+            if kr.get("triggered"):
+                self.stop()
+                self.add_log("ERROR", f"[KILL RULE HALT] Trading halted automatically: {kr.get('reason')}")
+        except Exception:
+            pass
+
         # Persist outcome & immediately adapt weights/biases in OnlineLearner
         try:
             from intelligence.online_learner import online_learner
@@ -298,7 +285,16 @@ class AITradingEngine:
                 regime=reg_key,
                 features=feats,
             )
-            self._adaptive_size_multiplier = float(adj.get("size_multiplier", 1.0))
+            if adj.get("disabled"):
+                recent = self._closed_trades[-8:]
+                if len(recent) >= 4:
+                    gw = sum(t["pnl"] for t in recent if t["pnl"] > 0)
+                    gl = abs(sum(t["pnl"] for t in recent if t["pnl"] <= 0))
+                    pf = (gw / gl) if gl > 0 else (2.0 if gw > 0 else 1.0)
+                    exp = sum(t["pnl"] for t in recent) / len(recent)
+                    self._adaptive_size_multiplier = 0.65 if (exp < 0.0 or pf < 0.90) else 1.0
+            else:
+                self._adaptive_size_multiplier = float(adj.get("size_multiplier", 1.0))
             if realized_pnl < 0 and "PYTEST_CURRENT_TEST" not in os.environ:
                 try:
                     loop = asyncio.get_running_loop()
@@ -387,6 +383,8 @@ class AITradingEngine:
         trades = list(self._closed_trades)
         n = len(trades)
         if n == 0:
+            base_cap_zero = float(getattr(self.broker, "_initial_capital", 0.0) or 50_000.0)
+            kill_rule = self.risk_manager.evaluate_kill_rule([], initial_capital=base_cap_zero)
             return {
                 "total_trades": 0,
                 "win_rate_pct": 0.0,
@@ -399,6 +397,7 @@ class AITradingEngine:
                 "adaptive_size_multiplier": self._adaptive_size_multiplier,
                 "regime_stats": self.regime_stats,
                 "risk_telemetry": self.risk_manager.get_metrics_summary(),
+                "kill_rule": kill_rule,
                 "market_regime": self._latest_market_regime or None,
             }
 
@@ -437,6 +436,7 @@ class AITradingEngine:
                 sharpe = round((mean_r / std_r) * math.sqrt(len(rets)), 2)
 
         total_costs = round(sum(float(t.get("commission", 0.0)) for t in trades), 2)
+        kill_rule = self.risk_manager.evaluate_kill_rule(trades, initial_capital=base_cap)
         return {
             "total_trades": n,
             "win_rate_pct": win_rate,
@@ -449,6 +449,7 @@ class AITradingEngine:
             "adaptive_size_multiplier": self._adaptive_size_multiplier,
             "regime_stats": self.regime_stats,
             "risk_telemetry": self.risk_manager.get_metrics_summary(),
+            "kill_rule": kill_rule,
             "market_regime": self._latest_market_regime or None,
         }
 
@@ -542,6 +543,10 @@ class AITradingEngine:
             ml_thresh = self.manifest.get("strategy_parameters", {}).get("ml_probability_threshold", 0.6)
             if self.kill_switches["INVALID_MODEL_VERSION_KILL"] and model_ver == "UNKNOWN":
                 self.add_log("ERROR", "[FATAL] Invalid Model Version in manifest. Refusing start.")
+                self.is_running = False
+                return False
+            if self.risk_manager.kill_rule_triggered:
+                self.add_log("ERROR", f"[KILL RULE] Trading halted ({self.risk_manager.kill_rule_reason}); manual reset required.")
                 self.is_running = False
                 return False
 
@@ -664,6 +669,16 @@ class AITradingEngine:
             self.add_log("WARN", "[SWING AI] OOS validation gate blocked — holding cash.")
             return summary
 
+        kr_now = self.risk_manager.evaluate_kill_rule(
+            self._closed_trades,
+            initial_capital=float(getattr(broker, "_initial_capital", 0.0) or settings.paper_trading_initial_capital),
+        )
+        if kr_now.get("triggered"):
+            self.stop()
+            summary["skipped_reason"] = "live_kill_rule_triggered"
+            self.add_log("ERROR", f"[KILL RULE HALT] Cycle blocked: {kr_now.get('reason')}")
+            return summary
+
         # Refresh daily Upstox V3 cache at most once every 30 minutes outside pytest
         now_mono = asyncio.get_running_loop().time()
         if not os.environ.get("PYTEST_CURRENT_TEST") and (now_mono - self._last_cache_refresh) > 1800:
@@ -776,6 +791,28 @@ class AITradingEngine:
                         )
                         fees_paid = float(sell_res.get("commission") or 0.0)
                         dp_paid = float(sell_res.get("dp_charge") or 0.0)
+                        if "PYTEST_CURRENT_TEST" not in os.environ:
+                            try:
+                                from intelligence.swing.reporting import compute_trade_attribution
+                                from trading.forward_ledger import resolve_forward_entry
+
+                                f_id = tpos.get("forward_entry_id") or (self._entry_contexts.get(sym) or {}).get("forward_entry_id")
+                                attr = compute_trade_attribution(
+                                    trade_return_pct=pnl_pct,
+                                    nifty_return_pct=0.0,
+                                )
+                                if f_id:
+                                    resolve_forward_entry(
+                                        str(f_id),
+                                        exit_price_inr=ltp,
+                                        fill_entry_price_inr=entry_px,
+                                        realized_pretax_pnl_inr=realized,
+                                        charges_inr=fees_paid + dp_paid,
+                                        exit_reason=reason,
+                                        attribution=attr,
+                                    )
+                            except Exception:
+                                pass
                         summary["exited"].append({"symbol": sym, "qty": qty_to_sell, "price": ltp, "reason": reason, "pnl": realized, "fees": fees_paid, "dp_charge": dp_paid})
                         self.add_log("INFO", f"[SWING EXIT] {sym} x{qty_to_sell} @ Rs.{ltp:.2f} | {reason} | Net PnL: Rs.{realized:.2f} (Exit fees Rs.{fees_paid:.2f}, DP Rs.{dp_paid:.2f})")
 
@@ -847,11 +884,11 @@ class AITradingEngine:
         accepted_sector_counts: Dict[str, int] = {}
 
         from intelligence.event_radar import event_radar
-        from intelligence.ai_debate import ai_debate_engine
+        from intelligence.rss_ingester import analyze_catalyst_deterministic, fetch_live_news, hard_veto_reason
 
         macro_events = event_radar.fetch_recent_events("NIFTY50", include_simulated=False)
         macro_veto = next(
-            (ai_debate_engine._hard_veto_reason(str(e.get("headline", ""))) for e in macro_events if ai_debate_engine._hard_veto_reason(str(e.get("headline", "")))),
+            (hard_veto_reason(str(e.get("headline", ""))) for e in macro_events if hard_veto_reason(str(e.get("headline", "")))),
             None,
         )
         if macro_veto:
@@ -877,14 +914,12 @@ class AITradingEngine:
                 or rec.get("direction") != "LONG"
                 or pred_net <= 0.0
                 or pred_gross < SWING_CONVICTION_ENTRY_PCT
-                or float(rec.get("rsi14") or 50.0) > SWING_MAX_ENTRY_RSI
-                or float(rec.get("sma20_dist_pct") or rec.get("sma20_dist") or 0.0) > SWING_MAX_SMA20_DIST_PCT
             ):
                 continue
 
             sym_events = event_radar.fetch_recent_events(sym, include_simulated=False)
             sym_veto = next(
-                (ai_debate_engine._hard_veto_reason(str(e.get("headline", ""))) for e in sym_events if ai_debate_engine._hard_veto_reason(str(e.get("headline", "")))),
+                (hard_veto_reason(str(e.get("headline", ""))) for e in sym_events if hard_veto_reason(str(e.get("headline", "")))),
                 None,
             )
             if sym_veto:
@@ -1067,9 +1102,6 @@ class AITradingEngine:
             }
             if "PYTEST_CURRENT_TEST" not in os.environ:
                 try:
-                    import pandas as pd
-                    from intelligence.feature_store import live_feature_store
-                    from intelligence.ml_filter import ml_filter
                     from services.providers.upstox_market_data import compute_features
 
                     live_f = await compute_features(sym, interval="30m")
@@ -1086,14 +1118,10 @@ class AITradingEngine:
                         "order_book_imbalance": float(q.get("order_book_imbalance") or 0.0),
                         "volume": float(q.get("volume") or 0.0),
                     })
-                    if getattr(ml_filter, "is_loaded", False):
-                        probs = ml_filter.predict_batch(pd.DataFrame([{**live_f, "direction": 1.0}]))
-                        if len(probs):
-                            real_ml_prob = round(float(probs[0]), 4)
                 except Exception:
                     pass
 
-                # Fast Online Learner cooldown & mistake veto check
+                # Online learning disabled unless explicitly enabled
                 try:
                     from intelligence.online_learner import online_learner
 
@@ -1109,11 +1137,11 @@ class AITradingEngine:
                 except Exception:
                     pass
 
-            # Real Live News + LLM Arbiter Reasoning (no hardcoded thesis text)
+            # Real Live News deterministic catalyst gate (no hardcoded thesis text)
             ev_swing = sym_events[0] if sym_events else {"headline": "NO_CATALYST", "symbol": sym, "event_type": "NONE", "source": "NONE"}
             if not sym_events and "PYTEST_CURRENT_TEST" not in os.environ:
                 try:
-                    hl_live = await asyncio.to_thread(ai_debate_engine.fetch_live_news, sym)
+                    hl_live = await asyncio.to_thread(fetch_live_news, sym)
                     if hl_live and hl_live != "NO_CATALYST":
                         ev_swing = {"headline": hl_live, "symbol": sym, "event_type": "LIVE_NEWS", "source": "YahooFinanceLive"}
                 except Exception:
@@ -1122,11 +1150,9 @@ class AITradingEngine:
             macro_hl = str(macro_events[0].get("headline", "") if macro_events else "")
             if "PYTEST_CURRENT_TEST" not in os.environ:
                 swing_debate = await asyncio.to_thread(
-                    ai_debate_engine.analyze_event,
+                    analyze_catalyst_deterministic,
                     ev_swing,
                     {**sym_features, "macro_headline": macro_hl},
-                    ml_probability=float(real_ml_prob or 0.52),
-                    allow_llm_without_headline=True,
                 )
             else:
                 swing_debate = None
@@ -1154,7 +1180,7 @@ class AITradingEngine:
                 bb_pct_b=sym_features.get("bb_pct_b"),
             )
             if not swing_consensus["approved"]:
-                self.add_log("INFO", f"[SWING ENSEMBLE/LLM] Skipped {sym}: {'; '.join(swing_consensus['reasons']) or 'NO_TRADE'}")
+                self.add_log("INFO", f"[SWING ENSEMBLE] Skipped {sym}: {'; '.join(swing_consensus['reasons']) or 'NO_TRADE'}")
                 continue
 
             boss_res: Dict[str, Any] = {}
@@ -1175,18 +1201,10 @@ class AITradingEngine:
                         timeout=6.0,
                     )
                     b_news = (boss_res.get("specialists") or {}).get("news_sentiment") or {}
-                    b_micro = (boss_res.get("specialists") or {}).get("microstructure") or {}
-                    b_fusion = boss_res.get("fusion") or {}
                     if b_news.get("hard_veto"):
                         summary["skipped_veto"].append(sym)
                         self.add_log("WARN", f"[BOSS NEWS VETO] Skipped {sym}: adverse news catalyst flagged.")
                         continue
-                    if b_fusion.get("disagreement_detected") and b_micro.get("signal") == "SELL" and qty > 1:
-                        qty = max(1, qty // 2)
-                        self.add_log(
-                            "INFO",
-                            f"[BOSS CONFLICT GUARD] {sym}: Micro30m SELL disagrees with Swing LONG; halved qty to {qty}.",
-                        )
                 except Exception:
                     boss_res = {}
 
@@ -1230,7 +1248,6 @@ class AITradingEngine:
                     "suggested_budget_inr": round(float(order_res.get("notional") or exec_price * qty), 2),
                     "ml_probability": real_ml_prob,
                     "boss_fusion": boss_res.get("fusion") if boss_res else None,
-                    "microstructure": (boss_res.get("specialists") or {}).get("microstructure") if boss_res else None,
                 }
                 self._entry_contexts[sym] = {
                     "predicted_swing_pct": rec.get("predicted_15d_net_pct"),
@@ -1238,6 +1255,24 @@ class AITradingEngine:
                     "ml_probability": real_ml_prob,
                     "features": sym_features,
                 }
+                if "PYTEST_CURRENT_TEST" not in os.environ:
+                    try:
+                        from trading.forward_ledger import record_pre_outcome_entry
+
+                        fwd_entry = record_pre_outcome_entry(
+                            symbol=sym,
+                            sector=sector,
+                            signal_close_inr=exec_price,
+                            predicted_gross_pct=pred_gross_pct,
+                            estimated_cost_pct=float(est_cost.get("total_pct", 0.0)),
+                            qty=qty,
+                            horizon_sessions=int(rec.get("horizon_sessions") or 15),
+                            strategy="swing_cnc",
+                        )
+                        filled_rec["forward_entry_id"] = fwd_entry["entry_id"]
+                        self._entry_contexts[sym]["forward_entry_id"] = fwd_entry["entry_id"]
+                    except Exception:
+                        pass
                 accepted_recs.append(filled_rec)
                 summary["entered"].append({"symbol": sym, "qty": qty, "price": exec_price})
                 self.add_log(
@@ -1265,7 +1300,6 @@ class AITradingEngine:
                     "analysis": journal_analysis,
                     "ensemble": swing_consensus,
                     "boss_consensus": boss_res.get("fusion") if boss_res else None,
-                    "microstructure": (boss_res.get("specialists") or {}).get("microstructure") if boss_res else None,
                     "execution_algo": order_res.get("execution_algo", "SINGLE_LIMIT"),
                     "final_decision": "TRADE",
                     "decision_price": exec_price,
@@ -1288,356 +1322,15 @@ class AITradingEngine:
         instruments: Dict[str, str],
         protected_swing_symbols: set[str],
     ) -> None:
-        """Evaluate 30m intraday Phase-2A + Event Radar pipeline without touching protected CNC swing positions."""
-        from core.config import get_settings
-        from services.providers.upstox_market_data import compute_features
-        from intelligence import strategy_v1, opportunity_ranker, exit_engine
-        from intelligence.ml_filter import ml_filter
-        from intelligence.event_radar import event_radar
-        from intelligence.ai_debate import ai_debate_engine
-        from intelligence.readiness import get_readiness_snapshot
-        from intelligence.rss_ingester import ingest_public_news
-
-        settings = get_settings()
-        readiness = get_readiness_snapshot()
-        now_utc = datetime.now(timezone.utc)
-
-        if not _is_nse_intraday_open(now_utc):
-            self.add_log("INFO", "[INTRADAY] Outside NSE session (09:15-15:15 IST) — skipping 30m scan.")
-            return
-
-        if not getattr(broker, "is_paper", False) and not readiness.get("intraday_oos_ready"):
-            self.add_log("WARN", "[INTRADAY] Live intraday withheld — failed multi-fold OOS gate.")
-            return
-
-        try:
-            await ingest_public_news()
-        except Exception as e:
-            self.add_log("WARN", f"  RSS Ingestion failed: {e}")
-
-        processing_start_time = datetime.now(timezone.utc)
-        sem = asyncio.Semaphore(6)
-
-        async def fetch(sym):
-            async with sem:
-                try:
-                    return await compute_features(sym, interval="30m")
-                except Exception as e:
-                    if "No candle data returned" in str(e):
-                        return None
-                    return None
-
-        fetch_symbols = list(instruments.keys())
-        if "NIFTY50" not in instruments:
-            fetch_symbols.append("NIFTY50")
-        raw_results = await asyncio.gather(*[fetch(s) for s in fetch_symbols])
-        all_features = [r for r in raw_results if r is not None]
-        if not all_features:
-            self.add_log("WARN", "[INTRADAY] No 30m candles returned yet.")
-            return
-
-        valid_features = []
-        for f in all_features:
-            candle_ts = f.get("timestamp")
-            if not candle_ts and self.kill_switches.get("STALE_DATA_KILL"):
-                continue
-            if candle_ts and candle_ts > processing_start_time.isoformat() and self.kill_switches.get("PIT_VIOLATION_KILL"):
-                continue
-            valid_features.append(f)
-
-        nifty_feat = next((f for f in valid_features if str(f.get("symbol", "")).upper() == "NIFTY50"), None)
-        equity_features = [f for f in valid_features if str(f.get("symbol", "")).upper() != "NIFTY50"]
-        if not equity_features:
-            self.add_log("WARN", "[INTRADAY] No valid equity 30m features available.")
-            return
-
-        v1_decisions = {feat["symbol"]: strategy_v1.evaluate(feat) for feat in equity_features}
-        scored = [opportunity_ranker.score(f) for f in equity_features]
-        ranked = opportunity_ranker.rank(scored)
-        max_positions = min(2, max(1, int(self.manifest.get("strategy_parameters", {}).get("max_positions", 2))))
-
-        best = opportunity_ranker.best_candidate(ranked, min_score=40.0)
-        min_ml_floor = 0.40 if getattr(ml_filter, "training_mode", "standard") == "aggressive" else 0.45
-        cal_thresh = max(min_ml_floor, float(getattr(ml_filter, "approval_threshold", 0.52)))
-        if best is None and getattr(ml_filter, "is_loaded", False):
-            ml_screened = []
-            for f in equity_features:
-                if f["close"] == f["open"] and f.get("vol_ratio", 1.0) <= 1.0:
-                    continue
-                for cdir in ("LONG", "SHORT"):
-                    cand = {**f, "candidate_direction": cdir, "direction": cdir}
-                    p = ml_filter.predict(cand)
-                    if p >= cal_thresh:
-                        ml_screened.append({**cand, "opportunity_score": round(p * 100, 1), "_ml_prob": p})
-            if ml_screened:
-                ml_screened.sort(key=lambda x: x["_ml_prob"], reverse=True)
-                best = ml_screened[0]
-
-        open_tokens = set(self._exit_plans.keys())
-        if best and (instruments.get(best["symbol"], best["symbol"]) in open_tokens or best["symbol"].upper() in protected_swing_symbols):
-            best = None
-        if best and len(open_tokens) >= max_positions:
-            best = None
-        if self.consecutive_losses >= 3:
-            self.add_log("ERROR", "CIRCUIT BREAKER: 3 consecutive intraday losses.")
-            best = None
-        if best and best["candidate_direction"] == "SHORT" and getattr(broker, "is_paper", False):
-            best = None
-
-        long_breadth = sum(1 for f in equity_features if f.get("ema9", 0) > f.get("ema21", 0)) / max(1, len(equity_features))
-        nifty_uptrend = (
-            float(nifty_feat.get("ema9", 0.0)) > float(nifty_feat.get("ema21", 0.0))
-            if nifty_feat is not None
-            else long_breadth >= 0.50
+        """Deprecated: 30m intraday & microstructure pipeline frozen after negative OOS walk-forward."""
+        self.add_log(
+            "INFO",
+            "[INTRADAY FROZEN] 30m intraday & microstructure models frozen; CNC swing pipeline active.",
         )
-        if best and best.get("candidate_direction") == "LONG" and (not nifty_uptrend or long_breadth < 0.45):
-            self.add_log(
-                "WARN",
-                f"[INTRADAY NIFTY/BREADTH VETO] {best['symbol']} LONG vetoed "
-                f"(nifty_uptrend={nifty_uptrend}, breadth={long_breadth:.1%}).",
-            )
-            best = None
-        elif best and best.get("candidate_direction") == "SHORT" and (nifty_uptrend or long_breadth > 0.55):
-            self.add_log(
-                "WARN",
-                f"[INTRADAY NIFTY/BREADTH VETO] {best['symbol']} SHORT vetoed "
-                f"(nifty_uptrend={nifty_uptrend}, breadth={long_breadth:.1%}).",
-            )
-            best = None
-
-        if best and best["candidate_direction"] in ("LONG", "SHORT") and len(open_tokens) < max_positions:
-            prob = ml_filter.predict(best)
-            ml_threshold = max(min_ml_floor, float(getattr(ml_filter, "approval_threshold", 0.52)))
-            if prob >= ml_threshold:
-                events = event_radar.fetch_recent_events(best["symbol"], include_simulated=False)
-                macro_events = event_radar.fetch_recent_events("NIFTY50", include_simulated=False)
-                macro_hl = macro_events[0].get("headline", "") if macro_events else ""
-                ev_to_analyze = events[0] if events else {"headline": "NO_CATALYST", "symbol": best["symbol"], "event_type": "NONE", "source": "NONE"}
-                analysis = ai_debate_engine.analyze_event(
-                    ev_to_analyze,
-                    {**best, "macro_headline": macro_hl, "ml_threshold": ml_threshold},
-                    ml_probability=prob,
-                    allow_llm_without_headline=("PYTEST_CURRENT_TEST" not in os.environ),
-                )
-                consensus = evaluate_ensemble_consensus(
-                    technical_score=float(best.get("opportunity_score", 0.0)),
-                    candidate_direction=best["candidate_direction"],
-                    ml_probability=prob,
-                    ml_threshold=ml_threshold,
-                    debate_analysis=analysis,
-                    macd_hist=best.get("macd_hist"),
-                    bb_pct_b=best.get("bb_pct_b"),
-                )
-                processing_end_time = datetime.now(timezone.utc)
-                decision_price = best.get("ltp", 0)
-                simulated_fill_price = decision_price * (1.0005 if best["candidate_direction"] == "LONG" else 0.9995)
-
-                # Phase 1 FeatureStore + Phase 4A Microstructure + Phase 4B BossAgent intraday cross-check
-                intraday_boss: Dict[str, Any] = {}
-                try:
-                    from intelligence.boss_agent import fuse_specialist_signals
-                    from intelligence.feature_store import live_feature_store
-                    from intelligence.microstructure_agent import microstructure_agent
-
-                    sym_i = best["symbol"]
-                    if "PYTEST_CURRENT_TEST" not in os.environ:
-                        live_feature_store.update({
-                            "symbol": sym_i,
-                            "timestamp": processing_end_time.isoformat(),
-                            "ltp": float(decision_price or 0.0),
-                            "volume": float(best.get("volume") or 0.0),
-                        })
-                    micro_feat_i = live_feature_store.get_feature_dict(sym_i) or best
-                    seq_df_i = live_feature_store.get_features(sym_i)
-                    micro_i = microstructure_agent.predict(micro_feat_i, sequence_df=seq_df_i if not seq_df_i.empty else None)
-                    t_sign = 1.0 if best["candidate_direction"] == "LONG" else -1.0
-                    opt_s = float((self._latest_market_regime or {}).get("options_score") or 0.0)
-                    news_s = float(analysis.get("impact_score") or 0.0) * (1.0 if analysis.get("sentiment_label") == "POSITIVE" else (-1.0 if analysis.get("sentiment_label") == "NEGATIVE" else 0.0))
-                    intraday_boss = {
-                        "microstructure": micro_i,
-                        "fusion": fuse_specialist_signals(
-                            micro_score=float(micro_i.get("micro_score", 0.0)),
-                            trend_score=t_sign * min(1.0, float(best.get("opportunity_score", 50.0)) / 100.0),
-                            news_score=news_s,
-                            options_score=opt_s,
-                            execution_cost=0.15,
-                            confidence=max(0.5, float(prob)),
-                        ),
-                    }
-                except Exception:
-                    intraday_boss = {}
-
-                effective_decision = analysis["final_decision"] if consensus["approved"] else "NO_TRADE"
-                if (
-                    effective_decision != "NO_TRADE"
-                    and intraday_boss
-                    and best["candidate_direction"] == "LONG"
-                    and intraday_boss["microstructure"].get("signal") == "SELL"
-                    and float(intraday_boss["microstructure"].get("confidence", 0.0)) >= 0.56
-                ):
-                    effective_decision = "NO_TRADE"
-                    self.add_log("WARN", f"[INTRADAY MICRO VETO] {best['symbol']} LONG vetoed by Microstructure SELL.")
-
-                self.trade_journal.insert(0, {
-                    "timestamp": processing_end_time.isoformat(),
-                    "market_mode": self.market_mode,
-                    "symbol": best["symbol"],
-                    "technical_score": best.get("opportunity_score", 0),
-                    "ml_probability": prob,
-                    "boss_consensus": intraday_boss.get("fusion") if intraday_boss else None,
-                    "microstructure": intraday_boss.get("microstructure") if intraday_boss else None,
-                    "event_headline": ev_to_analyze.get("headline", "NO_CATALYST"),
-                    "event_source": ev_to_analyze.get("source", "NONE"),
-                    "analysis": analysis,
-                    "ensemble": consensus,
-                    "final_decision": effective_decision,
-                    "v1_decision": v1_decisions.get(best["symbol"], {}).get("direction", "NO_TRADE"),
-                    "phase1_decision": best["candidate_direction"],
-                    "phase2_decision": "TRADE" if prob >= ml_threshold else "NO_TRADE",
-                    "decision_price": decision_price,
-                    "simulated_fill_price": simulated_fill_price,
-                    "decision_to_fill_latency_ms": (processing_end_time - processing_start_time).total_seconds() * 1000,
-                    "slippage": abs(simulated_fill_price - decision_price),
-                })
-                self.trade_journal = self.trade_journal[:50]
-
-                if effective_decision != "NO_TRADE":
-                    sym = best["symbol"]
-                    try:
-                        live_q = await get_live_quote(sym)
-                        ltp = float(live_q.get("ltp") or best["ltp"])
-                    except Exception:
-                        ltp = float(best["ltp"])
-
-                    direction = best["candidate_direction"]
-                    token = instruments.get(sym, sym)
-                    exit_plan = exit_engine.compute_exits(
-                        entry_price=ltp,
-                        atr14=best.get("atr14", 0.0),
-                        direction=direction,
-                        max_hold_minutes=exit_engine.MAX_HOLD_MINUTES,
-                        ema_trend_aligned=(best.get("ema9", 0) > best.get("ema21", 0)) if direction == "LONG" else (best.get("ema9", 0) < best.get("ema21", 0)),
-                    )
-                    account = await broker.get_account()
-                    buying_power = account.get("cash", 0)
-                    total_equity = account.get("total_equity", buying_power)
-                    sl_distance = abs(ltp - exit_plan["stop_loss"])
-                    qty_risk = int((total_equity * 0.005) / sl_distance) if sl_distance > 0 else 0
-                    max_qty = int(min(buying_power, total_equity * settings.max_position_size_pct / 100) / (ltp * 1.001)) if ltp > 0 else 0
-                    qty = min(qty_risk, max_qty)
-                    if qty > 0 and self._adaptive_size_multiplier < 1.0:
-                        qty = max(1, int(qty * self._adaptive_size_multiplier))
-                    if qty > 0:
-                        current_positions = await broker.get_positions()
-                        positions_map = {p.get("ticker", p.get("symbol")): p for p in current_positions}
-                        trade_sector = SYMBOL_SECTORS.get(sym, "OTHER")
-                        sector_notional = sum(
-                            abs(float(p.get("quantity", 0)) * float(p.get("current_price", p.get("avg_price", 0))))
-                            for p in current_positions
-                            if SYMBOL_SECTORS.get(str(p.get("symbol", "")).upper(), "OTHER") == trade_sector
-                        )
-                        vix_val = (
-                            float(self._latest_market_regime["india_vix"])
-                            if self._latest_market_regime.get("india_vix") is not None
-                            else None
-                        )
-                        risk_decision = self.risk_manager.evaluate_trade(
-                            ticker=token,
-                            direction="BUY" if direction == "LONG" else "SELL",
-                            quantity=qty,
-                            price=ltp,
-                            portfolio_equity=total_equity,
-                            portfolio_positions=positions_map,
-                            portfolio_cash=buying_power,
-                            portfolio_drawdown=account.get("drawdown_pct", 0.0),
-                            sector=trade_sector,
-                            sector_current_pct=(sector_notional / total_equity * 100.0) if total_equity > 0 else 0.0,
-                            daily_realised_loss_pct=abs(self.daily_realised_loss) / total_equity * 100 if total_equity > 0 else 0,
-                            price_age_seconds=0.0,
-                            is_live=not getattr(broker, "is_paper", False),
-                            current_atr=float(best.get("atr14") or 0.0) or None,
-                            baseline_atr=float(best.get("baseline_atr") or 0.0) or None,
-                            india_vix=vix_val,
-                        )
-                        if risk_decision.approved and int(risk_decision.approved_quantity) > 0:
-                            resp = await broker.place_order(
-                                ticker=token,
-                                direction="BUY" if direction == "LONG" else "SELL",
-                                quantity=int(risk_decision.approved_quantity),
-                                order_type="MARKET",
-                                price=ltp,
-                                tag="intraday_phase2a",
-                            )
-                            if resp.get("status") in ("FILLED", "EXCHANGE_PENDING", "COMPLETE"):
-                                self._exit_plans[token] = {**exit_plan, "regime": "trending"}
-                                self._entry_times[token] = datetime.now(timezone.utc)
-                                self._entry_contexts[sym] = {
-                                    "ml_probability": prob,
-                                    "features": best,
-                                }
-                                self.add_log("INFO", f"[INTRADAY BUY] {sym} x{risk_decision.approved_quantity} @ Rs.{ltp:.2f}")
-
-        # Manage intraday exits ONLY for tracked intraday _exit_plans (never touch protected swing CNC holdings)
-        positions = await broker.get_positions()
-        for pos in positions:
-            position_ticker = pos.get("ticker", pos.get("symbol", ""))
-            sym = next((name for name, key in instruments.items() if key == position_ticker), pos.get("symbol", "")).upper()
-            if sym in protected_swing_symbols:
-                continue
-            plan = self._exit_plans.get(position_ticker)
-            if not plan or plan.get("pending"):
-                continue
-
-            qty = abs(pos.get("quantity", 0))
-            if qty <= 0:
-                continue
-            current_price = pos.get("current_price", pos.get("ltp", 0.0))
-            etime = self._entry_times.get(position_ticker)
-            feats = next((f for f in all_features if f["symbol"] == sym), None)
-            now_ist_clock = datetime.now(IST_ZONE).time()
-            if now_ist_clock.hour > 15 or (now_ist_clock.hour == 15 and now_ist_clock.minute >= 15):
-                decision = {"exit": True, "reason": "NSE_EOD_SQUAREOFF (15:15 IST)", "urgency": "SOFT"}
-            else:
-                decision = exit_engine.should_exit(
-                    position=pos,
-                    current_price=current_price,
-                    exits=plan,
-                    current_features=feats,
-                    entry_time=etime,
-                )
-            if decision["exit"]:
-                side = pos.get("side", "LONG")
-                exit_dir = "BUY" if side == "SHORT" else "SELL"
-                exit_resp = await broker.place_order(
-                    ticker=position_ticker,
-                    direction=exit_dir,
-                    quantity=qty,
-                    order_type="MARKET",
-                    price=current_price,
-                    tag="intraday_exit",
-                )
-                if exit_resp.get("status") == "FILLED":
-                    realised_pnl = float(exit_resp.get("realized_pnl", 0.0))
-                    self.daily_realised_loss += min(0.0, realised_pnl)
-                    self.consecutive_losses = 0 if realised_pnl > 0 else self.consecutive_losses + 1
-                    self._record_closed_trade_learning(
-                        symbol=sym,
-                        regime=str(plan.get("regime", "trending")),
-                        realized_pnl=realised_pnl,
-                        notional=float(exit_resp.get("notional") or current_price * qty),
-                        commission=float(exit_resp.get("commission") or 0.0),
-                        reason=str(decision["reason"]),
-                        strategy="intraday_30m",
-                        entry_price=float(pos.get("avg_price") or plan.get("entry_price") or 0.0),
-                        exit_price=float(current_price),
-                        entry_features=feats,
-                    )
-                    self._exit_plans.pop(position_ticker, None)
-                    self._entry_times.pop(position_ticker, None)
-                    self.add_log("INFO", f"[INTRADAY EXIT] Closed {sym} x{qty} | {decision['reason']} | PnL: Rs.{realised_pnl:.2f}")
+        return None
 
     async def run_single_cycle(self, auto_strategy: AutoStrategyMode | None = None) -> Dict[str, Any]:
-        """Run one deterministic autonomous AI cycle (MTM + Swing CNC AI + optional Intraday AI)."""
+        """Run one deterministic autonomous AI cycle (MTM + Swing CNC AI)."""
         from core.config import get_settings
         from services.providers.upstox_market_data import INSTRUMENT_KEYS
 

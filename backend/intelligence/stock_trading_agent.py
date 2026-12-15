@@ -54,26 +54,18 @@ class StockTradingAgent:
         flip_conditions: list[str] = []
 
         sw = oracle.get("models", {}).get("swing_15d", {})
-        ml = oracle.get("models", {}).get("intraday_ml", {})
         news = oracle.get("models", {}).get("news_debate", {})
         ens = oracle.get("ensemble", {})
 
         net_15d = sw.get("predicted_15d_net_pct")
         if net_15d is not None and float(net_15d) <= 0.0:
             need = round(0.01 - float(net_15d), 2)
-            reasons.append(f"15d net forecast is {net_15d:+.2f}% (needs > 0.00% after 0.32% CNC cost)")
-            flip_conditions.append(f"15d Swing alpha improves by at least +{need:.2f}%")
+            reasons.append(f"15d net forecast is {net_15d:+.2f}% (needs > 0.00% after rupee costs)")
+            flip_conditions.append(f"Swing alpha improves by at least +{need:.2f}%")
 
         if str(news.get("decision", "")).upper() == "NO_TRADE" and ens.get("pillar_votes", {}).get("news") == "VETO":
             reasons.append(f"News Intelligence vetoed: {news.get('bear_case') or news.get('headline')}")
             flip_conditions.append("Adverse news catalyst clears or material positive filing offsets risk")
-
-        raw_prob = ml.get("raw_probability")
-        ml_th = float(ml.get("approval_threshold") or 0.66)
-        if raw_prob is not None and float(raw_prob) < ml_th:
-            gap = round((ml_th - float(raw_prob)) * 100.0, 1)
-            reasons.append(f"Intraday 6-model ML prob {float(raw_prob)*100:.1f}% is below {ml_th*100:.0f}% threshold")
-            flip_conditions.append(f"Intraday ML conviction rises +{gap:.1f}pp (plus OOS 95% CI > 0 gate)")
 
         if deep_info and deep_info.get("uncertainty_abstain"):
             reasons.append(f"PyTorch Conformal 90% interval width {deep_info['conformal_width_90_pct']}% exceeds risk band")
@@ -191,7 +183,6 @@ class StockTradingAgent:
         return {
             "oracle": oracle,
             "deep_quant_pytorch": dq,
-            "microstructure_30m": models.get("microstructure_30m"),
             "options_regime": models.get("options_regime"),
             "boss_consensus": models.get("boss_consensus"),
             "counterfactual": cf,
@@ -273,7 +264,6 @@ class StockTradingAgent:
             s = o["symbol"]
             dq = deep_map.get(s, {})
             sw_m = o["models"]["swing_15d"]
-            ml_m = o["models"]["intraday_ml"]
             comp_rows.append(
                 {
                     "symbol": s,
@@ -288,11 +278,6 @@ class StockTradingAgent:
                     "conformal_low_90_pct": dq.get("conformal_low_90_pct"),
                     "conformal_high_90_pct": dq.get("conformal_high_90_pct"),
                     "conformal_width_90_pct": dq.get("conformal_width_90_pct"),
-                    "ml_prob_pct": (
-                        round(float(ml_m["raw_probability"]) * 100.0, 1)
-                        if ml_m.get("raw_probability") is not None
-                        else None
-                    ),
                     "rsi": o["technicals"]["rsi"],
                 }
             )
@@ -304,11 +289,11 @@ class StockTradingAgent:
         *,
         scorer: Callable[[str], Dict[str, Any]] | None = None,
     ) -> Dict[str, Any]:
-        from intelligence.ai_debate import ai_debate_engine
         from intelligence.event_radar import event_radar
+        from intelligence.rss_ingester import fetch_live_headlines
 
         sym_u = self.norm_symbol(symbol)
-        live_items = await asyncio.to_thread(ai_debate_engine.fetch_live_headlines, sym_u, 3)
+        live_items = await asyncio.to_thread(fetch_live_headlines, sym_u, 3)
         radar_items = event_radar.fetch_recent_events(sym_u, include_simulated=False)[:2]
         seen_hl: set[str] = set()
         news_rows: List[Dict[str, Any]] = []

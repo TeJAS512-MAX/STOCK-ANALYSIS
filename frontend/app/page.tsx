@@ -20,7 +20,7 @@ import {
   TradeSignalsView, OrderBookView, PortfolioView, RiskMonitorView,
   TokenSettingsView, NewsSection, TradingBotView, LivePositions,
   AITerminalView, OpportunitiesView,
-  PaperValidationView, RobustnessView, AIQuantChatView,
+  PaperValidationView, RobustnessView,
 } from '@/components/market/MarketViews'
 import {
   MarketOverviewView, EventRadarView, CompanyIntelView, CausalMapView,
@@ -35,7 +35,6 @@ import SpecialistsTelemetryStrip from '@/components/market/SpecialistsTelemetryS
 
 const QUICK_NAV_ITEMS = [
   { id: 'bot', label: 'Agent 1 · Stock & Trading AI' },
-  { id: 'ai_chat', label: 'Agent 2 · AI Chatbot Agent' },
   { id: 'dashboard', label: 'Overview' },
   { id: 'overview', label: 'NSE Market Screener' },
   { id: 'positions', label: 'Paper Holdings' },
@@ -266,11 +265,9 @@ export default function DashboardPage() {
                     ? 'Overview'
                     : activePage === 'bot'
                       ? 'Agent 1 · Stock & Trading AI'
-                      : activePage === 'ai_chat'
-                        ? 'Agent 2 · AI Chatbot Agent'
-                        : activePage === 'news_intel'
-                          ? 'Market News'
-                          : activePage.replace(/_/g, ' ')}
+                      : activePage === 'news_intel'
+                        ? 'Market News'
+                        : activePage.replace(/_/g, ' ')}
                 </h1>
                 <span className={clsx(
                   'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-medium border',
@@ -441,17 +438,17 @@ export default function DashboardPage() {
 
                 <div className="card p-4 flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-900">Agent 2 · AI Chatbot Agent</div>
+                    <div className="text-xs font-semibold text-slate-900">Walk-Forward Validation &amp; Kill Rule</div>
                     <div className="text-[11px] text-slate-500 truncate">
-                      Portfolio audit, risk queries &amp; command desk ({agentsData?.agents?.chatbot_agent?.active_sessions ?? 0} active sessions)
+                      Rupee cost &amp; 20% STCG audit · Benchmark &amp; DSR validation gates
                     </div>
                   </div>
                   <button
                     type="button"
-                    onClick={() => setActivePage('ai_chat')}
+                    onClick={() => setActivePage('performance')}
                     className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-semibold shrink-0 transition-colors"
                   >
-                    Open Agent 2 →
+                    View Validation →
                   </button>
                 </div>
               </section>
@@ -712,12 +709,10 @@ export default function DashboardPage() {
           )}
 
           {activePage === 'positions' && <LivePositions />}
-          {activePage === 'ai_chat' && <AIQuantChatView onQuickTrade={(sym) => setQuickTradeSymbol(sym)} />}
           {activePage === 'signals' && <TradeSignalsView />}
           {activePage === 'ai_terminal' && <AITerminalView />}
           {activePage === 'opportunities' && <OpportunitiesView />}
           {activePage === 'event_radar' && <EventRadarView />}
-          {activePage === 'ai_debate' && <AITerminalView />}
           {activePage === 'paper' && <PaperValidationView />}
           {activePage === 'overview' && (
             <MarketOverviewView

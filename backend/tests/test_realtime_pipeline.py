@@ -348,7 +348,6 @@ async def test_signals_dynamic_scan_overlay_and_1d_fallback(monkeypatch):
         monkeypatch.setattr(sig_mod, "_BG_DAILY_REFRESH_TS", 0.0)
         from intelligence import deep_quant_net as dq_mod
         monkeypatch.setattr(dq_mod, "predict_deep_swing_for_universe", lambda **kw: {"DABUR": {"deep_pred_15d_pct": 1.2}})
-        monkeypatch.setattr(sig_mod, "get_candidate_status", lambda: {"state": "withheld"})
         monkeypatch.setattr(
             umd,
             "get_live_quotes_batch",

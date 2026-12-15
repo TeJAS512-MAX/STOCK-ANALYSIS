@@ -3,7 +3,7 @@
 import React, { useState, useRef } from "react";
 import { Volume2, VolumeX } from "lucide-react";
 
-export function playUiSound(type: "click" | "wormhole" | "alert" | "success") {
+export function playUiSound(type: "click" | "bridge" | "alert" | "success") {
   if (typeof window === "undefined") return;
   try {
     const AudioContext = window.AudioContext || (window as unknown as { webkitAudioContext: typeof window.AudioContext }).webkitAudioContext;
@@ -21,8 +21,8 @@ export function playUiSound(type: "click" | "wormhole" | "alert" | "success") {
       gain.connect(ctx.destination);
       osc.start();
       osc.stop(ctx.currentTime + 0.08);
-    } else if (type === "wormhole") {
-      // Futuristic teleportation whoosh
+    } else if (type === "bridge") {
+      // Soft chime for cash bridge activation
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = "sawtooth";

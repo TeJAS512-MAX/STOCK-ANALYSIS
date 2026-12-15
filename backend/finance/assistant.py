@@ -83,10 +83,10 @@ class FinanceAssistant:
         suggestions: Optional[List[str]] = None,
         open_tool: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
-        sing = self.cns.predict_current_singularity()
-        w = self.state.active_wormholes[0].model_dump() if self.state.active_wormholes else None
+        horizon = self.cns.assess_gst_horizon()
+        bridge = self.state.active_cash_bridges[0].model_dump() if self.state.active_cash_bridges else None
         self.ctx["last_intent"] = intent
-        
+
         return {
             "plain_language_summary": summary,
             "exact_numbers": numbers,
@@ -98,8 +98,8 @@ class FinanceAssistant:
             "open_tool": open_tool,
             "intent": intent,
             "source": "finance_assistant",
-            "singularity": sing.model_dump(),
-            "wormhole": w,
+            "gst_horizon": horizon.model_dump(),
+            "cash_bridge": bridge,
             "state": self.state.model_dump()
         }
 
@@ -130,7 +130,7 @@ class FinanceAssistant:
             return self._action_update_balance(q, message)
 
         # 5. Action: Cash Bridge
-        if re.search(r"\b(bridge|activate bridge|bridge cash|wormhole)\b", q):
+        if re.search(r"\b(bridge|activate bridge|bridge cash|cash bridge)\b", q):
             return self._action_cash_bridge()
 
         # 6. Topic explanations (ITC, MSME 45-day rule, e-invoicing, etc.)

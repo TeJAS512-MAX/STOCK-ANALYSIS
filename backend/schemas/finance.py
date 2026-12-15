@@ -103,30 +103,48 @@ class Obligation(BaseModel):
     priority: int = Field(default=1, description="1=Supreme critical, 5=Flexible")
     is_negotiable: bool = False
 
-# --- GST SINGULARITY & TAX VAULT ---
+# --- GST ACCRUAL RISK & TAX VAULT ---
 
 class GSTLiabilitySnapshot(BaseModel):
     period: str = Field(..., description="e.g. 2026-11 (GSTR-3B due on 20th of next month)")
     gstr3b_due_date: date
     output_gst_gross: float = Field(..., description="Total GST accrued from issued invoices")
-    gst_on_unpaid_invoices: float = Field(..., description="THE DEADLY ACCRUAL TRAP: GST owed on cash not yet received")
+    gst_on_unpaid_invoices: float = Field(..., description="Statutory GST owed on cash not yet received")
     input_tax_credit_booked: float = Field(..., description="Valid ITC from GSTR-2B reconciled suppliers")
     itc_blocked_or_risky: float = Field(default=0.0, description="ITC blocked due to supplier non-filing")
     net_gst_cash_payable: float = Field(..., description="Output GST minus eligible ITC")
-    tax_vault_reserved: float = Field(default=0.0, description="Cash physically ring-fenced in Intelligent Tax Vault")
+    tax_vault_reserved: float = Field(default=0.0, description="Cash ring-fenced in Tax Vault")
     tax_deficit: float = Field(default=0.0, description="Shortfall between cash payable and tax vault")
-    singularity_risk_score: float = Field(..., ge=0.0, le=1.0, description="Probability of working capital freeze")
+    shortfall_risk_score: float = Field(..., ge=0.0, le=1.0, description="Probability of GSTR-3B cash shortfall")
 
-# --- LIQUIDITY WORMHOLE (THE CROWN JEWEL) ---
 
-class WormholeStep(BaseModel):
+class GSTHorizonAssessment(BaseModel):
+    id: str = Field(default_factory=lambda: f"GSTH-{uuid.uuid4().hex[:6].upper()}")
+    detection_timestamp: datetime = Field(default_factory=datetime.utcnow)
+    event_horizon_date: date
+    days_to_event_horizon: int
+    cash_shortfall_depth: float
+    statutory_tax_demand: float
+    tax_vault_deficit: float
+    gst_accrual_trap_component: float
+    probability_of_default: float = Field(..., ge=0.0, le=1.0)
+    is_shortfall_imminent: bool
+    severity: Literal["LOW", "ELEVATED", "CRITICAL"] = "LOW"
+    primary_trapped_invoice_id: str = ""
+    primary_debtor_name: str = ""
+    causal_root_chains: List[str] = Field(default_factory=list)
+
+
+# --- RECEIVABLES CASH BRIDGE ---
+
+class CashBridgeStep(BaseModel):
     step_number: int
     action_type: Literal[
-        "ACCELERATED_DYNAMIC_DISCOUNT", 
-        "REVERSE_INVOICE_FACTORING_PAPER", 
-        "TAX_VAULT_AUTO_SWEEP", 
+        "ACCELERATED_DYNAMIC_DISCOUNT",
+        "REVERSE_INVOICE_FACTORING_PAPER",
+        "TAX_VAULT_AUTO_SWEEP",
         "EMI_BALLOON_RESCHEDULING",
-        "SUPPLIER_ITC_RETENTION_OFFSET"
+        "SUPPLIER_ITC_RETENTION_OFFSET",
     ]
     target_entity: str
     amount_unlocked: float
@@ -135,17 +153,17 @@ class WormholeStep(BaseModel):
     confidence: float
     causal_mechanism: str
 
-class LiquidityWormhole(BaseModel):
-    id: str = Field(default_factory=lambda: f"WRM-{uuid.uuid4().hex[:6].upper()}")
-    title: str = Field(..., description="e.g. Operation Trident Surge: 3-Way GST Liquidity Bridge")
-    singularity_id: str
-    steps: List[WormholeStep]
+
+class CashBridgePlan(BaseModel):
+    id: str = Field(default_factory=lambda: f"BRG-{uuid.uuid4().hex[:6].upper()}")
+    title: str = Field(..., description="Early-settlement & Tax Vault cash bridge strategy")
+    horizon_id: str
+    steps: List[CashBridgeStep]
     gross_liquidity_created: float
     total_net_cost: float
     effective_apr_annualized: float
     runway_days_restored: int
-    singularity_evasion_probability: float = Field(..., ge=0.0, le=1.0)
-    constitutional_clearance: bool = True
+    shortfall_coverage_probability: float = Field(..., ge=0.0, le=1.0)
     status: Literal["SYNTHESIZED", "APPROVED_BY_HUMAN", "EXECUTED", "REJECTED"] = "SYNTHESIZED"
     explanation_narrative: str
     counterfactual_inaction_damage: str
@@ -172,7 +190,7 @@ class MoneyHealthGenome(BaseModel):
     gst_accrual_shield: int = Field(..., ge=0, le=100)
     customer_payment_velocity: int = Field(..., ge=0, le=100)
     debt_gravity_balance: int = Field(..., ge=0, le=100)
-    trajectory: Literal["EVOLVING_THRIVING", "STABLE_BALANCED", "DECAYING_WARNING", "BLACK_HOLE_IMMINENT"]
+    trajectory: Literal["EVOLVING_THRIVING", "STABLE_BALANCED", "DECAYING_WARNING", "CRITICAL_SHORTFALL"]
     genome_markers: Dict[str, str] = Field(default_factory=dict)
 
 # --- COMPLETE CAUSAL FINANCIAL ORGANISM STATE ---
@@ -200,7 +218,7 @@ class AetherPravahState(BaseModel):
     suppliers: List[Supplier]
     obligations: List[Obligation]
     gst_snapshot: GSTLiabilitySnapshot
-    active_wormholes: List[LiquidityWormhole]
+    active_cash_bridges: List[CashBridgePlan]
     rupee_packets: List[RupeePacket]
     causal_nodes: List[CausalNode]
     causal_edges: List[CausalEdge]

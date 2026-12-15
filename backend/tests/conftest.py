@@ -41,15 +41,8 @@ async def client() -> AsyncGenerator[AsyncClient, None]:
 
 @pytest.fixture(autouse=True)
 def _reset_singleton_cooldowns():
-    """Prevent singleton LLM rate-limit cooldowns from leaking across tests."""
+    """Reset shared route signal caches between tests."""
     yield
-    try:
-        from intelligence.ai_debate import ai_debate_engine
-
-        ai_debate_engine._gemini_cooldown_until = 0.0
-        ai_debate_engine._freemodel_cooldown_until = 0.0
-    except Exception:
-        pass
     try:
         from api.routes import signals as sig_mod
 

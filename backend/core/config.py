@@ -141,6 +141,13 @@ class Settings(BaseSettings):
     cnc_delivery_stamp_duty_buy_pct: float = 0.015
     cnc_delivery_exchange_sebi_pct: float = 0.00327
     cnc_delivery_gst_pct: float = 18.0
+    stcg_tax_rate_pct: float = 20.0
+
+    # ── Automated Live/Paper Kill Rule Thresholds ──────────────
+    kill_rule_min_trades: int = Field(default=8, ge=3, le=50)
+    kill_rule_min_win_rate_pct: float = Field(default=35.0, ge=5.0, le=80.0)
+    kill_rule_min_profit_factor: float = Field(default=0.75, ge=0.1, le=2.0)
+    kill_rule_max_drawdown_pct: float = Field(default=12.0, ge=2.0, le=50.0)
 
     # ── Security ─────────────────────────────────────────────
     jwt_secret_key: SecretStr = Field(..., min_length=32)

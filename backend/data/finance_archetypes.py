@@ -7,7 +7,6 @@ from schemas.finance import (
     RupeePacket, AetherPravahState
 )
 from finance.physics.engine import MoneyPhysicsEngine
-from finance.physics.singularity import GSTSingularityPredictor
 
 def create_user_custom_business(
     company_name: str = "My Business Enterprise",
@@ -60,7 +59,7 @@ def create_user_custom_business(
         net_gst_cash_payable=0.0,
         tax_vault_reserved=tax_vault,
         tax_deficit=0.0,
-        singularity_risk_score=0.1
+        shortfall_risk_score=0.1
     )
 
     packets = [
@@ -106,7 +105,7 @@ def create_user_custom_business(
         suppliers=suppliers,
         obligations=obligations,
         gst_snapshot=gst_snapshot,
-        active_wormholes=[],
+        active_cash_bridges=[],
         rupee_packets=packets,
         causal_nodes=[],
         causal_edges=[]
@@ -117,7 +116,7 @@ def generate_bharat_steel_data(today: date = date(2026, 11, 16)) -> AetherPravah
     Archetype 1: Bharat Steel Traders
     Wholesale B2B Steel Trader (Raipur & Navi Mumbai).
     Razor-thin margins, high volume, heavy reliance on 60-90 day enterprise credit.
-    Currently facing an acute GST Accrual Singularity on Nov 20!
+    Currently facing an acute GSTR-3B accrual shortfall on Nov 20!
     """
     biz = BusinessProfile(
         id="BIZ-BHARAT-STEEL",
@@ -274,7 +273,7 @@ def generate_bharat_steel_data(today: date = date(2026, 11, 16)) -> AetherPravah
         net_gst_cash_payable=284915.0,
         tax_vault_reserved=35000.0,  # Only 35k reserved!
         tax_deficit=249915.0,
-        singularity_risk_score=0.94
+        shortfall_risk_score=0.94
     )
 
     bank_cash = 185000.0  # Liquid cash in SBI
@@ -324,9 +323,9 @@ def generate_bharat_steel_data(today: date = date(2026, 11, 16)) -> AetherPravah
         gst_accrual_shield=19,
         customer_payment_velocity=41,
         debt_gravity_balance=62,
-        trajectory="BLACK_HOLE_IMMINENT",
+        trajectory="CRITICAL_SHORTFALL",
         genome_markers={
-            "PRIMARY_RISK": "GST Accrual Singularity on Nov 20",
+            "PRIMARY_RISK": "GSTR-3B Accrual Shortfall on Nov 20",
             "DEFICIT": "₹2,49,915.00 shortfall against statutory GSTR-3B",
             "VISCOSITY": "3.85 (High friction from Enterprise 30-day payment lag)"
         }
@@ -341,7 +340,7 @@ def generate_bharat_steel_data(today: date = date(2026, 11, 16)) -> AetherPravah
         suppliers=suppliers,
         obligations=obligations,
         gst_snapshot=gst_snapshot,
-        active_wormholes=[],
+        active_cash_bridges=[],
         rupee_packets=rupee_packets,
         causal_nodes=[],
         causal_edges=[]
@@ -435,7 +434,7 @@ def generate_vastrakala_data(today: date = date(2026, 11, 16)) -> AetherPravahSt
         net_gst_cash_payable=93085.0,
         tax_vault_reserved=40000.0,
         tax_deficit=53085.0,
-        singularity_risk_score=0.68
+        shortfall_risk_score=0.68
     )
 
     bank_cash = 210000.0
@@ -480,7 +479,7 @@ def generate_vastrakala_data(today: date = date(2026, 11, 16)) -> AetherPravahSt
         suppliers=suppliers,
         obligations=obligations,
         gst_snapshot=gst_snapshot,
-        active_wormholes=[],
+        active_cash_bridges=[],
         rupee_packets=rupee_packets,
         causal_nodes=[],
         causal_edges=[]
@@ -574,7 +573,7 @@ def generate_nexus_pulse_data(today: date = date(2026, 11, 16)) -> AetherPravahS
         net_gst_cash_payable=68000.0,
         tax_vault_reserved=50000.0,
         tax_deficit=18000.0,
-        singularity_risk_score=0.25
+        shortfall_risk_score=0.25
     )
 
     bank_cash = 480000.0
@@ -619,7 +618,7 @@ def generate_nexus_pulse_data(today: date = date(2026, 11, 16)) -> AetherPravahS
         suppliers=suppliers,
         obligations=obligations,
         gst_snapshot=gst_snapshot,
-        active_wormholes=[],
+        active_cash_bridges=[],
         rupee_packets=rupee_packets,
         causal_nodes=[],
         causal_edges=[]

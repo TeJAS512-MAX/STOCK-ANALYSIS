@@ -85,7 +85,7 @@ def fuse_specialist_signals(
     o = clip_unit(options_score)
     cost = max(0.0, min(1.0, float(execution_cost)))
 
-    raw_score = (0.40 * m) + (0.25 * t) + (0.15 * n) + (0.10 * o) - (0.10 * cost)
+    raw_score = (0.60 * t) + (0.25 * n) + (0.15 * o) - (0.10 * cost)
     final_score = clip_unit(raw_score)
 
     eff_conf = max(0.0, min(1.0, float(confidence)))
@@ -128,10 +128,9 @@ def fuse_specialist_signals(
         "decision": decision,
         "disagreement_detected": disagreement,
         "weights": {
-            "micro_score": round(0.40 * m, 4),
-            "trend_score": round(0.25 * t, 4),
-            "news_score": round(0.15 * n, 4),
-            "options_score": round(0.10 * o, 4),
+            "trend_score": round(0.60 * t, 4),
+            "news_score": round(0.25 * n, 4),
+            "options_score": round(0.15 * o, 4),
             "execution_cost": round(-0.10 * cost, 4),
         },
         "reasons": reasons,
@@ -151,12 +150,10 @@ async def evaluate_symbol_boss(
     so BotEngine & Chatbot can invoke BossAgent with zero duplicate network I/O.
     """
     from trading.bot_engine import engine
-    from intelligence.ai_debate import ai_debate_engine
     from intelligence.deep_quant_net import predict_deep_swing_for_universe
     from intelligence.event_radar import event_radar
-    from intelligence.feature_store import live_feature_store
-    from intelligence.microstructure_agent import build_microstructure_frame, microstructure_agent
     from intelligence.options_regime_agent import fetch_live_options_regime
+    from intelligence.rss_ingester import fetch_live_headlines, score_headlines_sentiment
     from intelligence.swing_alpha import score_latest_swing_universe
     from services.providers.upstox_market_data import get_candles, get_live_quote
     from trading.paper_broker import estimate_cnc_round_trip_cost
@@ -205,7 +202,7 @@ async def evaluate_symbol_boss(
     async def _fetch_news():
         try:
             rss_items, radar_events = await asyncio.gather(
-                asyncio.to_thread(ai_debate_engine.fetch_live_headlines, sym, 6),
+                asyncio.to_thread(fetch_live_headlines, sym, 6),
                 asyncio.to_thread(event_radar.fetch_recent_events, sym, False),
                 return_exceptions=True,
             )
@@ -214,7 +211,7 @@ async def evaluate_symbol_boss(
                 combined.extend(radar_events[:3])
             if not isinstance(rss_items, Exception) and rss_items:
                 combined.extend(rss_items[:6])
-            return ai_debate_engine.score_headlines_sentiment(combined, symbol=sym)
+            return score_headlines_sentiment(combined, symbol=sym)
         except Exception as exc:
             return {"score": 0.0, "sentiment": "NEUTRAL", "headline": f"RSS fallback ({exc})", "headlines_count": 0, "material_count": 0, "hard_veto": False}
 
@@ -232,47 +229,7 @@ async def evaluate_symbol_boss(
         except Exception as exc:
             logger.debug("Parquet 30m fallback skipped for %s: %s", sym, exc)
 
-    # 1. Sync Phase 1 FeatureStore & run Phase 4A Microstructure inference
-    micro_out = {
-        "prob_down": 0.3333,
-        "prob_neutral": 0.3334,
-        "prob_up": 0.3333,
-        "confidence": 0.3334,
-        "signal": "HOLD",
-        "micro_score": 0.0,
-        "model_loaded": False,
-    }
-    if candles_30m:
-        if "PYTEST_CURRENT_TEST" not in os.environ:
-            try:
-                live_feature_store.load_candles(sym, candles_30m)
-                if float(quote.get("ltp") or 0.0) > 0:
-                    live_feature_store.update({
-                        "symbol": sym,
-                        "timestamp": quote.get("timestamp") or candles_30m[-1].get("timestamp", ""),
-                        "ltp": float(quote.get("ltp") or 0.0),
-                        "bid_qty": float(quote.get("bid_qty") or 0.0),
-                        "ask_qty": float(quote.get("ask_qty") or 0.0),
-                        "order_book_imbalance": float(quote.get("order_book_imbalance") or 0.0),
-                        "volume": float(candles_30m[-1].get("volume") or 0.0),
-                    })
-            except Exception as fs_exc:
-                logger.debug("FeatureStore sync skipped for %s: %s", sym, fs_exc)
-
-        mkt_1, mkt_5 = live_feature_store._market_return_snapshot(sym)
-        frame = build_microstructure_frame(
-            candles_30m,
-            include_targets=False,
-            market_ret_1=mkt_1,
-            market_ret_5=mkt_5,
-        )
-        if not frame.empty:
-            latest_feat = frame.iloc[-1].to_dict()
-            if "order_book_imbalance" in quote and quote.get("order_book_imbalance") is not None:
-                latest_feat["order_book_imbalance"] = float(quote["order_book_imbalance"])
-            micro_out = microstructure_agent.predict(latest_feat, sequence_df=frame)
-
-    # 2. Swing + DeepQuant composite
+    # 1. Swing + DeepQuant composite (Microstructure intraday model removed after negative OOS)
     ranked = swing_data.get("all_ranked") or []
     sym_swing = next((row for row in ranked if str(row.get("symbol", "")).upper() == sym), {})
     sym_deep = deep_map.get(sym, {}) if isinstance(deep_map, dict) else {}
@@ -286,7 +243,7 @@ async def evaluate_symbol_boss(
     else:
         trend_score = swing_unit
 
-    # 3. Execution friction estimate for ~1 tranche notional
+    # 2. Execution friction estimate for ~1 tranche notional
     fallback_px = float(candles_30m[-1].get("close") or 0.0) if candles_30m else 0.0
     ltp = float(quote.get("ltp") or sym_swing.get("ltp") or fallback_px or 0.0)
     ref_notional = max(ltp * max(1.0, round(min(capital * 0.20, 10_000.0) / max(ltp, 1.0))), 10_000.0) if ltp > 0 else 10_000.0
@@ -294,12 +251,12 @@ async def evaluate_symbol_boss(
     rt_pct = float(rt_cost.get("total_pct") or 0.25)
     exec_penalty = round(max(0.0, min(1.0, rt_pct / 1.0)), 4)
 
-    # 4. Risk state
+    # 3. Risk state
     risk_summary = engine.risk_manager.get_metrics_summary()
     trading_halted = bool(risk_summary.get("trading_halted", False))
 
     base_conf = compute_base_confidence(
-        micro_confidence=float(micro_out.get("confidence", 0.33)),
+        micro_confidence=0.50,
         swing_abstain=bool(sym_swing.get("uncertainty_abstain", False)),
         deep_abstain=bool(sym_deep.get("uncertainty_abstain", False)),
         cooldown_veto=bool(sym_swing.get("cooldown_veto", False)),
@@ -311,7 +268,7 @@ async def evaluate_symbol_boss(
     news_score = float(news_data.get("score") or 0.0)
 
     fusion = fuse_specialist_signals(
-        micro_score=float(micro_out.get("micro_score", 0.0)),
+        micro_score=0.0,
         trend_score=trend_score,
         news_score=news_score,
         options_score=options_score,
@@ -326,17 +283,6 @@ async def evaluate_symbol_boss(
         "ltp": round(ltp, 2),
         "fusion": fusion,
         "specialists": {
-            "microstructure": {
-                "score": float(micro_out.get("micro_score", 0.0)),
-                "signal": micro_out.get("signal", "HOLD"),
-                "confidence": float(micro_out.get("confidence", 0.0)),
-                "prob_up": float(micro_out.get("prob_up", 0.0)),
-                "prob_neutral": float(micro_out.get("prob_neutral", 0.0)),
-                "prob_down": float(micro_out.get("prob_down", 0.0)),
-                "order_book_imbalance": float(quote.get("order_book_imbalance") or 0.0),
-                "model_loaded": bool(micro_out.get("model_loaded", False)),
-                "candles_used": len(candles_30m or []),
-            },
             "trend_composite": {
                 "score": trend_score,
                 "swing_pred_15d_net_pct": round(swing_pred, 3),

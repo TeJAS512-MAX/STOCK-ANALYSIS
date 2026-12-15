@@ -1,0 +1,98 @@
+"""Versioned Swing Alpha Experiment Configuration & Run Logger (MLflow + local JSONL)."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Literal
+
+logger = logging.getLogger(__name__)
+
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+EXPERIMENT_LOG_PATH = DATA_DIR / "experiments_log.jsonl"
+
+
+@dataclass(frozen=True)
+class SwingExperimentConfig:
+    """Single versioned config controlling research training, labels, risk, and execution."""
+
+    schema_version: int = 6
+    horizon_sessions: int = 15
+    rebalance_step: int = 5
+    max_positions: int = 10
+    max_per_sector: int = 3
+    max_position_pct: float = 12.0
+    total_allocation_pct: float = 50.0
+    production_allocation_pct: float = 75.0
+    ridge_alpha_default: float = 500.0
+    entry_edge_buffer_pct: float = 0.25
+    turnover_hysteresis_pct: float = 0.75
+    hard_stop_pct: float = 7.5
+    trail_arm_pct: float = 5.5
+    trail_lock_pct: float = 2.2
+    triple_barrier_tp_pct: float = 8.0
+    triple_barrier_sl_pct: float = 7.5
+    target_ann_vol_pct: float = 16.0
+    regime_throttling: bool = True
+    sizing_mode: Literal["hrp", "inverse_vol", "equal"] = "hrp"
+    fallback_mode: Literal["nifty_etf", "cash"] = "nifty_etf"
+    conformal_abstain_width_pct: float = 22.0
+    meta_label_min_prob: float = 0.50
+    earnings_blackout_sessions: int = 3
+    max_promoter_pledge_pct: float = 15.0
+    holdout_start_date: str | None = "2026-01-01"
+    stcg_tax_rate_pct: float = 20.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def log_experiment_run(
+    run_name: str,
+    config: SwingExperimentConfig | dict[str, Any],
+    metrics: dict[str, Any],
+    *,
+    tags: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Record every research/training run cleanly to MLflow (if active) and local JSONL."""
+    cfg_dict = config.to_dict() if isinstance(config, SwingExperimentConfig) else dict(config)
+    entry = {
+        "run_name": str(run_name),
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "config": cfg_dict,
+        "metrics": {
+            k: v for k, v in metrics.items()
+            if isinstance(v, (int, float, bool, str)) or v is None
+        },
+        "tags": tags or {},
+    }
+
+    if "PYTEST_CURRENT_TEST" not in os.environ:
+        try:
+            import mlflow
+
+            tracking_uri = os.getenv("MLFLOW_TRACKING_URI") or f"file:///{(DATA_DIR / 'mlruns').as_posix()}"
+            mlflow.set_tracking_uri(tracking_uri)
+            mlflow.set_experiment("swing_alpha_nse_cnc")
+            with mlflow.start_run(run_name=run_name):
+                mlflow.log_params({k: str(v) for k, v in cfg_dict.items()})
+                for k, v in entry["metrics"].items():
+                    if isinstance(v, (int, float)) and not isinstance(v, bool):
+                        mlflow.log_metric(k, float(v))
+                if tags:
+                    mlflow.set_tags(tags)
+        except Exception as exc:
+            logger.debug("MLflow tracking skipped (%s); local JSONL audit persisted.", exc)
+
+        try:
+            EXPERIMENT_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+            with EXPERIMENT_LOG_PATH.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, default=str) + "\n")
+        except OSError:
+            pass
+
+    return entry

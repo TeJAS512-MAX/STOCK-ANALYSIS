@@ -633,27 +633,40 @@ export function BacktestingView() {
   const swing = readiness?.swing_15d_model
   const folds: any[] = [
     ...(swing?.dev_folds || []).map((f: any) => ({ ...f, name: f.fold })),
-    ...(swing?.blind_holdout ? [{ ...swing.blind_holdout, name: 'blind_holdout_250d' }] : []),
+    ...(swing?.blind_holdout ? [{ ...swing.blind_holdout, name: swing?.holdout_policy || 'locked_holdout' }] : []),
   ]
-  const intraFolds: any[] = readiness?.walk_forward_oos?.folds || []
 
   return (
     <div className="space-y-4 animate-fade-in">
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <StatCard
-          label="Swing 6-Fold Net OOS"
+          label="Swing Dev OOS Net"
           value={formatSignedInr(swing?.summary?.combined_net_profit ?? 0)}
-          sub={`Outperformance ${formatSignedInr(swing?.summary?.combined_outperformance_vs_benchmark ?? 0)}`}
+          sub={`vs Nifty50 B&H ${formatSignedInr(swing?.summary?.combined_nifty50_buy_hold_profit ?? 0)}`}
           trend={(swing?.summary?.combined_net_profit ?? 0) >= 0 ? 1 : -1}
         />
-        <StatCard label="Profit Factor" value={`${swing?.summary?.combined_profit_factor ?? '--'}`} sub="ALL TRADES NET OF 0.32% COST" trend={1} />
         <StatCard
-          label="Blind Holdout (250d)"
+          label="Profit Factor · DSR"
+          value={`${swing?.summary?.combined_profit_factor ?? '--'} · ${swing?.summary?.deflated_sharpe_ratio ?? '--'}`}
+          sub="RUPEE DP ₹23.60 + 20% STCG"
+          trend={(swing?.summary?.deflated_sharpe_ratio ?? 0) >= 0 ? 1 : -1}
+        />
+        <StatCard
+          label="Blind Holdout (Post-Tax)"
           value={formatSignedInr(swing?.blind_holdout?.mean_net_profit ?? 0, 2, 2)}
-          sub={`Benchmark: ${formatSignedInr(swing?.blind_holdout?.benchmark_equal_weight_profit ?? 0, 2, 2)}`}
+          sub={`Nifty50: ${formatSignedInr(swing?.blind_holdout?.benchmark_nifty50_buy_hold_profit ?? 0, 2, 2)} · EW: ${formatSignedInr(swing?.blind_holdout?.benchmark_equal_weight_profit ?? 0, 2, 2)}`}
           trend={(swing?.blind_holdout?.mean_net_profit ?? 0) >= 0 ? 1 : -1}
         />
-        <StatCard label="Validation Gates" value={swing?.swing_oos_ready ? '8 / 8 PASS' : 'BLOCKED'} sub={`Max Holdout DD: ${swing?.blind_holdout?.worst_offset_max_drawdown_pct ?? '--'}%`} trend={swing?.swing_oos_ready ? 1 : -1} />
+        <StatCard
+          label="Validation Gates"
+          value={(() => {
+            const g = swing?.gates ? Object.values(swing.gates) : []
+            const passed = g.filter(Boolean).length
+            return g.length ? `${passed} / ${g.length} PASS` : (swing?.swing_oos_ready ? 'PASS' : 'BLOCKED')
+          })()}
+          sub={`Daily MTM DD: ${swing?.blind_holdout?.daily_mtm_max_drawdown_pct ?? swing?.blind_holdout?.worst_offset_max_drawdown_pct ?? '--'}%`}
+          trend={swing?.swing_oos_ready ? 1 : -1}
+        />
       </div>
 
       <div className="card p-5">
@@ -719,14 +732,67 @@ export function BacktestingView() {
         </div>
       </div>
 
-      {intraFolds.length > 0 && (
-        <div className="card p-5">
-          <h4 className="text-xs font-semibold uppercase tracking-wider text-text-secondary mb-2">
-            Track B: 30m Intraday Walk-Forward Audit (Gap-Aware 3-Fold OOS)
-          </h4>
-          <p className="text-xs font-mono text-text-muted">
-            Combined Net: ₹{readiness?.walk_forward_oos?.combined_net_profit} · PF {readiness?.walk_forward_oos?.combined_profit_factor} · Trades {readiness?.walk_forward_oos?.combined_trades}
-          </p>
+      {(swing?.capital_sensitivity?.length > 0 || Object.keys(swing?.horizon_sensitivity || {}).length > 0) && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {swing?.capital_sensitivity?.length > 0 && (
+            <div className="card p-5 font-mono text-xs">
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-text-secondary mb-3">
+                Account Capital Sensitivity (Rupee DP ₹23.60 + 20% STCG)
+              </h4>
+              <table className="w-full text-left">
+                <thead>
+                  <tr className="border-b border-terminal-border text-text-muted">
+                    <th className="py-1.5">Capital</th>
+                    <th className="py-1.5 text-right">Post-Tax ₹</th>
+                    <th className="py-1.5 text-right">Ret%</th>
+                    <th className="py-1.5 text-right">Fee Drag%</th>
+                    <th className="py-1.5 text-right">Trades</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(swing.capital_sensitivity || []).map((c: any) => (
+                    <tr key={c.capital_inr} className="border-b border-terminal-border/40">
+                      <td className="py-1.5 font-bold text-text-primary">₹{Number(c.capital_inr).toLocaleString('en-IN')}</td>
+                      <td className={clsx('py-1.5 text-right font-semibold', pnlColor(c.net_profit_inr))}>{formatSignedInr(c.net_profit_inr)}</td>
+                      <td className="py-1.5 text-right">{c.return_pct}%</td>
+                      <td className={clsx('py-1.5 text-right', c.fee_drag_pct_of_gross > 35 ? 'text-fin-neg' : 'text-fin-pos')}>{c.fee_drag_pct_of_gross}%</td>
+                      <td className="py-1.5 text-right">{c.trades}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {Object.keys(swing?.horizon_sensitivity || {}).length > 0 && (
+            <div className="card p-5 font-mono text-xs">
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-text-secondary mb-3">
+                Holding Horizon Robustness (5 / 10 / 15 / 20 Sessions)
+              </h4>
+              <table className="w-full text-left">
+                <thead>
+                  <tr className="border-b border-terminal-border text-text-muted">
+                    <th className="py-1.5">Horizon</th>
+                    <th className="py-1.5 text-right">Mean IC</th>
+                    <th className="py-1.5 text-right">Post-Tax ₹</th>
+                    <th className="py-1.5 text-right">PF</th>
+                    <th className="py-1.5 text-right">Max DD%</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {Object.entries(swing.horizon_sensitivity || {}).map(([k, h]: [string, any]) => (
+                    <tr key={k} className="border-b border-terminal-border/40">
+                      <td className="py-1.5 font-bold text-text-primary">{k}</td>
+                      <td className="py-1.5 text-right">{h.mean_daily_ic}</td>
+                      <td className={clsx('py-1.5 text-right font-semibold', pnlColor(h.net_profit_inr))}>{formatSignedInr(h.net_profit_inr)}</td>
+                      <td className="py-1.5 text-right">{h.profit_factor}</td>
+                      <td className="py-1.5 text-right">{h.max_drawdown_pct}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -735,7 +801,12 @@ export function BacktestingView() {
 
 export function StrategyLabView() {
   const { data: readiness } = useSWR(`${API_BASE}/api/v1/bot/readiness`, fetcher, { refreshInterval: 15000 })
-  const rules = readiness?.swing_15d_model?.strategy_rules || {}
+  const { data: killRule } = useSWR(`${API_BASE}/api/v1/bot/kill-rule`, fetcher, { refreshInterval: 10000 })
+  const { data: cc } = useSWR(`${API_BASE}/api/v1/bot/champion-challenger`, fetcher, { refreshInterval: 20000 })
+  const swing = readiness?.swing_15d_model || {}
+  const rules = swing?.strategy_rules || {}
+  const gatesObj = swing?.gates ? Object.values(swing.gates) : []
+  const passedGates = gatesObj.filter(Boolean).length
 
   return (
     <div className="space-y-4 animate-fade-in">
@@ -746,14 +817,14 @@ export function StrategyLabView() {
         </h3>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 font-mono text-xs">
           {[
-            ['Holding Horizon', `${rules.holding_horizon_sessions ?? 15} sessions`],
-            ['Rebalance Cadence', `Every ${rules.rebalance_step_sessions ?? 5} sessions (3 tranches)`],
-            ['Max Picks / Tranche', `${rules.max_positions_per_tranche ?? 5} stocks`],
-            ['Sector Concentration Cap', `${rules.max_per_sector ?? 2} per sector`],
-            ['Total Capital Cap', `${rules.total_deployed_pct ?? 50}% CNC`],
-            ['Cost Assumption', `${rules.delivery_round_trip_cost_pct ?? 0.32}% round-trip`],
-            ['Upstox Product Type', `CNC Delivery (${rules.product ?? 'D'})`],
-            ['Deployment Status', readiness?.swing_oos_ready ? 'VALIDATED 8/8' : 'BLOCKED'],
+            ['Holding Horizon', `${rules.holding_horizon_sessions ?? 15} sessions (5/10/15/20d tested)`],
+            ['Rebalance Cadence', `Every ${rules.rebalance_step_sessions ?? 5} sessions · Next Open + 5 bps`],
+            ['Max Concurrent Picks', `${rules.max_positions_concurrent ?? rules.max_positions_per_tranche ?? 10} stocks · ${rules.sizing_mode ?? 'HRP'} sizing`],
+            ['Sector Concentration Cap', `<= ${rules.max_per_sector ?? 3} per sector · Factor Vetoes ON`],
+            ['Total Capital Cap', `${rules.total_deployed_pct ?? 75}% CNC (VIX Regime Throttled)`],
+            ['Rupee Cost & Tax Model', `Min(2.5%,₹20) + ₹23.60 DP + 20% STCG`],
+            ['Daily MTM Risk Stops', `${rules.hard_stop_pct ?? -7.5}% Hard Stop · +${rules.trailing_arm_pct ?? 5.5}%->+${rules.trailing_lock_pct ?? 2.2}% Trail`],
+            ['Validation Gates', gatesObj.length ? `${passedGates}/${gatesObj.length} (${readiness?.swing_oos_ready ? 'VALIDATED' : 'RESEARCH/GATED'})` : (readiness?.swing_oos_ready ? 'VALIDATED' : 'BLOCKED')],
           ].map(([k, v]) => (
             <div key={k} className="border border-blue-100/80 rounded-xl p-3 bg-white/75 backdrop-blur-sm shadow-sm">
               <div className="text-[10px] text-text-muted uppercase">{k}</div>
@@ -764,26 +835,32 @@ export function StrategyLabView() {
       </div>
 
       <div className="card p-5">
-        <h4 className="text-xs font-semibold uppercase tracking-wider text-text-secondary mb-3">Strategy Gate Matrix</h4>
+        <h4 className="text-xs font-semibold uppercase tracking-wider text-text-secondary mb-3">Validation &amp; Governance Matrix</h4>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 font-mono text-xs">
-          <div className="border border-fin-pos/40 bg-fin-pos/5 rounded p-4">
-            <div className="text-fin-pos font-bold">1. 15d CNC Swing Alpha</div>
-            <div className="text-text-muted mt-1">Status: {readiness?.swing_oos_ready ? 'ACTIVE / PAPER VALIDATED' : 'RESEARCH'}</div>
-            <div className="text-text-primary mt-2">PF {readiness?.swing_15d_model?.summary?.combined_profit_factor} · Blind Holdout +₹{readiness?.swing_15d_model?.blind_holdout?.mean_net_profit}</div>
+          <div className={`border rounded p-4 ${readiness?.swing_oos_ready ? 'border-fin-pos/40 bg-fin-pos/5' : 'border-fin-warn/40 bg-fin-warn/5'}`}>
+            <div className={readiness?.swing_oos_ready ? 'text-fin-pos font-bold' : 'text-fin-warn font-bold'}>1. Locked Holdout ({swing?.holdout_policy || 'from_2026_01_01'})</div>
+            <div className="text-text-muted mt-1">Status: {readiness?.swing_oos_ready ? 'VALIDATED' : 'GATES INCOMPLETE'}</div>
+            <div className="text-text-primary mt-2">
+              PF {swing?.summary?.combined_profit_factor ?? '--'} · Holdout {formatSignedInr(swing?.blind_holdout?.mean_net_profit)} vs Nifty50 {formatSignedInr(swing?.blind_holdout?.benchmark_nifty50_buy_hold_profit)}
+            </div>
           </div>
-          <div className={`border rounded p-4 ${readiness?.intraday_oos_ready ? 'border-fin-pos/40 bg-fin-pos/5' : 'border-fin-warn/40 bg-fin-warn/5'}`}>
-            <div className={readiness?.intraday_oos_ready ? 'text-fin-pos font-bold' : 'text-fin-warn font-bold'}>2. 30m Intraday Tribunal</div>
+          <div className={`border rounded p-4 ${(swing?.summary?.deflated_sharpe_ratio ?? 0) >= 0 ? 'border-fin-pos/40 bg-fin-pos/5' : 'border-fin-warn/40 bg-fin-warn/5'}`}>
+            <div className={(swing?.summary?.deflated_sharpe_ratio ?? 0) >= 0 ? 'text-fin-pos font-bold' : 'text-fin-warn font-bold'}>2. DSR &amp; CPCV Multiple-Testing</div>
             <div className="text-text-muted mt-1">
-              Status: {readiness?.intraday_oos_ready ? 'OOS VALIDATED (PAPER READY)' : 'RESEARCH ONLY (BLOCKED)'}
+              CPCV Paths: {swing?.cpcv_summary?.paths ?? 0} · PBO: {swing?.summary?.cpcv_pbo ?? '--'}
             </div>
             <div className="text-text-primary mt-2">
-              OOS Net {formatSignedInr(readiness?.walk_forward_oos?.combined_net_profit)} · PF {readiness?.walk_forward_oos?.combined_profit_factor ?? '--'}
+              DSR {swing?.summary?.deflated_sharpe_ratio ?? '--'} (p={swing?.summary?.dsr_probability ?? '--'}) · CPCV Med SR {swing?.summary?.cpcv_median_sharpe ?? '--'}
             </div>
           </div>
-          <div className="border border-terminal-border bg-terminal-surface/30 rounded p-4">
-            <div className="text-text-secondary font-bold">3. Next-Session Open-to-Close</div>
-            <div className="text-text-muted mt-1">Status: {String(readiness?.daily_model?.state || 'WITHHELD').toUpperCase()}</div>
-            <div className="text-text-primary mt-2">MAE {readiness?.daily_model?.test_mae_pct ?? '--'}% vs {readiness?.daily_model?.baseline_mae_pct ?? '--'}% base</div>
+          <div className={`border rounded p-4 ${killRule?.triggered ? 'border-fin-neg/50 bg-fin-neg/5' : 'border-blue-200 bg-blue-50/40'}`}>
+            <div className={killRule?.triggered ? 'text-fin-neg font-bold' : 'text-text-primary font-bold'}>3. Live Kill Rule &amp; Champion/Challenger</div>
+            <div className="text-text-muted mt-1">
+              Kill Rule: {killRule?.status || 'MONITORING'} ({killRule?.evaluated_trades ?? 0}/{killRule?.min_trades_required ?? 8} trades)
+            </div>
+            <div className="text-text-primary mt-2">
+              Champion: {cc?.champion?.version_tag || 'unset'} · Challenger: {cc?.challenger?.version_tag || 'none'} ({cc?.shadow_trades ?? 0}/{cc?.min_shadow_trades ?? 20} shadow)
+            </div>
           </div>
         </div>
       </div>
@@ -797,9 +874,7 @@ export function ModelLabView() {
   const { data: metaAudit } = useSWR(`${API_BASE}/api/v1/bot/meta-audit`, fetcher, { refreshInterval: 30000 })
   const { data: feedStatus } = useSWR(`${API_BASE}/api/v1/bot/feed-status`, fetcher, { refreshInterval: 15000 })
   const swing = readiness?.swing_15d_model
-  const daily = readiness?.daily_model
-  const intra = readiness?.intraday_model
-  const micro = readiness?.microstructure_model
+  const deepq = readiness?.deep_quant_model
   const coefs = Object.entries(swing?.top_ridge_coefficients || {})
   const fullStress = stressRep?.full_oos_1y_stress || {}
   const hoStress = stressRep?.blind_holdout_1y_stress || {}
@@ -808,40 +883,77 @@ export function ModelLabView() {
 
   return (
     <div className="space-y-4 animate-fade-in">
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="glow-card glow-card-emerald rounded-2xl p-4 font-mono text-xs space-y-1.5">
-          <div className="text-accent-primary font-bold">Swing 15d Ridge (Schema v{swing?.schema_version ?? 4})</div>
-          <div className="text-text-muted">Features: {swing?.model_configuration?.feature_count ?? 28} orthogonalized · alpha={swing?.model_configuration?.ridge_alpha ?? 1200} · alloc={swing?.strategy_rules?.total_deployed_pct ?? 75}%</div>
-          <div className="text-text-primary">Symbols: {swing?.symbols_count ?? 66} · Data through: {swing?.data_through?.slice(0, 10) || '--'}</div>
-          <div className="text-fin-pos">Mean Spearman IC: {swing?.summary?.mean_daily_spearman_ic ?? '--'}</div>
-        </div>
-        <div className="glow-card glow-card-amber rounded-2xl p-4 font-mono text-xs space-y-1.5">
-          <div className="text-text-primary font-bold">Intraday 30m Meta-Label Tribunal</div>
-          <div className="text-text-muted">Features: {intra?.feature_count ?? 18} · Approval threshold: {intra?.approval_threshold ?? 0.58}</div>
-          <div className={readiness?.intraday_oos_ready ? 'text-fin-pos' : 'text-fin-warn'}>
-            OOS Status: {readiness?.intraday_oos_ready ? 'OOS Validated' : 'Research Only'} ({formatSignedInr(readiness?.walk_forward_oos?.combined_net_profit)} · PF {readiness?.walk_forward_oos?.combined_profit_factor ?? '--'})
-          </div>
+          <div className="text-accent-primary font-bold">Swing CNC Ensemble (Schema v{swing?.schema_version ?? 5})</div>
+          <div className="text-text-muted">Features: {swing?.model_configuration?.feature_count ?? 33} (Cross-Sectional Z) · Sizing: {swing?.model_configuration?.sizing_mode ?? 'hrp'} · PIT: {swing?.pit_constituency_audit?.pit_applied ? 'ON' : 'OFF'}</div>
+          <div className="text-text-primary">Symbols: {swing?.symbols_count ?? '--'} · Data through: {swing?.data_through?.slice(0, 10) || '--'}</div>
+          <div className="text-fin-pos">Mean Spearman IC: {swing?.summary?.mean_daily_spearman_ic ?? '--'} · DSR: {swing?.summary?.deflated_sharpe_ratio ?? '--'} (MinCap ₹{swing?.summary?.minimum_viable_capital_inr?.toLocaleString('en-IN') ?? '--'})</div>
         </div>
         <div className="glow-card glow-card-blue rounded-2xl p-4 font-mono text-xs space-y-1.5">
-          <div className="text-text-primary font-bold">Daily Next-Session Ridge</div>
-          <div className="text-text-muted">Source: {daily?.data_source || 'Upstox v3'} · Through {daily?.trained_through?.slice(0, 10) || '--'}</div>
-          <div className="text-text-primary">Test MAE: {daily?.test_mae_pct ?? '--'}% vs Baseline {daily?.baseline_mae_pct ?? '--'}%</div>
+          <div className="text-text-primary font-bold">PyTorch TemporalAlphaPatchNet &amp; Meta-Labeler</div>
+          <div className="text-text-muted">Holdout Status: {deepq?.state || readiness?.deep_quant_status?.state || 'ready'}</div>
+          <div className="text-text-primary">Holdout IC: {deepq?.holdout_mean_daily_ic ?? '--'} · Conformal 90%: ±{deepq?.conformal_calibration?.q90_radius_pct ?? '--'}%</div>
+          <div className="text-text-muted">PSI Drift Max: {drift?.psi_feature_drift?.max_psi ?? swing?.summary?.psi_max_drift ?? '--'} · Forward Hit Rate: {drift?.forward_ledger_hit_rate_pct ?? '--'}% ({drift?.forward_ledger_resolved_trades ?? 0} trades)</div>
         </div>
       </div>
+
+      {swing?.model_comparison && Object.keys(swing.model_comparison).length > 0 && (
+        <div className="card p-5 font-mono text-xs">
+          <h4 className="text-xs font-semibold uppercase tracking-wider text-text-secondary mb-3">
+            Locked Holdout Model &amp; Benchmark Shootout (After-Cost + 20% STCG)
+          </h4>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left">
+              <thead>
+                <tr className="border-b border-terminal-border text-text-muted">
+                  <th className="py-1.5">Candidate / Benchmark</th>
+                  <th className="py-1.5 text-right">Post-Tax ₹</th>
+                  <th className="py-1.5 text-right">Return %</th>
+                  <th className="py-1.5 text-right">Max DD %</th>
+                  <th className="py-1.5 text-right">Sharpe</th>
+                  <th className="py-1.5 text-right">Mean IC</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[
+                  ['Primary Ensemble + HRP', { net_profit_inr: swing?.blind_holdout?.mean_net_profit, return_pct: swing?.blind_holdout?.return_pct, max_drawdown_pct: swing?.blind_holdout?.daily_mtm_max_drawdown_pct ?? swing?.blind_holdout?.worst_offset_max_drawdown_pct, sharpe_ratio: swing?.blind_holdout?.sharpe_ratio, mean_daily_ic: swing?.blind_holdout?.mean_daily_spearman_ic }],
+                  ['Simple 12-1m + Quality Baseline', swing.model_comparison.simple_baseline_12_1_quality],
+                  ['Monotonic Simple GBDT', swing.model_comparison.monotonic_simple_gbdt],
+                  ['LightGBM LambdaRank', swing.model_comparison.lambdarank_cross_sectional],
+                  ['Primary + OOF Meta-Labeler', swing.model_comparison.primary_with_oof_meta_labeler],
+                  ['Primary + Nifty ETF Fallback', swing.model_comparison.primary_with_nifty_etf_fallback],
+                  ['Nifty 50 Buy & Hold', swing.model_comparison.nifty50_buy_hold],
+                  ['PIT Equal-Weight Benchmark', swing.model_comparison.equal_weight_pit],
+                ].filter(([, v]) => Boolean(v)).map(([label, v]: any) => (
+                  <tr key={label} className="border-b border-terminal-border/40">
+                    <td className="py-1.5 font-bold text-text-primary">{label}</td>
+                    <td className={clsx('py-1.5 text-right font-semibold', pnlColor(v.net_profit_inr))}>{formatSignedInr(v.net_profit_inr ?? 0)}</td>
+                    <td className="py-1.5 text-right">{v.return_pct ?? '--'}%</td>
+                    <td className="py-1.5 text-right">{v.max_drawdown_pct ?? '--'}%</td>
+                    <td className="py-1.5 text-right">{v.sharpe_ratio ?? '--'}</td>
+                    <td className="py-1.5 text-right">{v.mean_daily_ic ?? '--'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="card p-5 font-mono text-xs space-y-1.5">
           <div className="flex items-center justify-between">
-            <span className="text-text-primary font-bold">Microstructure 30m Hybrid (LGBM + XGB + LSTM)</span>
-            <span className={micro?.trained ? 'text-fin-pos font-bold' : 'text-fin-warn font-bold'}>
-              {micro?.trained ? 'TRAINED' : 'PENDING'}
+            <span className="text-text-primary font-bold">Market Feed &amp; Telemetry</span>
+            <span className={readiness?.swing_oos_ready ? 'text-fin-pos font-bold' : 'text-fin-warn font-bold'}>
+              {readiness?.swing_oos_ready ? 'OOS VALIDATED' : 'PENDING GATE'}
             </span>
           </div>
           <div className="text-text-muted">
-            Features: {micro?.feature_count ?? 29} · Val Acc {micro?.validation_metrics?.accuracy ?? '--'} · ROC-AUC {micro?.validation_metrics?.roc_auc_ovr ?? '--'} (Dir WR {micro?.validation_metrics?.confident_dir_win_rate_pct ?? '--'}%)
+            Intraday 30m &amp; Daily Direction Models: Frozen/Removed
           </div>
           <div className="text-text-primary">
-            Holdout ROC-AUC: {micro?.holdout_test_metrics?.roc_auc_ovr ?? '--'} · LiveFeed Redis: {feedStatus?.redis_backend ?? 'FakeRedis'} · Kafka Offsets: {JSON.stringify(feedStatus?.queue?.total_offsets || {})}
+            LiveFeed Redis: {feedStatus?.redis_backend ?? 'FakeRedis'} · Queue Topics: {JSON.stringify(feedStatus?.queue?.total_offsets || {})}
           </div>
         </div>
         <div className="card p-5 font-mono text-xs space-y-1.5">
@@ -897,7 +1009,9 @@ export function ModelLabView() {
       </div>
 
       <div className="card p-5">
-        <h3 className="text-sm font-semibold text-text-primary mb-3">Full 28 Standardized Feature Coefficients</h3>
+        <h3 className="text-sm font-semibold text-text-primary mb-3">
+          {coefs.length || swing?.model_configuration?.feature_count || 33} Orthogonal Standardized Feature Coefficients
+        </h3>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-2 font-mono text-xs">
           {coefs.map(([feat, w]) => (
             <div key={feat} className="flex justify-between px-3 py-2 rounded-xl border border-blue-100/80 bg-white/75 backdrop-blur-sm">
@@ -918,11 +1032,14 @@ export function ModelLabView() {
 export function TradeJournalView() {
   const { data: ordData } = useSWR(`${API_BASE}/api/v1/orders`, fetcher, { refreshInterval: 5000 })
   const { data: ledgerData } = useSWR(`${API_BASE}/api/v1/bot/swing/ledger`, fetcher, { refreshInterval: 10000 })
+  const { data: fwdData } = useSWR(`${API_BASE}/api/v1/bot/forward-ledger`, fetcher, { refreshInterval: 15000 })
   const { data: botJournal } = useSWR(`${API_BASE}/api/v1/bot/journal`, fetcher, { refreshInterval: 10000 })
 
   const orders: any[] = ordData?.orders || []
   const tranches: any[] = ledgerData?.ledger?.tranches || []
   const agg = ledgerData?.aggregate || {}
+  const fwdAgg = fwdData?.aggregate || {}
+  const fwdEntries: any[] = fwdData?.entries || []
   const decisions: any[] = botJournal?.journal || []
 
   return (
@@ -976,6 +1093,33 @@ export function TradeJournalView() {
           </div>
         </div>
       )}
+
+      <div className="card p-5 font-mono text-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="text-xs font-semibold uppercase tracking-wider text-text-secondary flex items-center gap-2">
+            <ShieldAlert size={14} className="text-accent-primary" /> SHA-256 Pre-Outcome Forward Paper Ledger
+          </h4>
+          <span className={clsx('px-2 py-0.5 rounded font-bold text-[10px]', fwdData?.integrity?.valid !== false ? 'bg-fin-pos/15 text-fin-pos' : 'bg-fin-neg/15 text-fin-neg')}>
+            {fwdData?.integrity?.valid !== false ? 'SHA-256 CHAIN VERIFIED' : 'INTEGRITY ALERT'} · {fwdAgg.days_tracked ?? 0}/{fwdAgg.target_forward_window_days ?? 90}d WINDOW
+          </span>
+        </div>
+        <div className="text-text-muted">
+          Entries: {fwdAgg.total_entries ?? 0} ({fwdAgg.open_positions ?? 0} open · {fwdAgg.resolved_trades ?? 0} resolved) · WR {fwdAgg.win_rate_pct ?? 0}% · PF {fwdAgg.profit_factor ?? 0} · Post-Tax Net {formatSignedInr(fwdAgg.net_after_tax_pnl_inr ?? 0)}
+        </div>
+        {fwdEntries.length > 0 && (
+          <div className="space-y-1.5">
+            {fwdEntries.slice(-8).reverse().map((e: any) => (
+              <div key={e.entry_id} className="flex flex-wrap justify-between gap-2 border-b border-terminal-border/40 pb-1.5">
+                <span className="font-bold text-text-primary">{e.symbol} ({e.qty} sh · {e.sector})</span>
+                <span className="text-text-muted">Pre-SHA: {String(e.pre_outcome_sha256 || '').slice(0, 10)}… · {e.status}</span>
+                <span className={pnlColor(e.realized_after_tax_pnl_inr ?? 0)}>
+                  {e.status === 'resolved' ? formatSignedInr(e.realized_after_tax_pnl_inr) : `Est +${e.predicted_gross_pct}%`}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   )
 }
@@ -987,8 +1131,10 @@ export function TradeJournalView() {
 export function DataQualityView() {
   const { data: tok } = useSWR(`${API_BASE}/api/v1/token/status`, fetcher, { refreshInterval: 5000 })
   const { data: swing } = useSWR(`${API_BASE}/api/v1/signals/swing`, fetcher, { refreshInterval: 10000 })
+  const { data: dqAudit } = useSWR(`${API_BASE}/api/v1/signals/data-quality`, fetcher, { refreshInterval: 30000 })
   const [probeSym, setProbeSym] = useState('')
   const [probeResult, setProbeResult] = useState<any>(null)
+  const [factorResult, setFactorResult] = useState<any>(null)
   const [probing, setProbing] = useState(false)
 
   useEffect(() => {
@@ -1001,8 +1147,12 @@ export function DataQualityView() {
   const runLiveProbe = async () => {
     setProbing(true)
     try {
-      const res = await fetch(`${API_BASE}/api/v1/signals/quote/${encodeURIComponent(probeSym)}`)
-      setProbeResult(await res.json())
+      const [qRes, fRes] = await Promise.all([
+        fetch(`${API_BASE}/api/v1/signals/quote/${encodeURIComponent(probeSym)}`),
+        fetch(`${API_BASE}/api/v1/signals/factors/${encodeURIComponent(probeSym)}?refresh=true`),
+      ])
+      setProbeResult(await qRes.json())
+      if (fRes.ok) setFactorResult(await fRes.json())
     } catch {
       setProbeResult({ detail: 'Network error contacting backend' })
     }
@@ -1025,12 +1175,17 @@ export function DataQualityView() {
           trend={tok?.analytics_token_valid ? 1 : -1}
         />
         <StatCard label="Candle Cache Date" value={swing?.as_of?.slice(0, 10) || '--'} sub={`Stale days: ${swing?.stale_days ?? '--'} · Source: ${swing?.data_source || '--'}`} />
-        <StatCard label="Upstox Instrument Master" value={`${swing?.universe_symbols?.length ?? 67} ISINs`} sub="Verified NSE_EQ keys" />
+        <StatCard
+          label="OHLCV Quality Gate"
+          value={dqAudit?.passed ? 'PASS' : (dqAudit ? 'FLAGGED' : `${swing?.universe_symbols?.length ?? 67} ISINs`)}
+          sub={dqAudit ? `Flagged splits: ${(dqAudit.flagged_splits || []).length} · Stale: ${(dqAudit.stale_symbols || []).length}` : 'Verified NSE_EQ keys'}
+          trend={dqAudit ? (dqAudit.passed ? 1 : -1) : 1}
+        />
       </div>
 
       <div className="card p-5 space-y-3">
         <h3 className="text-sm font-semibold text-text-primary flex items-center gap-2">
-          <RefreshCw size={15} className="text-accent-primary" /> Live Upstox Connectivity Probe
+          <RefreshCw size={15} className="text-accent-primary" /> Live Upstox Quote &amp; Institutional Factor Probe
         </h3>
         <div className="flex gap-2">
           <input
@@ -1045,12 +1200,17 @@ export function DataQualityView() {
             disabled={probing}
             className="px-4 py-2 rounded text-xs font-semibold bg-accent-primary/20 text-accent-primary border border-accent-primary/40 hover:bg-accent-primary/30"
           >
-            {probing ? 'Testing...' : 'Test Live Quote'}
+            {probing ? 'Probing...' : 'Probe Quote & Factors'}
           </button>
         </div>
         {probeResult && (
           <pre className="p-3 rounded bg-terminal-bg border border-terminal-border text-[11px] font-mono text-text-primary overflow-x-auto">
             {JSON.stringify(probeResult, null, 2)}
+          </pre>
+        )}
+        {factorResult && (
+          <pre className="p-3 rounded bg-terminal-bg border border-terminal-border text-[11px] font-mono text-text-primary overflow-x-auto">
+            {JSON.stringify(factorResult, null, 2)}
           </pre>
         )}
       </div>

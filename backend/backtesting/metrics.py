@@ -13,6 +13,7 @@ from html import escape
 import json
 import math
 from pathlib import Path
+from statistics import NormalDist
 from typing import Any, Sequence
 
 import numpy as np
@@ -103,6 +104,123 @@ def profit_factor_val(trades: Sequence[dict[str, Any] | float]) -> float:
     return round(gross_w / gross_l, 2)
 
 
+_STD_NORM = NormalDist(0.0, 1.0)
+_EULER_GAMMA = 0.5772156649015329
+
+
+def _sample_moments(rets: np.ndarray) -> tuple[float, float, float, float]:
+    """Return non-annualized (sr, skew, pearson_kurtosis, std) with numerical guards."""
+    n = len(rets)
+    if n < 2:
+        return 0.0, 0.0, 3.0, 0.0
+    mu = float(np.mean(rets))
+    sd = float(np.std(rets, ddof=1))
+    if sd <= 1e-12:
+        return (10.0 if mu > 0 else (-10.0 if mu < 0 else 0.0)), 0.0, 3.0, sd
+    z = (rets - mu) / sd
+    skew = float(np.mean(z ** 3))
+    kurt = float(np.mean(z ** 4)) if n >= 4 else 3.0
+    if not math.isfinite(skew):
+        skew = 0.0
+    if not math.isfinite(kurt) or kurt < 1.0:
+        kurt = 3.0
+    return mu / sd, skew, kurt, sd
+
+
+def probabilistic_sharpe_ratio(
+    returns: Sequence[float] | np.ndarray,
+    *,
+    benchmark_sr_annual: float = 0.0,
+    periods_per_year: float = 252.0,
+    risk_free_annual: float = 0.0,
+) -> dict[str, float]:
+    """Compute Bailey & Lopez de Prado Probabilistic Sharpe Ratio (PSR) adjusted for skew & kurtosis."""
+    arr = np.asarray([float(x) for x in returns if x is not None and math.isfinite(float(x))], dtype=float)
+    n = len(arr)
+    if n < 3:
+        return {
+            "psr": 0.0,
+            "observed_sharpe_annual": 0.0,
+            "benchmark_sr_annual": round(float(benchmark_sr_annual), 3),
+            "observations": float(n),
+        }
+    rf_per_period = float(risk_free_annual) / max(1.0, float(periods_per_year))
+    excess = arr - rf_per_period
+    sr_hat, skew, kurt, _ = _sample_moments(excess)
+    sr0 = float(benchmark_sr_annual) / math.sqrt(max(1.0, float(periods_per_year)))
+    denom_sq = max(1e-8, (1.0 - skew * sr0 + ((kurt - 1.0) / 4.0) * (sr0 ** 2)) / max(1, n - 1))
+    z_stat = (sr_hat - sr0) / math.sqrt(denom_sq)
+    psr = float(_STD_NORM.cdf(z_stat))
+    return {
+        "psr": round(psr, 4),
+        "z_stat": round(float(z_stat), 4),
+        "observed_sharpe_annual": round(sr_hat * math.sqrt(max(1.0, float(periods_per_year))), 3),
+        "benchmark_sr_annual": round(float(benchmark_sr_annual), 3),
+        "skewness": round(skew, 3),
+        "pearson_kurtosis": round(kurt, 3),
+        "observations": float(n),
+    }
+
+
+def deflated_sharpe_ratio(
+    returns: Sequence[float] | np.ndarray,
+    *,
+    n_trials: int = 1,
+    trial_sharpes_annual: Sequence[float] | None = None,
+    periods_per_year: float = 252.0,
+    risk_free_annual: float = 0.065,
+) -> dict[str, Any]:
+    """Compute Bailey & Lopez de Prado (2014) Deflated Sharpe Ratio correcting for multiple testing."""
+    arr = np.asarray([float(x) for x in returns if x is not None and math.isfinite(float(x))], dtype=float)
+    n = len(arr)
+    trials = max(1, int(n_trials))
+    if n < 3:
+        return {
+            "deflated_sharpe_ratio": -1.0,
+            "dsr_probability": 0.0,
+            "observed_sharpe_annual": 0.0,
+            "expected_max_null_sharpe_annual": 0.0,
+            "n_trials": trials,
+            "observations": n,
+        }
+
+    scale = math.sqrt(max(1.0, float(periods_per_year)))
+    rf_per_period = float(risk_free_annual) / max(1.0, float(periods_per_year))
+    excess = arr - rf_per_period
+    sr_hat, skew, kurt, _ = _sample_moments(excess)
+    sr_hat_ann = sr_hat * scale
+
+    if trial_sharpes_annual and len(trial_sharpes_annual) >= 2:
+        sr_trials = np.asarray([float(s) / scale for s in trial_sharpes_annual if math.isfinite(float(s))], dtype=float)
+        sr_var = max(float(np.var(sr_trials, ddof=1)) if len(sr_trials) >= 2 else 0.0, 1.0 / max(n, 2))
+    else:
+        # Null cross-trial variance scale ~ 1 / T when explicit trial panel isn't supplied
+        sr_var = 1.0 / max(n, 2)
+
+    if trials <= 1:
+        sr_star = 0.0
+    else:
+        p1 = min(1.0 - 1e-12, max(1e-12, 1.0 - 1.0 / trials))
+        p2 = min(1.0 - 1e-12, max(1e-12, 1.0 - 1.0 / (trials * math.e)))
+        sr_star = math.sqrt(sr_var) * ((1.0 - _EULER_GAMMA) * _STD_NORM.inv_cdf(p1) + _EULER_GAMMA * _STD_NORM.inv_cdf(p2))
+
+    denom_sq = max(1e-8, (1.0 - skew * sr_star + ((kurt - 1.0) / 4.0) * (sr_star ** 2)) / max(1, n - 1))
+    z_stat = (sr_hat - sr_star) / math.sqrt(denom_sq)
+    dsr_prob = float(_STD_NORM.cdf(z_stat))
+    dsr_excess_ann = float((sr_hat - sr_star) * scale)
+    return {
+        "deflated_sharpe_ratio": round(dsr_excess_ann, 3),
+        "dsr_probability": round(dsr_prob, 4),
+        "z_stat": round(float(z_stat), 4),
+        "observed_sharpe_annual": round(sr_hat_ann, 3),
+        "expected_max_null_sharpe_annual": round(sr_star * scale, 3),
+        "n_trials": trials,
+        "observations": n,
+        "skewness": round(skew, 3),
+        "pearson_kurtosis": round(kurt, 3),
+    }
+
+
 def generate_backtest_html_report(
     *,
     swing_report: dict[str, Any] | None = None,
@@ -123,14 +241,11 @@ def generate_backtest_html_report(
 
     sw = swing_report if swing_report is not None else _load("swing_15d_report.json")
     st = stress_report if stress_report is not None else _load("monte_carlo_stress_report.json")
-    mc = micro_report if micro_report is not None else _load("microstructure_report.json")
     rd = readiness_report if readiness_report is not None else _load("system_readiness_report.json")
 
     sw_sum = sw.get("summary") or {}
     sw_ho = sw.get("blind_holdout") or {}
     ho_stress = st.get("blind_holdout_1y_stress") or {}
-    mc_val = mc.get("validation_metrics") or {}
-    mc_te = mc.get("holdout_test_metrics") or {}
     wf = rd.get("walk_forward_oos") or {}
 
     gen_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -171,19 +286,7 @@ def generate_backtest_html_report(
         <td><b>Swing 15d CNC Ensemble</b></td>
         <td>6 Walk-Forward Folds + 250d Blind Holdout</td>
         <td>6-Fold PF {float(sw_sum.get("combined_profit_factor") or 0):.2f} · Holdout Win Rate {float(sw_ho.get("mean_win_rate_pct") or 0):.2f}% · Mean IC {float(sw_ho.get("mean_daily_spearman_ic") or 0):.4f}</td>
-        <td>{"PASSED (8/8)" if sw.get("swing_oos_ready") else "PENDING"}</td>
-      </tr>
-      <tr>
-        <td><b>Microstructure 30m (LGBM+XGB+LSTM)</b></td>
-        <td>{int(mc.get("total_samples") or 0):,} samples (29 causal features)</td>
-        <td>Val Acc {mc_val.get("accuracy", "--")} (AUC {mc_val.get("roc_auc_ovr", "--")}, Dir WR {mc_val.get("confident_dir_win_rate_pct", "--")}%) · Holdout AUC {mc_te.get("roc_auc_ovr", "--")}</td>
-        <td>{"TRAINED" if mc.get("trained") else "UNLOADED"}</td>
-      </tr>
-      <tr>
-        <td><b>Intraday 30m Tribunal</b></td>
-        <td>3 Expanding Walk-Forward Folds</td>
-        <td>Combined PF {wf.get("combined_profit_factor", "--")} · Net PnL ₹{wf.get("combined_net_profit", "--")} · Capital Preserved vs Baseline ₹{wf.get("capital_preserved_vs_phase1", "--")}</td>
-        <td>{"READY" if rd.get("intraday_oos_ready") else "GATED"}</td>
+        <td>{"PASSED" if sw.get("swing_oos_ready") else "PENDING"}</td>
       </tr>
       <tr>
         <td><b>10,000-Path Block Monte Carlo</b></td>

@@ -3,6 +3,7 @@ import asyncio
 import os
 from datetime import datetime, time
 from time import monotonic
+from typing import Annotated
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Query
@@ -11,7 +12,6 @@ from pydantic import BaseModel, Field
 
 from api.deps import require_api_access
 from core.logging_config import get_logger
-from intelligence.stock_direction import get_candidate_status
 
 router = APIRouter()
 logger = get_logger("signals")
@@ -74,81 +74,32 @@ async def _analyze_symbol(
         features = await compute_features(symbol, interval="30m")
         decision = analyze_setup(features)
         rsi = features["rsi"]
-        next_session_prediction = None
-        prediction_status = "model_not_trained"
-        if MODEL_PATH.is_file():
-            prediction_status = "symbol_not_qualified"
-            try:
-                if candidate_supports_symbol(symbol):
-                    prediction_status = "unavailable"
-                    daily_candles = await get_candles(symbol, interval="1D", days_back=90)
-                    now_ist = datetime.now(ZoneInfo("Asia/Kolkata"))
-                    if (
-                        daily_candles
-                        and datetime.fromisoformat(daily_candles[-1]["timestamp"]).date() == now_ist.date()
-                        and now_ist.time() < time(15, 30)
-                    ):
-                        daily_candles = daily_candles[:-1]
-                    next_session_prediction = predict_next_session(
-                        symbol,
-                        daily_candles,
-                        market_candles=market_candles,
-                    )
-                    prediction_status = "available"
-            except (ValueError, httpx.HTTPError, OSError, KeyError):
-                logger.exception("Next-session prediction unavailable for %s", symbol)
-            except Exception:
-                logger.exception("Unexpected next-session prediction failure for %s", symbol)
-
-        ml_raw_prob = None
-        ml_threshold = None
-        ml_models_count = 0
-        try:
-            import pandas as _pd
-            from intelligence.ml_filter import ml_filter
-
-            if ml_filter.is_loaded and isinstance(features, dict) and "ltp" in features:
-                ml_models_count = len(ml_filter.models)
-                ml_threshold = round(float(ml_filter.approval_threshold), 4)
-                probs = ml_filter.predict_batch(_pd.DataFrame([features]))
-                if len(probs):
-                    ml_raw_prob = round(float(probs[0]), 4)
-        except Exception:
-            pass
-
         sym_u = symbol.upper()
         swing_pred = (swing_lookup or {}).get(sym_u)
         deep_pred = (deep_lookup or {}).get(sym_u)
-        effective_prob = decision.get("ml_probability")
-        if effective_prob is None:
-            effective_prob = ml_raw_prob
+        swing_net = float(swing_pred.get("predicted_15d_net_pct") or 0.0) if swing_pred else None
+        direction = (
+            "LONG"
+            if (swing_pred and swing_pred.get("direction") == "LONG" and (swing_net or 0.0) > 0.0)
+            else decision["candidate_direction"]
+            if decision["decision"] == "TRADE"
+            else "NO_TRADE"
+        )
+        conf_pct = round(max(0.0, min(95.0, 50.0 + (swing_net or 0.0) * 10.0)), 1) if swing_pred else round(float(decision.get("technical_score") or 0.0), 1)
 
         return {
             "id": f"sig_{symbol}",
             "symbol": symbol,
-            "direction": (
-                decision["candidate_direction"]
-                if decision["decision"] == "TRADE"
-                else "NO_TRADE"
-            ),
+            "direction": direction,
             "candidateDirection": decision["candidate_direction"],
-            "decision": decision["decision"],
-            "confidence": round((effective_prob or 0.0) * 100),
-            "timeHorizon": "INTRADAY",
+            "decision": "TRADE" if direction == "LONG" else decision["decision"],
+            "confidence": conf_pct,
+            "timeHorizon": "SWING_CNC",
             "eventType": decision["reason"],
-            "verificationStatus": "AI FILTERED",
-            "informationType": (
-                f"LIVE DATA + {ml_models_count}-MODEL ML + PYTORCH"
-                if (ml_models_count and deep_pred)
-                else "LIVE DATA + ML"
-            ),
+            "verificationStatus": "SWING QUANT + CONFORMAL",
+            "informationType": "UPSTOX REAL-TIME + SWING QUANT" + (" + PYTORCH" if deep_pred else ""),
             "technicalScore": decision["technical_score"],
-            "mlProbability": decision["ml_probability"],
-            "mlRawProbability": ml_raw_prob,
-            "mlThreshold": ml_threshold,
             "scoreBreakdown": decision["score_breakdown"],
-            "nextSessionPrediction": next_session_prediction,
-            "nextSessionPredictionStatus": prediction_status,
             "deepQuantPrediction": deep_pred,
             "swing15dPrediction": (
                 {
@@ -183,24 +134,7 @@ async def list_signals():
             if (monotonic() - float(_SIGNALS_CACHE["ts"])) < _SIGNALS_TTL_SECONDS:
                 return _SIGNALS_CACHE["payload"]
         try:
-            try:
-                direction_model = get_candidate_status()
-            except Exception:
-                logger.exception("Failed to load next-session model evaluation status")
-                direction_model = {"state": "unavailable"}
-
             market_candles = None
-            if (
-                direction_model.get("state") == "qualified_research"
-                and direction_model.get("requires_market_context", False)
-            ):
-                try:
-                    from services.providers.upstox_market_data import get_daily_history_v3
-
-                    market_candles = await get_daily_history_v3("NIFTY50", days_back=90)
-                except Exception:
-                    logger.exception("NIFTY50 market context is unavailable for predictions")
-
             swing_lookup: dict[str, dict] = {}
             deep_lookup: dict[str, dict] = {}
             if use_cache:
@@ -277,7 +211,6 @@ async def list_signals():
 
             payload = {
                 "signals": signals,
-                "direction_model": direction_model,
                 "swing_model": swing_model,
                 "scanned_at": datetime.now().isoformat(),
                 "source": "Upstox Official API (Real-time NSE)",
@@ -290,7 +223,6 @@ async def list_signals():
             logger.exception("Failed to build live signal response")
             return {
                 "signals": [],
-                "direction_model": {"state": "unavailable"},
                 "swing_model": {"state": "unavailable", "swing_oos_ready": False},
                 "scanned_at": datetime.now().isoformat(),
                 "source": "Upstox Official API (Real-time NSE)",
@@ -329,24 +261,24 @@ def _overlay_live_quotes_on_swing(
 
 
 @router.get("/swing", summary="Top 15-day CNC delivery swing alpha picks", dependencies=[Depends(require_api_access("read:signals"))])
-async def list_swing_signals():
+async def list_swing_signals(capital: Annotated[float | None, Query(gt=0.0, le=100_000_000.0)] = None):
     """Return latest ranked 15-trading-day CNC delivery opportunities overlaid with real-time Upstox quotes."""
     global _BG_DAILY_REFRESH_TS
     from intelligence.swing_alpha import get_swing_status, refresh_daily_cache_from_upstox, score_latest_swing_universe
     from services.providers.upstox_market_data import INSTRUMENT_KEYS, get_live_quotes_batch, get_market_data_token
 
-    capital = await _active_paper_capital()
+    effective_capital = round(float(capital), 2) if capital is not None else await _active_paper_capital()
     use_cache = "PYTEST_CURRENT_TEST" not in os.environ
-    cached = _SWING_CACHE.get(capital)
+    cached = _SWING_CACHE.get(effective_capital)
     if use_cache and cached is not None and (monotonic() - cached[0]) < _SWING_TTL_SECONDS:
         return cached[1]
 
     async with _SWING_LOCK:
-        cached = _SWING_CACHE.get(capital)
+        cached = _SWING_CACHE.get(effective_capital)
         if use_cache and cached is not None and (monotonic() - cached[0]) < _SWING_TTL_SECONDS:
             return cached[1]
 
-        scored = await asyncio.to_thread(score_latest_swing_universe, capital=capital)
+        scored = await asyncio.to_thread(score_latest_swing_universe, capital=effective_capital)
         ranked = [dict(row) for row in (scored.get("all_ranked") or [])]
         recs = [dict(row) for row in (scored.get("recommendations") or [])]
         live_synced_at: str | None = None
@@ -373,8 +305,8 @@ async def list_swing_signals():
                 ranked_syms = [str(r.get("symbol") or "").upper() for r in ranked if r.get("symbol")]
                 quote_map = await asyncio.wait_for(get_live_quotes_batch(ranked_syms), timeout=4.0)
                 if quote_map:
-                    updated_ranked = _overlay_live_quotes_on_swing(ranked, quote_map, capital, recalc_qty=False)
-                    _overlay_live_quotes_on_swing(recs, quote_map, capital, recalc_qty=True)
+                    updated_ranked = _overlay_live_quotes_on_swing(ranked, quote_map, effective_capital, recalc_qty=False)
+                    _overlay_live_quotes_on_swing(recs, quote_map, effective_capital, recalc_qty=True)
                     if updated_ranked:
                         live_synced_at = datetime.now(ZoneInfo("Asia/Kolkata")).isoformat()
             except Exception:
@@ -390,7 +322,7 @@ async def list_swing_signals():
             "swing_model": get_swing_status(),
         }
         if use_cache:
-            _SWING_CACHE[capital] = (monotonic(), payload)
+            _SWING_CACHE[effective_capital] = (monotonic(), payload)
         return payload
 
 
@@ -541,6 +473,27 @@ async def get_backtest_html_report():
 
     html = generate_backtest_html_report()
     return HTMLResponse(content=html, status_code=200)
+
+
+@router.get("/factors/{symbol}", summary="Inspect real Indian Fundamentals, Earnings Blackout, NSE Delivery %, F&O & Pledge Risk", dependencies=[Depends(require_api_access("read:signals"))])
+async def get_symbol_indian_factors(symbol: str, refresh: bool = False):
+    """Return cached or freshly fetched Indian equity quality, calendar, NSE delivery, F&O, FII/DII, and governance risk filters."""
+    from intelligence.indian_factors import get_symbol_factor_profile
+
+    return await asyncio.to_thread(get_symbol_factor_profile, symbol.strip().upper(), allow_network=refresh)
+
+
+@router.get("/data-quality", summary="Run OHLCV data-quality audit (splits/bonuses, stale candles, session gaps)", dependencies=[Depends(require_api_access("read:signals"))])
+async def get_data_quality_audit():
+    """Audit cached daily NSE OHLCV history for unadjusted splits, stale symbols, and missing sessions."""
+    import json
+    from intelligence.swing_alpha import DAILY_CACHE_PATH
+    from services.parquet_store import audit_ohlcv_quality
+
+    if not DAILY_CACHE_PATH.is_file():
+        return {"passed": False, "reason": "daily_cache_missing"}
+    cached = await asyncio.to_thread(lambda: json.loads(DAILY_CACHE_PATH.read_text(encoding="utf-8")))
+    return await asyncio.to_thread(audit_ohlcv_quality, cached)
 
 
 @router.get("/{thesis_id}", summary="Get trade thesis detail", dependencies=[Depends(require_api_access("read:signals"))])

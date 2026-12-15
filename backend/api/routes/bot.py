@@ -128,9 +128,9 @@ class PaperArenaRequest(BaseModel):
     initial_capital: float = Field(default=20_000.0, gt=500.0, le=100_000_000.0)
     arena_sessions: int = Field(default=120, ge=30, le=365)
     deep_epochs: int = Field(default=8, ge=1, le=30)
-    run_llm_post_mortem: bool = True
-    warm_online_learner: bool = True
-    ml_mode: Literal["standard", "aggressive"] = "aggressive"
+    run_llm_post_mortem: bool = False
+    warm_online_learner: bool = False
+    ml_mode: Literal["standard", "aggressive"] = "standard"
 
 
 @router.post("/paper-arena", dependencies=[Depends(require_api_access("paper_trade"))])
@@ -379,7 +379,7 @@ class TrainRequest(BaseModel):
     full_refresh: bool = False
     include_swing: bool = True
     include_pytorch: bool = True
-    include_microstructure: bool = True
+    include_microstructure: bool = False
     include_stress: bool = True
     sync_parquet: bool = True
     epochs: int = Field(default=12, ge=1, le=50)
@@ -419,7 +419,7 @@ def _run_training_job(job_id: str, req_dict: dict) -> None:
                 full_refresh=req_dict["full_refresh"],
                 include_swing=req_dict["include_swing"],
                 include_pytorch=req_dict["include_pytorch"],
-                include_microstructure=req_dict.get("include_microstructure", True),
+                include_microstructure=req_dict.get("include_microstructure", False),
                 include_stress=req_dict.get("include_stress", True),
                 sync_parquet=req_dict.get("sync_parquet", True),
                 epochs=req_dict["epochs"],
@@ -536,3 +536,40 @@ async def get_ingestion_feed_status():
     from services.ingestion import live_feed
 
     return live_feed.get_status()
+
+
+@router.get("/forward-ledger", dependencies=[Depends(require_api_access("read:signals"))])
+async def get_forward_paper_ledger():
+    """Return cryptographically SHA-256 timestamped prospective forward paper trading ledger."""
+    from trading.forward_ledger import get_forward_ledger_summary
+
+    return get_forward_ledger_summary()
+
+
+@router.get("/kill-rule", dependencies=[Depends(require_api_access("read:signals"))])
+async def get_kill_rule_status():
+    """Return automated live-vs-backtest Kill Rule monitor state."""
+    perf = engine.get_performance_metrics()
+    return perf.get("kill_rule") or {"triggered": False, "status": "MONITORING"}
+
+
+@router.post("/kill-rule/reset", dependencies=[Depends(require_api_access("paper_trade"))])
+async def reset_kill_rule_status():
+    """Manually reset automated live Kill Rule halt after human review."""
+    return engine.risk_manager.reset_kill_rule(operator="api_manual_reset")
+
+
+@router.get("/champion-challenger", dependencies=[Depends(require_api_access("read:signals"))])
+async def get_champion_challenger():
+    """Return Champion vs shadow Challenger forward evaluation summary."""
+    from intelligence.champion_challenger import get_champion_challenger_status
+
+    return get_champion_challenger_status()
+
+
+@router.post("/champion-challenger/evaluate", dependencies=[Depends(require_api_access("paper_trade"))])
+async def evaluate_champion_challenger(auto_promote: bool = False):
+    """Evaluate Challenger promotion against frozen Champion using forward shadow outcomes."""
+    from intelligence.champion_challenger import evaluate_challenger_promotion
+
+    return evaluate_challenger_promotion(auto_promote=auto_promote)

@@ -12,6 +12,7 @@ import numpy as np
 
 DATA_DIR = Path(__file__).parent.parent / "data"
 LEARNING_MEMORY_PATH = DATA_DIR / "ai_learning_memory.json"
+ONLINE_LEARNING_ENABLED = os.environ.get("ONLINE_LEARNING_ENABLED", "false").lower() == "true"
 
 ONLINE_FEATURE_NAMES = (
     "rsi_norm",
@@ -117,10 +118,11 @@ def _classify_mistake(
 class OnlineLearner:
     """Thread-safe persistent online calibrator that adapts quickly after every trade outcome."""
 
-    def __init__(self, state_path: Path | None = None, *, persist: bool = True) -> None:
+    def __init__(self, state_path: Path | None = None, *, persist: bool = True, enabled: bool | None = None) -> None:
         self._lock = threading.RLock()
         self._explicit_path = state_path
         self._persist = persist
+        self._enabled = ONLINE_LEARNING_ENABLED if enabled is None else bool(enabled)
         self._state = _default_state()
         self._load()
 
@@ -334,47 +336,18 @@ class OnlineLearner:
             self._save()
 
     async def run_llm_post_mortem(self, outcome_record: dict[str, Any], features: dict[str, Any] | None = None) -> dict[str, Any] | None:
-        """Ask the live LLM agent to extract a reusable mistake lesson right after a closed trade."""
-        if os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("ALLOW_LIVE_LLM_IN_TESTS") != "1":
-            return None
-        from intelligence.ai_debate import ai_debate_engine
-
-        sym = outcome_record.get("symbol", "UNKNOWN")
+        """Deterministic rule extraction after closed trades (LLM debate removed)."""
         pnl_pct = float(outcome_record.get("realized_pct", 0.0))
-        prompt = (
-            "You are a Quantitative Portfolio Post-Mortem AI. Inspect this closed trade and return STRICT JSON "
-            "with keys: mistake_category, root_cause, actionable_rule (max 22 words), block_reentry (bool).\n"
-            f"Trade: symbol={sym}, sector={outcome_record.get('sector')}, regime={outcome_record.get('regime')}, "
-            f"entry={outcome_record.get('entry_price')}, exit={outcome_record.get('exit_price')}, "
-            f"realized_pct={pnl_pct:.2f}%, realized_pnl_inr={outcome_record.get('realized_pnl')}, "
-            f"pred_swing_pct={outcome_record.get('predicted_swing_pct')}, pred_deep_pct={outcome_record.get('predicted_deep_pct')}, "
-            f"exit_reason={outcome_record.get('reason')}, mistake_type={outcome_record.get('mistake_type')}.\n"
-            f"Entry context: {json.dumps(features or {}, default=str)[:500]}"
-        )
-        import asyncio
-        text = await asyncio.to_thread(ai_debate_engine.generate_text, prompt, temperature=0.1, max_output_tokens=220)
-        if not text:
-            return None
-        clean = text.strip()
-        if clean.startswith("```"):
-            clean = clean.strip("`").removeprefix("json").strip()
-        try:
-            parsed = json.loads(clean)
-            if not isinstance(parsed, dict) or not parsed.get("actionable_rule"):
-                return None
-            lesson = {
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "symbol": sym,
-                "realized_pct": pnl_pct,
-                "mistake_category": str(parsed.get("mistake_category", outcome_record.get("mistake_type", "lesson"))),
-                "root_cause": str(parsed.get("root_cause", ""))[:220],
-                "actionable_rule": str(parsed.get("actionable_rule", ""))[:220],
-                "block_reentry": bool(parsed.get("block_reentry", False)),
-            }
-            self.append_llm_lesson(lesson)
-            return lesson
-        except (ValueError, TypeError):
-            return None
+        m_type = str(outcome_record.get("mistake_type", "adverse_market_reversal"))
+        return {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "symbol": outcome_record.get("symbol", "UNKNOWN"),
+            "realized_pct": pnl_pct,
+            "mistake_category": m_type,
+            "root_cause": f"Deterministic exit analysis ({outcome_record.get('reason', 'CLOSED')})",
+            "actionable_rule": "Respect volatility sizing and stop-loss discipline.",
+            "block_reentry": False,
+        }
 
     def get_ensemble_weights(self) -> tuple[float, float]:
         with self._lock:
@@ -394,7 +367,16 @@ class OnlineLearner:
         regime: str = "trending",
         features: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Compute fast online residual adjustment & mistake cooldown veto for a live candidate."""
+        """Disabled by default (hurt OOS equity by -Rs.54.6k vs static); returns neutral adjustment unless explicitly enabled."""
+        if not getattr(self, "_enabled", ONLINE_LEARNING_ENABLED):
+            return {
+                "adjustment_pct": 0.0,
+                "size_multiplier": 1.0,
+                "cooldown_veto": False,
+                "veto_reason": None,
+                "symbol_consecutive_losses": 0,
+                "disabled": True,
+            }
         sym_u = str(symbol or "").strip().upper()
         sec_k = str(sector or "OTHER").strip().upper()
         reg_k = str(regime or "trending").strip().lower()

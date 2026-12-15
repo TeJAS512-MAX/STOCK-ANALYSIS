@@ -55,24 +55,20 @@ Market Intelligence AI
 ```
 market-intelligence-ai/
 ├── backend/
-│   ├── api/            # FastAPI routes (including /api/v1/finance SME Finance Hub)
-│   ├── core/           # Config, logging, security, exceptions
+│   ├── api/            # FastAPI routes (market signals, paper bot, forward ledger, SME finance)
+│   ├── core/           # Config, shared NSE universe/sectors, experiment config, security
 │   ├── db/             # MongoDB connection/session
-│   ├── models/         # Legacy SQLAlchemy ORM models (not used by current runtime)
 │   ├── schemas/        # Pydantic schemas (incl. SME finance schemas)
-│   ├── services/       # Abstract provider interfaces
-│   ├── data/           # Ingestion, market data, SME finance archetypes
-│   ├── finance/        # Integrated SME Finance Engine (CNS, agents, causal, physics, calculators)
-│   ├── ml/             # Regime detector, sentiment, ensemble
-│   ├── ai/             # Thesis engine, Bull/Bear/Judge, priced-in
-│   ├── trading/        # Paper broker, sizing, exit engine
-│   ├── risk/           # Risk manager, circuit breakers
-│   ├── backtesting/    # Event-driven backtester
-│   ├── portfolio/      # Portfolio engine, capital allocation
+│   ├── services/       # Upstox V2/V3 & Yahoo Finance providers + versioned Parquet quality store
+│   ├── data/           # Local gitignored caches, model checkpoints, and paper ledgers
+│   ├── finance/        # Integrated SME Finance Engine (CNS, GST horizon, cash bridge, ledger)
+│   ├── intelligence/   # Swing CNC quant suite (swing/ submodules, indian_factors, champion_challenger)
+│   ├── trading/        # Paper broker (INR + CDSL DP + STCG), forward SHA-256 ledger, execution engine
+│   ├── risk/           # Hard risk limits + automated live-vs-backtest Kill Rule
+│   ├── backtesting/    # Point-in-time Nifty 50 schedule, Deflated Sharpe Ratio, walk-forward ablations
 │   ├── notifications/  # Alert system + providers
 │   ├── security/       # Audit logs, RBAC
-│   ├── tests/          # Unit + integration + finance + security tests
-│   ├── alembic/        # Legacy PostgreSQL migrations (not used by current runtime)
+│   ├── tests/          # Behavioral pytest suite (rupee costs, PIT windows, triple-barrier, forward ledger)
 │   ├── main.py         # FastAPI entry point
 │   ├── requirements.txt
 │   └── Dockerfile
@@ -219,164 +215,23 @@ docker compose -f infrastructure/docker-compose.yml exec backend pytest tests/te
 docker compose -f infrastructure/docker-compose.yml exec backend pytest tests/test_live_trading_safety.py -v
 ```
 
-## Next-session return research
+## CNC Delivery Swing Research & Validation Architecture
 
-The optional research candidate estimates the next session's executable
-open-to-close return after configured commission and slippage. It selects
-**TRADE** only when the predicted net return is positive; otherwise it returns
-**NO_TRADE**. This output is a research estimate, not a probability or trading
-instruction, and it does not place orders. Both training and live inference use
-the configured Upstox API; this predictor does not read Yahoo data or fall back
-to a cached/alternate provider.
+The production strategy evaluates point-in-time Nifty 50 historical constituents (`backend/backtesting/historical_constituents.py`) with:
 
-Training compares regression models through walk-forward validation against a
-zero-return baseline, then evaluates the selected model on a separate
-date-blocked holdout. Only a candidate that beats the walk-forward baseline,
-has a positive date-block-bootstrap interval for error improvement, and passes
-the configured paper profit/drawdown gates is eligible for research display.
-Otherwise forecasts are withheld. The target and paper simulation use the same
-configured commission/slippage; taxes and exchange/regulatory fees are not
-included.
+- **Realistic Rupee Cost & Tax Model**: Exact Upstox CNC delivery brokerage (`min(2.5%, ₹20)` per order), STT, stamp duty, exchange/SEBI fees, GST, **`₹23.60` CDSL DP fee per sell**, slippage (`5 bps`), and **20% India Short-Term Capital Gains (STCG)** tax, benchmarked across account sizes (`₹50k`, `₹100k`, `₹200k`, `₹500k`) to measure fixed-fee breakeven scale.
+- **Zero-Leakage Discipline**: Immutable 2026 final calendar holdout (`>= 2026-01-01`), inner nested walk-forward tuning strictly on pre-2026 development data, Combinatorial Purged Cross-Validation (CPCV, 15 paths), Deflated Sharpe Ratio (DSR), daily intraday-low mark-to-market drawdown, and next-session OPEN execution.
+- **Alpha & Portfolio Engineering**: Triple-Barrier labeling + Out-of-Fold Meta-Labeler, LightGBM LambdaRank objective, Hierarchical Risk Parity (HRP) + volatility targeting + turnover hysteresis, Nifty 50 ETF fallback comparison, and real Indian fundamentals, earnings blackout, NSE delivery %, F&O rollover/PCR, FII/DII flows, and promoter-pledge governance risk vetoes (`backend/intelligence/indian_factors.py`).
+- **Operational Safeguards**: Cryptographic SHA-256 pre-outcome Forward Paper Ledger (`/api/v1/bot/forward-ledger`), PSI feature drift & live hit-rate alerts, Champion/Challenger prospective promotion gating (`/api/v1/bot/champion-challenger`), and automated Kill Rule halt (`/api/v1/bot/kill-rule`).
 
-Training uses Upstox's V3 daily historical-candle endpoint, which documents
-daily data from January 2000 and a maximum retrieval window of one decade per
-request ([Upstox V3 candle API documentation](https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/)).
-The default is 3,650 calendar days; `STOCK_DIRECTION_DAYS_BACK` can reduce that
-window but cannot exceed 3,650 days.
-
-On Windows, run from the project root:
+Run the survivorship-free benchmark from `backend/`:
 
 ```powershell
 Set-Location .\backend
-$env:STOCK_DIRECTION_DAYS_BACK = "3650" # Optional; must be 1 through 3650
-# Optional comma-separated subset; defaults to the configured Upstox instruments.
-# $env:STOCK_DIRECTION_SYMBOLS = "RELIANCE,INFY,TCS"
-.\.venv\Scripts\python.exe -m backtesting.train_stock_direction
-```
-
-For training and read-only market data, configure Upstox's
-`UPSTOX_ANALYTICS_TOKEN` in the backend environment or `.env`. Upstox documents
-the [Analytics Token](https://upstox.com/developer/api-documentation/analytics-token/)
-as valid for one year and supporting historical-data GET APIs; it must be
-regenerated annually, not daily. Keep it separate from
-`UPSTOX_ACCESS_TOKEN`, the daily OAuth token used for live trading. The
-Analytics Token cannot place or modify orders. The regular access token remains
-a fallback for market-data requests, but is not needed for training when the
-Analytics Token is configured. The API key and secret are not needed to fetch
-training data with an Analytics Token.
-
-Each run fetches fresh Upstox candles. Failed symbols are reported and omitted;
-their old cached rows are never used for that run. The trainer reserves the
-latest 90 sessions for a date-blocked holdout and uses the full available
-pre-test window within Upstox's V3 history. It includes stock identity in
-the pooled model and compares regression candidates, including an equal-vote
-tree ensemble, using time-ordered paper results, with prediction error as a
-tie-breaker. When available, it adds leakage-safe NIFTY 50 return and volatility
-features; candidates trained with this context require a same-session NIFTY 50
-candle at inference. A no-trade baseline remains eligible when predictive
-models do not show positive paper results. The report also includes a fixed
-long-only paper
-simulation from the configured starting capital, with the latest next-session
-open-to-close prices, configured commission/slippage, a ₹500 profit target, and
-a ₹1,000 maximum drawdown. A candidate must beat the return-error baselines and
-reach the paper profit target in both validation and holdout without breaching
-the drawdown limit to replace the currently installed model; repeated tuning
-to force a target is not performed. Because the historical holdout has already
-been inspected, the current training entry point explicitly disables
-promotion from that holdout. Shadow results do not auto-promote a model; review
-the prospective evidence before changing the display gate. The live
-signal dashboard uses Upstox daily candles for inference and displays forecasts
-only from a qualifying installed research artifact; it does not train inside a
-signal request. Candle timestamps are normalized to the Asia/Kolkata session
-date before splitting and backtesting, so formatting differences cannot split
-one trading day into multiple folds or simulated sessions.
-
-Every successful training run also saves the evaluated artifact as a separate
-shadow candidate, even when it fails the display gate. This artifact is not
-used by the dashboard or order system. After market close, run the following
-once per session to record forecasts from candles strictly newer than the
-candidate's training cutoff for each competing model, including the no-trade
-baseline, and resolve prior forecasts against the next Upstox candle:
-
-```powershell
-Set-Location .\backend
-.\.venv\Scripts\python.exe -m backtesting.stock_direction_shadow
-```
-
-The forward log is written to
-`backend/data/stock_direction_shadow_predictions.json`; it records decisions,
-estimated and realized after-cost returns, and per-model paper simulations.
-Shadow fetches are temporary and do not replace the longer training-history
-cache.
-Keep the same shadow candidate in place for the prospective evaluation period:
-do not rerun training or tune from these observations during the 60–90 session
-evaluation. The installed model remains withheld unless it independently
-passes the existing promotion gates.
-
-On Windows, a scheduled task can invoke
-`backend/backtesting/run_stock_direction_shadow_scheduled.ps1` after market
-close. The runner caps the evaluation at 90 forward sessions and removes its
-scheduled task after all forecasts for those sessions have resolved.
-
-A separate regime-aware cross-sectional challenger is available for research:
-
-```powershell
-Set-Location .\backend
-.\.venv\Scripts\python.exe -m backtesting.train_stock_direction_cross_sectional
-```
-
-It ranks stocks within each session, gates trades with a separate after-cost
-return estimate, and includes market trend/high-volatility features. Its model
-and report are saved separately under `backend/data/`; it never replaces the
-active candidate or the scheduled evaluation. Historical test results are
-descriptive only; any later deployment consideration requires a separate
-prospective shadow evaluation.
-
-Its Windows scheduled runner uses a separate log and waits for the schema-10
-evaluation completion marker. It then retrains once on the latest completed
-Upstox history, freezes that candidate, and runs its own 90-session evaluation:
-`backend/backtesting/run_stock_direction_cross_sectional_shadow_scheduled.ps1`.
-
-### 15-session swing research
-
-The separate swing-alpha evaluator compares absolute-return and
-cross-sectional excess-return targets, optional regime throttling,
-inverse-volatility sizing, and Ridge/HistGradientBoosting variants. Run the
-isolated ablation benchmark from `backend`:
-
-```powershell
 .\.venv\Scripts\python.exe -m backtesting.benchmark_swing_alpha
 ```
 
-It evaluates the cached Upstox history across the available unique NSE
-equities and writes `backend/data/swing_15d_ablations_report.json`; it does not
-replace the active swing candidate or paper ledger. The report uses purged
-walk-forward folds and a blind holdout. Readiness requires the stricter
-development, drawdown, holdout profit-factor, and period-return CI gates. The
-CI resamples synchronized three-rebalance blocks to account for overlapping
-15-session positions and shared market periods across offsets. A failed gate
-means research-only; historical results are not a deployment signal. Variants
-require prospective evaluation before promotion.
-
-The model and evaluation report are saved as
-`backend/data/stock_direction_candidate.joblib` and
-`backend/data/stock_direction_candidate_meta.json`. The most recent training
-attempt, including a candidate rejected by the gate, is recorded in
-`backend/data/stock_direction_last_training_report.json`. The separate
-forward-evaluation artifact is
-`backend/data/stock_direction_shadow_candidate.joblib`. These are research
-artifacts only; the candidate does not change order decisions or enable live
-trading. Dashboard values are uncalibrated return estimates, not probabilities,
-accuracy guarantees, or profit guarantees. Upstox may return no fresh history
-for some symbols; those symbols are excluded instead of using stale data.
-
-The binary model artifact is intentionally excluded from Git. Run training on
-the deployment host and keep its artifact storage persistent; do not copy a
-scikit-learn pickle between incompatible library versions. Older artifacts
-trained under the previous source/schema are rejected and must be rebuilt from
-Upstox data. Generate an Analytics Token in the Upstox Developer Apps page and
-store it locally as `UPSTOX_ANALYTICS_TOKEN`; never paste it into source code,
-commit it, or send it in chat.
+For Upstox connectivity, generate an annual `UPSTOX_ANALYTICS_TOKEN` for read-only historical/market data and keep daily OAuth `UPSTOX_ACCESS_TOKEN` in local `.env` (never commit secrets or local JSON artifacts to Git).
 
 ---
 

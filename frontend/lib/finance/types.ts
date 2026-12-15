@@ -56,7 +56,7 @@ export interface GSTLiabilitySnapshot {
   due_date: string;
 }
 
-export interface WormholeStep {
+export interface CashBridgeStep {
   step_number: number;
   action_type: string;
   target_entity: string;
@@ -67,17 +67,16 @@ export interface WormholeStep {
   causal_mechanism: string;
 }
 
-export interface LiquidityWormhole {
+export interface CashBridgePlan {
   id: string;
   title: string;
-  singularity_id: string;
-  steps: WormholeStep[];
+  horizon_id: string;
+  steps: CashBridgeStep[];
   gross_liquidity_created: number;
   total_net_cost: number;
   effective_apr_annualized: number;
   runway_days_restored: number;
-  singularity_evasion_probability: number;
-  constitutional_clearance: boolean;
+  shortfall_coverage_probability: number;
   status: "SYNTHESIZED" | "PENDING_APPROVAL" | "EXECUTED" | "DISMISSED";
   explanation_narrative: string;
   counterfactual_inaction_damage: string;
@@ -96,15 +95,15 @@ export interface MoneyHealthGenome {
   trajectory?: string;
 }
 
-export interface GSTSingularity {
+export interface GSTHorizonAssessment {
   id: string;
   detection_timestamp: string;
   event_horizon_date: string;
   days_to_event_horizon: number;
-  singularity_depth: number;
+  cash_shortfall_depth: number;
   statutory_tax_demand: number;
   tax_vault_deficit: number;
-  severity: "LOW" | "ELEVATED" | "CRITICAL" | "TERMINAL";
+  severity: "LOW" | "ELEVATED" | "CRITICAL";
   primary_trapped_invoice_id: string;
   primary_debtor_name: string;
   causal_root_chains: string[];
@@ -133,7 +132,7 @@ export interface BusinessState {
   invoices: Invoice[];
   customers: Customer[];
   obligations: Obligation[];
-  active_wormholes: LiquidityWormhole[];
+  active_cash_bridges: CashBridgePlan[];
 }
 
 export interface ForecastDayItem {

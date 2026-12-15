@@ -1,0 +1,75 @@
+name: CI Validation Gates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-gates:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pytest-asyncio pytest-cov
+
+      - name: Verify safety invariants and no tracked data artifacts
+        shell: bash
+        run: |
+          cd ..
+          if git ls-files | grep -E '^(backend/data/.*\.(json|jsonl|parquet|joblib|pt|html)|ai_learning_memory\.json|\.env)$'; then
+            echo "ERROR: Local data artifacts or secrets must never be tracked in Git."
+            exit 1
+          fi
+          cd backend
+          python -c "from core.config import get_settings; s = get_settings(); assert s.live_trading_enabled is False, 'live_trading_enabled must default False'"
+
+      - name: Run backend pytest validation suite
+        env:
+          JWT_SECRET_KEY: ci-validation-jwt-secret-key-minimum-32-chars
+        run: |
+          pytest -q --no-cov
+
+  frontend-gates:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: TypeScript type-check
+        run: npm run type-check
+
+      - name: ESLint check
+        run: npm run lint
+
+      - name: Next.js production build
+        run: npm run build

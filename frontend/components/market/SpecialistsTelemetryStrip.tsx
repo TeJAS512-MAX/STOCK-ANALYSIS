@@ -60,7 +60,7 @@ export default function SpecialistsTelemetryStrip({
 
   const fusion = bossData?.fusion || {}
   const sp = bossData?.specialists || {}
-  const micro = sp?.microstructure || {}
+  const deepq = sp?.deep_quant || {}
   const trend = sp?.trend_composite || {}
   const decision = String(fusion?.decision || 'HOLD').toUpperCase()
   const decisionTone =
@@ -212,9 +212,8 @@ export default function SpecialistsTelemetryStrip({
             </span>
           </div>
           <div className="mt-1 text-[11px] text-slate-500 truncate">
-            Micro {micro?.score != null ? Number(micro.score).toFixed(2) : '0.00'} • Swing{' '}
+            DeepQuant {deepq?.deep_pred_15d_pct != null ? `${Number(deepq.deep_pred_15d_pct).toFixed(1)}%` : '--'} • Swing{' '}
             {trend?.swing_pred_15d_net_pct != null ? `${Number(trend.swing_pred_15d_net_pct).toFixed(1)}%` : '—'}
-            {fusion?.disagreement_detected ? ' • CONFLICT (-50%)' : ''}
           </div>
         </div>
       </div>

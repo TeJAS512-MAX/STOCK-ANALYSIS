@@ -6,21 +6,18 @@ import re
 
 from schemas.finance import (
     AetherPravahState, Invoice, Customer, Supplier, Obligation,
-    GSTLiabilitySnapshot, MoneyPhysicsState, MoneyHealthGenome,
-    LiquidityWormhole, RupeePacket, BusinessProfile
+    GSTLiabilitySnapshot, GSTHorizonAssessment, MoneyPhysicsState, MoneyHealthGenome,
+    CashBridgePlan, RupeePacket, BusinessProfile
 )
 from finance.physics.engine import MoneyPhysicsEngine
-from finance.physics.singularity import GSTSingularityPredictor, SingularityPrediction
+from finance.gst_plan import build_cash_bridge, evaluate_gst_horizon
 from finance.causal.graph import CausalSpacetimeGraph
-from finance.causal.wormhole_forger import LiquidityWormholeForger
 from finance.causal.simulator import CounterfactualSimulator
 from finance.agents.sensors import ActiveSensorSwarm, SensorExtractionResult
 from finance.agents.specialists import (
     InvoiceForgeSpecialist, GSTAccrualGuardian,
     CollectionPsychologist, TaxVaultKeeper
 )
-from finance.agents.parliament import AdversarialDebateParliament, DebateTranscript
-from finance.agents.supreme_court import ConstitutionalSupremeCourt, ConstitutionalVerificationResult
 from finance.agents.meta_evolution import MetaEvolutionChamber
 from finance.assistant import FinanceAssistant
 from data.finance_archetypes import (
@@ -259,19 +256,19 @@ class CentralNervousSystem:
         self.state.causal_nodes = [n for n in self.graph.nodes_data.values()]
         self.state.causal_edges = self.graph.edges_data
 
-    def predict_current_singularity(self) -> SingularityPrediction:
-        return GSTSingularityPredictor.evaluate(
+    def assess_gst_horizon(self) -> GSTHorizonAssessment:
+        return evaluate_gst_horizon(
             current_date=self.current_date,
             bank_cash=self.state.physics_state.bank_cash,
             tax_vault_balance=self.state.physics_state.tax_vault_balance,
             invoices=self.state.invoices,
             obligations=self.state.obligations,
-            gst_snapshot=self.state.gst_snapshot
+            gst_snapshot=self.state.gst_snapshot,
         )
 
     def recompute_physics_and_genome(self):
-        singularity = self.predict_current_singularity()
-        
+        horizon = self.assess_gst_horizon()
+
         # Calculate new physics
         burn = getattr(self.state.business, "monthly_burn_rate", None)
         if not burn or burn <= 0:
@@ -288,16 +285,16 @@ class CentralNervousSystem:
         )
 
         # Update Genome score
-        if singularity.is_singularity_imminent:
-            score = max(20, int(75 - (singularity.singularity_depth / 8000.0)))
-            trajectory = "BLACK_HOLE_IMMINENT" if singularity.severity == "CRITICAL" else "DECAYING_WARNING"
+        if horizon.is_shortfall_imminent:
+            score = max(20, int(75 - (horizon.cash_shortfall_depth / 8000.0)))
+            trajectory = "CRITICAL_SHORTFALL" if horizon.severity == "CRITICAL" else "DECAYING_WARNING"
         else:
             score = min(96, int(60 + (self.state.physics_state.bank_cash / 15000.0)))
             trajectory = "EVOLVING_THRIVING" if score > 80 else "STABLE_BALANCED"
 
         self.state.genome.overall_score = score
         self.state.genome.trajectory = trajectory
-        self.state.gst_snapshot.singularity_risk_score = singularity.probability_of_default
+        self.state.gst_snapshot.shortfall_risk_score = horizon.probability_of_default
         self.sync_graph()
 
     def process_user_message(
@@ -318,7 +315,7 @@ class CentralNervousSystem:
         else:
             sensor_res = ActiveSensorSwarm.parse_natural_language_or_voice(message)
 
-        singularity = self.predict_current_singularity()
+        horizon = self.assess_gst_horizon()
         q_raw = message.strip()
 
         # Check AI Finance Assistant first for text prompts (never override OCR uploads)
@@ -366,12 +363,11 @@ class CentralNervousSystem:
             self.state.gst_snapshot.tax_deficit += new_inv.gst_amount
 
             self.recompute_physics_and_genome()
-            updated_singularity = self.predict_current_singularity()
+            updated_horizon = self.assess_gst_horizon()
 
-            # Synthesize Wormhole if singularity triggered
-            wormhole = LiquidityWormholeForger.forge_wormhole(
+            bridge = build_cash_bridge(
                 current_date=self.current_date,
-                singularity=updated_singularity,
+                horizon=updated_horizon,
                 bank_cash=self.state.physics_state.bank_cash,
                 tax_vault_balance=self.state.physics_state.tax_vault_balance,
                 invoices=self.state.invoices,
@@ -379,34 +375,32 @@ class CentralNervousSystem:
                 obligations=self.state.obligations,
                 gst_snapshot=self.state.gst_snapshot
             )
-            if wormhole:
-                self.state.active_wormholes = [wormhole]
+            if bridge:
+                self.state.active_cash_bridges = [bridge]
 
             # 5-Part Response
             summary = (
-                f"✅ **Invoice #{new_inv.invoice_number} created successfully for {new_inv.customer_name}** (₹{new_inv.total_amount:,.2f} total, ₹{new_inv.gst_amount:,.2f} GST). "
-                f"Important statutory note: Under Indian GST accrual regulations, this ₹{new_inv.gst_amount:,.2f} tax liability accrues immediately and must be paid in cash by the 20th, even if the buyer settles the invoice 60 days later!"
+                f"**Invoice #{new_inv.invoice_number} created successfully for {new_inv.customer_name}** (₹{new_inv.total_amount:,.2f} total, ₹{new_inv.gst_amount:,.2f} GST). "
+                f"Statutory note: Under Indian GST accrual rules, this ₹{new_inv.gst_amount:,.2f} tax liability accrues immediately and must be settled by the 20th."
             )
             numbers = (
                 f"- Base: ₹{new_inv.base_amount:,.2f} | GST (18%): ₹{new_inv.gst_amount:,.2f}\n"
                 f"- New Net GST Payable on 20th: ₹{self.state.gst_snapshot.net_gst_cash_payable:,.2f}\n"
                 f"- Available Bank Cash: ₹{self.state.physics_state.bank_cash:,.2f}\n"
                 f"- Immediate Statutory Deficit: ₹{self.state.gst_snapshot.tax_deficit:,.2f}\n"
-                f"- Singularity Risk: {updated_singularity.probability_of_default * 100:.0f}% (Confidence: 96%)"
+                f"- Shortfall Risk: {updated_horizon.probability_of_default * 100:.0f}%"
             )
             causal = (
-                f"Because the Indian GST council levies tax on *accrual (bill creation date)* rather than cash collection, "
-                f"issuing this invoice deepened your GST Black Hole by exactly ₹{new_inv.gst_amount:,.2f}. "
-                f"Since {cust.name} takes ~{cust.typical_delay_days} days to clear funds, bank cash will run dry before payment arrives."
+                f"Because GST is levied on accrual (bill creation date) rather than cash collection, "
+                f"issuing this invoice added ₹{new_inv.gst_amount:,.2f} to your GSTR-3B obligation while {cust.name} takes ~{cust.typical_delay_days} days to pay."
             )
             actions = [
-                "✨ **Activate Synthesized Liquidity Wormhole** (bridges the deficit via 2% prompt discount + paper factoring)",
-                f"Auto-reserve 18% (₹{new_inv.gst_amount:,.2f}) into Intelligent Tax Vault upon receipt",
-                f"Dispatch psychometrically targeted reminder to {cust.name}'s finance director"
+                "Activate Cash Bridge (2% prompt discount + Tax Vault allocation)",
+                f"Auto-reserve 18% (₹{new_inv.gst_amount:,.2f}) into Tax Vault upon receipt",
+                f"Send scheduled reminder to {cust.name}"
             ]
             counterfactual = (
-                f"If unaddressed: On the 20th of the month, your bank account will fail to honor the statutory GST debit of ₹{self.state.gst_snapshot.net_gst_cash_payable:,.2f}. "
-                f"The GST portal will block E-way bill generation for consignments, and daily compounding interest penalties of 18% p.a. under Section 50 will be enforced."
+                f"If unaddressed: On the 20th of the month, net GST due is ₹{self.state.gst_snapshot.net_gst_cash_payable:,.2f} with Section 50 interest risk at 18% p.a."
             )
 
             return {
@@ -415,17 +409,17 @@ class CentralNervousSystem:
                 "causal_explanation": causal,
                 "top_recommended_actions": actions,
                 "what_if_ignore": counterfactual,
-                "singularity": updated_singularity.model_dump(),
-                "wormhole": wormhole.model_dump() if wormhole else None,
+                "gst_horizon": updated_horizon.model_dump(),
+                "cash_bridge": bridge.model_dump() if bridge else None,
                 "state": self.state.model_dump()
             }
 
-        # Handle Wormhole Execution
-        if sensor_res.intent == "ACTIVATE_WORMHOLE":
-            if not self.state.active_wormholes:
-                w = LiquidityWormholeForger.forge_wormhole(
+        # Handle Cash Bridge Execution
+        if sensor_res.intent == "ACTIVATE_CASH_BRIDGE":
+            if not self.state.active_cash_bridges:
+                b = build_cash_bridge(
                     current_date=self.current_date,
-                    singularity=singularity,
+                    horizon=horizon,
                     bank_cash=self.state.physics_state.bank_cash,
                     tax_vault_balance=self.state.physics_state.tax_vault_balance,
                     invoices=self.state.invoices,
@@ -433,89 +427,75 @@ class CentralNervousSystem:
                     obligations=self.state.obligations,
                     gst_snapshot=self.state.gst_snapshot
                 )
-                if w:
-                    self.state.active_wormholes = [w]
+                if b:
+                    self.state.active_cash_bridges = [b]
 
-            if self.state.active_wormholes:
-                active_w = self.state.active_wormholes[0]
-                # Tier 2: Parliament Debate
-                debate = AdversarialDebateParliament.deliberate(active_w, singularity, self.state.physics_state)
-                # Tier 3: Supreme Court Verification
-                sc_res = ConstitutionalSupremeCourt.verify(active_w, self.state.physics_state)
+            if self.state.active_cash_bridges:
+                active_b = self.state.active_cash_bridges[0]
+                active_b.status = "EXECUTED"
+                net_inflow = active_b.gross_liquidity_created - active_b.total_net_cost
 
-                if sc_res.is_cleared:
-                    # Execute Wormhole!
-                    active_w.status = "EXECUTED"
-                    net_inflow = active_w.gross_liquidity_created - active_w.total_net_cost
-                    
-                    # Satisfy tax vault first
-                    needed_tax = max(0.0, self.state.gst_snapshot.net_gst_cash_payable - self.state.physics_state.tax_vault_balance)
-                    tax_fill = min(needed_tax, net_inflow * 0.45)
-                    bank_add = net_inflow - tax_fill
+                needed_tax = max(0.0, self.state.gst_snapshot.net_gst_cash_payable - self.state.physics_state.tax_vault_balance)
+                tax_fill = min(needed_tax, net_inflow * 0.45)
+                bank_add = net_inflow - tax_fill
 
-                    self.state.physics_state.tax_vault_balance += tax_fill
-                    self.state.physics_state.bank_cash += bank_add
-                    self.state.gst_snapshot.tax_vault_reserved += tax_fill
-                    self.state.gst_snapshot.tax_deficit = max(0.0, self.state.gst_snapshot.net_gst_cash_payable - self.state.gst_snapshot.tax_vault_reserved)
+                self.state.physics_state.tax_vault_balance += tax_fill
+                self.state.physics_state.bank_cash += bank_add
+                self.state.gst_snapshot.tax_vault_reserved += tax_fill
+                self.state.gst_snapshot.tax_deficit = max(0.0, self.state.gst_snapshot.net_gst_cash_payable - self.state.gst_snapshot.tax_vault_reserved)
 
-                    # Update RupeePackets conservation
-                    self.state.rupee_packets.append(RupeePacket(
-                        amount=net_inflow,
-                        source_entity=active_w.title,
-                        current_location="BANK_AVAILABLE",
-                        causal_history=["Teleported via Liquidity Wormhole execution"]
-                    ))
+                self.state.rupee_packets.append(RupeePacket(
+                    amount=net_inflow,
+                    source_entity=active_b.title,
+                    current_location="BANK_AVAILABLE",
+                    causal_history=["Settled via Receivables Cash Bridge"]
+                ))
 
-                    # Mark targeted invoice as partially settled
-                    for inv in self.state.invoices:
-                        if inv.status in ("ISSUED", "OVERDUE"):
-                            inv.status = "PAID"
-                            inv.amount_paid = inv.total_amount
-                            break
+                for inv in self.state.invoices:
+                    if inv.status in ("ISSUED", "OVERDUE"):
+                        inv.status = "PAID"
+                        inv.amount_paid = inv.total_amount
+                        break
 
-                    self.recompute_physics_and_genome()
-                    post_sing = self.predict_current_singularity()
+                self.recompute_physics_and_genome()
+                post_horizon = self.assess_gst_horizon()
 
-                    summary = (
-                        f"🚀 **Liquidity Wormhole Successfully Activated!** "
-                        f"Your Financial Organism is now fully secured. We liberated ₹{active_w.gross_liquidity_created:,.2f} "
-                        f"(net ₹{net_inflow:,.2f} after discount costs of ₹{active_w.total_net_cost:,.2f}). "
-                        f"Your Tax Vault is now 100% funded, and the GST Accrual Singularity has been successfully resolved!"
-                    )
-                    numbers = (
-                        f"- Cash Liberated: ₹{active_w.gross_liquidity_created:,.2f} (Effective APR: {active_w.effective_apr_annualized}%)\n"
-                        f"- Tax Vault Secured: ₹{self.state.physics_state.tax_vault_balance:,.2f} / ₹{self.state.gst_snapshot.net_gst_cash_payable:,.2f}\n"
-                        f"- New Bank Balance: ₹{self.state.physics_state.bank_cash:,.2f}\n"
-                        f"- Operating Runway: {self.state.physics_state.estimated_runway_days:.1f} Days (+{active_w.runway_days_restored:.1f}d restored)\n"
-                        f"- Money Health Genome: {self.state.genome.overall_score}/100 ({self.state.genome.trajectory})"
-                    )
-                    due_label = post_sing.event_horizon_date.strftime("%d %b")
-                    causal = (
-                        f"Executing {len(active_w.steps)} liquidity step(s) compressed receivable collection timing and "
-                        f"restored cash ahead of {due_label}, protecting statutory GST settlement and operational continuity."
-                    )
-                    first_payer = next((inv.customer_name for inv in self.state.invoices if inv.status == "PAID"), self.state.business.name)
-                    actions = [
-                        f"Monitor incoming settlement confirmation from {first_payer}",
-                        f"Tax Vault reserved: ₹{self.state.physics_state.tax_vault_balance:,.2f} toward ₹{self.state.gst_snapshot.net_gst_cash_payable:,.2f} GSTR-3B due {due_label}",
-                        f"Monitor {self.state.physics_state.estimated_runway_days:.1f}-day cash runway across upcoming obligations",
-                    ]
-                    counterfactual = (
-                        "Without this Wormhole, today you would be staring at bank account freeze notices and 18% compounding interest."
-                    )
+                summary = (
+                    f"**Cash Bridge Executed.** Unlocked ₹{active_b.gross_liquidity_created:,.2f} "
+                    f"(net ₹{net_inflow:,.2f} after discount costs of ₹{active_b.total_net_cost:,.2f}) ahead of GSTR-3B."
+                )
+                numbers = (
+                    f"- Cash Unlocked: ₹{active_b.gross_liquidity_created:,.2f} (Effective APR: {active_b.effective_apr_annualized}%)\n"
+                    f"- Tax Vault Secured: ₹{self.state.physics_state.tax_vault_balance:,.2f} / ₹{self.state.gst_snapshot.net_gst_cash_payable:,.2f}\n"
+                    f"- New Bank Balance: ₹{self.state.physics_state.bank_cash:,.2f}\n"
+                    f"- Operating Runway: {self.state.physics_state.estimated_runway_days:.1f} Days (+{active_b.runway_days_restored:.1f}d restored)\n"
+                    f"- Health Score: {self.state.genome.overall_score}/100 ({self.state.genome.trajectory})"
+                )
+                due_label = post_horizon.event_horizon_date.strftime("%d %b")
+                causal = (
+                    f"Executing {len(active_b.steps)} bridge step(s) compressed receivable collection timing and "
+                    f"restored cash ahead of {due_label}, protecting statutory GST settlement."
+                )
+                first_payer = next((inv.customer_name for inv in self.state.invoices if inv.status == "PAID"), self.state.business.name)
+                actions = [
+                    f"Monitor incoming settlement confirmation from {first_payer}",
+                    f"Tax Vault reserved: ₹{self.state.physics_state.tax_vault_balance:,.2f} toward ₹{self.state.gst_snapshot.net_gst_cash_payable:,.2f} GSTR-3B due {due_label}",
+                    f"Monitor {self.state.physics_state.estimated_runway_days:.1f}-day cash runway across upcoming obligations",
+                ]
+                counterfactual = (
+                    "Without early settlement, statutory GSTR-3B shortfall exposes the business to 18% p.a. GST interest."
+                )
 
-                    return {
-                        "plain_language_summary": summary,
-                        "exact_numbers": numbers,
-                        "causal_explanation": causal,
-                        "top_recommended_actions": actions,
-                        "what_if_ignore": counterfactual,
-                        "debate_transcript": debate.model_dump(),
-                        "supreme_court_verification": sc_res.model_dump(),
-                        "singularity": post_sing.model_dump(),
-                        "wormhole": active_w.model_dump(),
-                        "state": self.state.model_dump()
-                    }
+                return {
+                    "plain_language_summary": summary,
+                    "exact_numbers": numbers,
+                    "causal_explanation": causal,
+                    "top_recommended_actions": actions,
+                    "what_if_ignore": counterfactual,
+                    "gst_horizon": post_horizon.model_dump(),
+                    "cash_bridge": active_b.model_dump(),
+                    "state": self.state.model_dump()
+                }
 
         # Simulate Delay
         if sensor_res.intent == "SIMULATE_DELAY":
@@ -524,10 +504,10 @@ class CentralNervousSystem:
                     inv.delay_prediction_days += 30.0
                     inv.status = "CRITICAL_TRAP"
             self.recompute_physics_and_genome()
-            post_sing = self.predict_current_singularity()
-            w = LiquidityWormholeForger.forge_wormhole(
+            post_horizon = self.assess_gst_horizon()
+            b = build_cash_bridge(
                 current_date=self.current_date,
-                singularity=post_sing,
+                horizon=post_horizon,
                 bank_cash=self.state.physics_state.bank_cash,
                 tax_vault_balance=self.state.physics_state.tax_vault_balance,
                 invoices=self.state.invoices,
@@ -535,32 +515,29 @@ class CentralNervousSystem:
                 obligations=self.state.obligations,
                 gst_snapshot=self.state.gst_snapshot
             )
-            self.state.active_wormholes = [w] if w else []
+            self.state.active_cash_bridges = [b] if b else []
 
             summary = (
-                f"⚠️ **Customer Delay Simulated (+30 Days).** "
-                f"Viscosity index zoomed up to {self.state.physics_state.viscosity_index:.2f}. "
-                f"Your customers are now predicted to hold ₹{self.state.physics_state.pending_receivables:,.2f} for over 60 days. "
-                f"This creates an extreme GST Accrual Singularity!"
+                f"**Customer Delay Simulated (+30 Days).** "
+                f"Liquidity friction rose to {self.state.physics_state.viscosity_index:.2f} with ₹{self.state.physics_state.pending_receivables:,.2f} pending."
             )
             numbers = (
-                f"- Viscosity: {self.state.physics_state.viscosity_index:.2f} (Severe sludge)\n"
-                f"- Singularity Depth: ₹{post_sing.singularity_depth:,.2f}\n"
+                f"- Friction Index: {self.state.physics_state.viscosity_index:.2f}\n"
+                f"- Horizon Cash Shortfall: ₹{post_horizon.cash_shortfall_depth:,.2f}\n"
                 f"- Current Bank Cash: ₹{self.state.physics_state.bank_cash:,.2f}\n"
-                f"- Health Genome: {self.state.genome.overall_score}/100"
+                f"- Health Score: {self.state.genome.overall_score}/100"
             )
-            due_label = post_sing.event_horizon_date.strftime("%d %b")
+            due_label = post_horizon.event_horizon_date.strftime("%d %b")
             causal = (
-                f"Because delays increased without any change to the statutory {due_label} tax deadline, "
-                "the temporal gap between tax outflow and cash inflow widened."
+                f"Delays extended past the statutory {due_label} tax deadline widened the gap between tax outflow and cash inflow."
             )
             actions = [
-                "Deploy Liquidity Wormhole immediately",
-                "Trigger Director-level phone outreach with 2% discount incentive",
-                "Apply paper-invoice financing on TReDS portal"
+                "Activate Cash Bridge immediately",
+                "Trigger phone outreach with 2% prompt-payment discount",
+                "Evaluate invoice factoring on TReDS portal"
             ]
             counterfactual = (
-                f"If ignored, the business will be insolvent on {post_sing.event_horizon_date.strftime('%d %b')}."
+                f"If ignored, cash balance dips to shortfall on {post_horizon.event_horizon_date.strftime('%d %b')}."
             )
             return {
                 "plain_language_summary": summary,
@@ -568,8 +545,8 @@ class CentralNervousSystem:
                 "causal_explanation": causal,
                 "top_recommended_actions": actions,
                 "what_if_ignore": counterfactual,
-                "singularity": post_sing.model_dump(),
-                "wormhole": w.model_dump() if w else None,
+                "gst_horizon": post_horizon.model_dump(),
+                "cash_bridge": b.model_dump() if b else None,
                 "state": self.state.model_dump()
             }
 
@@ -581,7 +558,7 @@ class CentralNervousSystem:
                 reverse=True,
             )
             total_unpaid = sum(inv.unpaid_cash for inv in unpaid_invoices)
-            due_label = singularity.event_horizon_date.strftime("%d %b")
+            due_label = horizon.event_horizon_date.strftime("%d %b")
             top_bullets = "\n".join(
                 f"• **{inv.customer_name}**: ₹{inv.unpaid_cash:,.2f} (Est. delay: {inv.delay_prediction_days:.0f}d, Due: {inv.due_date.strftime('%d %b')}, {inv.status})"
                 for inv in unpaid_invoices[:5]
@@ -620,8 +597,8 @@ class CentralNervousSystem:
                 "causal_explanation": causal,
                 "top_recommended_actions": actions,
                 "what_if_ignore": counterfactual,
-                "singularity": singularity.model_dump(),
-                "wormhole": self.state.active_wormholes[0].model_dump() if self.state.active_wormholes else None,
+                "gst_horizon": horizon.model_dump(),
+                "cash_bridge": self.state.active_cash_bridges[0].model_dump() if self.state.active_cash_bridges else None,
                 "state": self.state.model_dump()
             }
 
@@ -629,7 +606,7 @@ class CentralNervousSystem:
         if sensor_res.intent == "QUERY_PAYABLES":
             total_supp = sum(s.total_payable for s in self.state.suppliers)
             total_obls = sum(o.amount for o in self.state.obligations)
-            due_label = singularity.event_horizon_date.strftime("%d %b")
+            due_label = horizon.event_horizon_date.strftime("%d %b")
             supp_lines = "; ".join(
                 f"{s.name}: ₹{s.total_payable:,.2f}" for s in self.state.suppliers[:3] if s.total_payable > 0
             ) or "None recorded"
@@ -663,15 +640,15 @@ class CentralNervousSystem:
                 "causal_explanation": causal,
                 "top_recommended_actions": actions,
                 "what_if_ignore": counterfactual,
-                "singularity": singularity.model_dump(),
-                "wormhole": self.state.active_wormholes[0].model_dump() if self.state.active_wormholes else None,
+                "gst_horizon": horizon.model_dump(),
+                "cash_bridge": self.state.active_cash_bridges[0].model_dump() if self.state.active_cash_bridges else None,
                 "state": self.state.model_dump()
             }
 
         # Query: Affordability / Capex ("can I afford a new machine / 5 lakh expense?")
         if sensor_res.intent == "QUERY_AFFORDABILITY":
-            due_label = singularity.event_horizon_date.strftime("%d %b")
-            deficit = float(singularity.singularity_depth)
+            due_label = horizon.event_horizon_date.strftime("%d %b")
+            deficit = float(horizon.cash_shortfall_depth)
             verdict_head = "PAUSE DISCRETIONARY CAPEX & EXPENSES." if deficit > 0 or self.state.physics_state.estimated_runway_days < 21 else "AFFORDABILITY WITHIN CURRENT CUSHION (MONITOR RUNWAY)."
             summary = (
                 f"🛑 **Recommendation: {verdict_head}**\n\n"
@@ -698,23 +675,23 @@ class CentralNervousSystem:
                 "causal_explanation": causal,
                 "top_recommended_actions": actions,
                 "what_if_ignore": counterfactual,
-                "singularity": singularity.model_dump(),
-                "wormhole": self.state.active_wormholes[0].model_dump() if self.state.active_wormholes else None,
+                "gst_horizon": horizon.model_dump(),
+                "cash_bridge": self.state.active_cash_bridges[0].model_dump() if self.state.active_cash_bridges else None,
                 "state": self.state.model_dump()
             }
 
-        # Query: Explanation / Concept ("what is gst accrual / wormhole?")
+        # Query: Explanation / Concept
         if sensor_res.intent == "QUERY_EXPLANATION":
-            due_label = singularity.event_horizon_date.strftime("%d %b")
+            due_label = horizon.event_horizon_date.strftime("%d %b")
             summary = (
-                f"💡 **GST Accrual Trap & Liquidity Wormholes Explained:**\n\n"
-                f"• **The GST Accrual Trap**: Under Indian GST rules, tax liability accrues on *invoice issuance date*, not cash receipt. "
-                f"Currently ₹{self.state.gst_snapshot.gst_on_unpaid_invoices:,.2f} of GST on your unpaid bills is due toward the {due_label} filing even before buyers settle.\n\n"
-                f"• **Liquidity Wormholes**: Coordinated prompt-payment incentives, invoice factoring, and tax vault sweeps that compress cash arrival timelines."
+                f"**GST Accrual & Receivables Cash Bridge Explained:**\n\n"
+                f"• **GST Accrual Rule**: Under Indian GST law, tax liability accrues on invoice issuance date, not cash receipt. "
+                f"Currently ₹{self.state.gst_snapshot.gst_on_unpaid_invoices:,.2f} of GST on unpaid bills is due toward the {due_label} filing.\n\n"
+                f"• **Cash Bridge Strategy**: Prompt-payment discounts, invoice factoring, and Tax Vault sweeps accelerate cash inflow."
             )
             numbers = (
                 f"- GST Accrual on Unpaid Bills: ₹{self.state.gst_snapshot.gst_on_unpaid_invoices:,.2f}\n"
-                f"- Money Health Genome Score: {self.state.genome.overall_score}/100\n"
+                f"- Money Health Score: {self.state.genome.overall_score}/100\n"
                 f"- Next Statutory Horizon: {due_label} (GSTR-3B)"
             )
             causal = "The timing gap between invoice tax accrual and commercial buyer delays drives SME working-capital strain."
@@ -729,8 +706,8 @@ class CentralNervousSystem:
                 "causal_explanation": causal,
                 "top_recommended_actions": actions,
                 "what_if_ignore": counterfactual,
-                "singularity": singularity.model_dump(),
-                "wormhole": self.state.active_wormholes[0].model_dump() if self.state.active_wormholes else None,
+                "gst_horizon": horizon.model_dump(),
+                "cash_bridge": self.state.active_cash_bridges[0].model_dump() if self.state.active_cash_bridges else None,
                 "state": self.state.model_dump()
             }
 
@@ -745,9 +722,9 @@ class CentralNervousSystem:
                 f"- Business: {self.state.business.name} ({self.state.business.city})\n"
                 f"- Bank Cash: ₹{self.state.physics_state.bank_cash:,.2f}\n"
                 f"- Unpaid Receivables: ₹{self.state.physics_state.pending_receivables:,.2f}\n"
-                f"- Health Genome: {self.state.genome.overall_score}/100"
+                f"- Health Score: {self.state.genome.overall_score}/100"
             )
-            causal = "Causal ledger physics continuously tracks receivables, obligations, and tax liabilities."
+            causal = "Cashflow tracking monitors receivables, obligations, and tax liabilities."
             actions = [
                 "Ask 'Who owes me money?'",
                 "Type 'Create invoice for [Customer] [Amount]'",
@@ -760,14 +737,14 @@ class CentralNervousSystem:
                 "causal_explanation": causal,
                 "top_recommended_actions": actions,
                 "what_if_ignore": counterfactual,
-                "singularity": singularity.model_dump(),
-                "wormhole": self.state.active_wormholes[0].model_dump() if self.state.active_wormholes else None,
+                "gst_horizon": horizon.model_dump(),
+                "cash_bridge": self.state.active_cash_bridges[0].model_dump() if self.state.active_cash_bridges else None,
                 "state": self.state.model_dump()
             }
 
         # Arbitrary Free-form Conversational Inquiry
         if sensor_res.intent == "CONVERSATIONAL_INQUIRY":
-            due_label = singularity.event_horizon_date.strftime("%d %b")
+            due_label = horizon.event_horizon_date.strftime("%d %b")
             summary = (
                 f"Financial snapshot for **{self.state.business.name}** (query: *\"{q_raw}\"*): "
                 f"Bank cash is ₹{self.state.physics_state.bank_cash:,.2f}, pending receivables are ₹{self.state.physics_state.pending_receivables:,.2f}, "
@@ -779,14 +756,14 @@ class CentralNervousSystem:
                 f"- Bank Available Cash: ₹{self.state.physics_state.bank_cash:,.2f}\n"
                 f"- Tax Liability ({due_label}): ₹{self.state.gst_snapshot.net_gst_cash_payable:,.2f}\n"
                 f"- Operating Runway: {self.state.physics_state.estimated_runway_days:.1f} Days\n"
-                f"- Health Genome Score: {self.state.genome.overall_score}/100 ({self.state.genome.trajectory})"
+                f"- Health Score: {self.state.genome.overall_score}/100 ({self.state.genome.trajectory})"
             )
             causal = (
                 f"Liquidity velocity across your {len(self.state.invoices)} ledger invoice(s) and "
                 f"{len(self.state.obligations)} obligation(s) determines coverage ahead of {due_label}."
             )
             actions = [
-                "Check Liquidity Wormhole options if horizon deficit > ₹0",
+                "Review Cash Bridge options if horizon deficit > ₹0",
                 "Review unpaid invoices by due date",
                 "Ask specific cash, GST, EMI, or affordability questions",
             ]
@@ -797,16 +774,16 @@ class CentralNervousSystem:
                 "causal_explanation": causal,
                 "top_recommended_actions": actions,
                 "what_if_ignore": counterfactual,
-                "singularity": singularity.model_dump(),
-                "wormhole": self.state.active_wormholes[0].model_dump() if self.state.active_wormholes else None,
+                "gst_horizon": horizon.model_dump(),
+                "cash_bridge": self.state.active_cash_bridges[0].model_dump() if self.state.active_cash_bridges else None,
                 "state": self.state.model_dump()
             }
 
         # Default / Health Query
-        if not self.state.active_wormholes and singularity.is_singularity_imminent:
-            w = LiquidityWormholeForger.forge_wormhole(
+        if not self.state.active_cash_bridges and horizon.is_shortfall_imminent:
+            b = build_cash_bridge(
                 current_date=self.current_date,
-                singularity=singularity,
+                horizon=horizon,
                 bank_cash=self.state.physics_state.bank_cash,
                 tax_vault_balance=self.state.physics_state.tax_vault_balance,
                 invoices=self.state.invoices,
@@ -814,24 +791,24 @@ class CentralNervousSystem:
                 obligations=self.state.obligations,
                 gst_snapshot=self.state.gst_snapshot
             )
-            if w:
-                self.state.active_wormholes = [w]
+            if b:
+                self.state.active_cash_bridges = [b]
 
-        w_active = self.state.active_wormholes[0] if self.state.active_wormholes else None
-        due_label = singularity.event_horizon_date.strftime("%d %b")
+        b_active = self.state.active_cash_bridges[0] if self.state.active_cash_bridges else None
+        due_label = horizon.event_horizon_date.strftime("%d %b")
         unpaid_list = [inv for inv in self.state.invoices if inv.status != "PAID"]
         delayed_names = ", ".join(inv.customer_name for inv in unpaid_list[:2]) or self.state.business.name
 
         summary = (
-            f"**{self.state.business.name}** currently holds a **Money Health Genome score of {self.state.genome.overall_score}/100** ({self.state.genome.trajectory}), "
-            f"with a projected GST horizon on **{due_label}** (deficit: ₹{singularity.singularity_depth:,.2f})."
+            f"**{self.state.business.name}** currently holds a **Money Health score of {self.state.genome.overall_score}/100** ({self.state.genome.trajectory}), "
+            f"with a projected GST horizon on **{due_label}** (deficit: ₹{horizon.cash_shortfall_depth:,.2f})."
         )
         numbers = (
             f"- Liquid Bank Balance: ₹{self.state.physics_state.bank_cash:,.2f}\n"
             f"- Pending Receivables: ₹{self.state.physics_state.pending_receivables:,.2f}\n"
             f"- Statutory GST Due ({due_label}): ₹{self.state.gst_snapshot.net_gst_cash_payable:,.2f}\n"
-            f"- GST Accrual Trap (GST on Unpaid Bills): ₹{self.state.gst_snapshot.gst_on_unpaid_invoices:,.2f}\n"
-            f"- Immediate Cash Deficit at Horizon: ₹{singularity.singularity_depth:,.2f}\n"
+            f"- GST Accrual on Unpaid Bills: ₹{self.state.gst_snapshot.gst_on_unpaid_invoices:,.2f}\n"
+            f"- Immediate Cash Deficit at Horizon: ₹{horizon.cash_shortfall_depth:,.2f}\n"
             f"- Estimated Runway: {self.state.physics_state.estimated_runway_days:.1f} Days (90% Conf: {self.state.physics_state.confidence_interval_runway[0]} - {self.state.physics_state.confidence_interval_runway[1]} days)"
         )
         causal = (
@@ -839,12 +816,12 @@ class CentralNervousSystem:
             f"while cash remains in receivables; ₹{self.state.gst_snapshot.net_gst_cash_payable:,.2f} is due {due_label} vs ₹{self.state.physics_state.bank_cash:,.2f} liquid bank cash."
         )
         actions = [
-            f"🚀 **Authorize Liquidity Wormhole**: Unlocks ₹{w_active.gross_liquidity_created:,.2f}" if w_active else "Monitor Tax Vault auto-reserve",
+            f"Authorize Cash Bridge: Unlocks ₹{b_active.gross_liquidity_created:,.2f}" if b_active else "Monitor Tax Vault auto-reserve",
             f"Follow up on {len(unpaid_list)} unpaid invoice(s) ahead of {due_label}",
             "Maintain 21-day runway minimum above tax obligations",
         ]
         counterfactual = (
-            f"With no change by {due_label} ({singularity.days_to_event_horizon}d), projected tax/liquidity deficit is ₹{singularity.singularity_depth:,.2f}."
+            f"With no change by {due_label} ({horizon.days_to_event_horizon}d), projected tax/liquidity deficit is ₹{horizon.cash_shortfall_depth:,.2f}."
         )
 
         return {
@@ -853,7 +830,7 @@ class CentralNervousSystem:
             "causal_explanation": causal,
             "top_recommended_actions": actions,
             "what_if_ignore": counterfactual,
-            "singularity": singularity.model_dump(),
-            "wormhole": w_active.model_dump() if w_active else None,
+            "gst_horizon": horizon.model_dump(),
+            "cash_bridge": b_active.model_dump() if b_active else None,
             "state": self.state.model_dump()
         }

@@ -74,6 +74,9 @@ class RiskManager:
         self._seen_order_hashes: set = set()  # duplicate detection
         self.consecutive_losses: int = 0
         self._equity_snapshots: deque[tuple[float, float]] = deque()
+        self.kill_rule_triggered: bool = False
+        self.kill_rule_reason: Optional[str] = None
+        self.kill_rule_triggered_at: Optional[str] = None
 
     @staticmethod
     def _num_setting(name: str, default: float) -> float:
@@ -155,6 +158,12 @@ class RiskManager:
         if settings.emergency_kill_switch_active:
             audit("RISK_KILL_SWITCH_BLOCKED", ticker=ticker)
             raise EmergencyKillSwitchActiveError()
+
+        # ── CHECK 1b: Automated Live Kill Rule Halt ──────
+        if not is_exit and self.kill_rule_triggered:
+            reasons.append(f"KILL_RULE_ACTIVE: {self.kill_rule_reason or 'Live performance deviated below backtest band'}")
+            self._log_risk_event("KILL_RULE_BLOCKED", reasons[-1], ticker)
+            return RiskDecision(False, reasons, metrics)
 
         # ── CHECK 2: Live trading safety gate ────────────
         if is_live and not settings.live_trading_enabled:
@@ -339,12 +348,91 @@ class RiskManager:
             description=description,
         )
 
+    def reset_kill_rule(self, operator: str = "manual") -> Dict[str, Any]:
+        """Manually clear an automated performance kill-rule halt."""
+        self.kill_rule_triggered = False
+        self.kill_rule_reason = None
+        self.kill_rule_triggered_at = None
+        audit("KILL_RULE_MANUALLY_RESET", operator=operator)
+        return {"reset": True, "triggered": False}
+
+    def evaluate_kill_rule(
+        self,
+        closed_trades: List[Dict[str, Any]],
+        *,
+        initial_capital: float = 50_000.0,
+        backtest_summary: Dict[str, Any] | None = None,
+    ) -> Dict[str, Any]:
+        """Evaluate rolling realized performance vs backtest band and auto-halt on breakdown."""
+        min_trades = int(self._num_setting("kill_rule_min_trades", 8.0))
+        min_wr = self._num_setting("kill_rule_min_win_rate_pct", 35.0)
+        if backtest_summary and backtest_summary.get("mean_win_rate_pct"):
+            min_wr = max(min_wr, min(50.0, float(backtest_summary["mean_win_rate_pct"]) - 20.0))
+        min_pf = self._num_setting("kill_rule_min_profit_factor", 0.75)
+        max_dd = self._num_setting("kill_rule_max_drawdown_pct", 12.0)
+
+        recent = list(closed_trades[-20:])
+        pnls = [
+            float(t.get("pnl") if t.get("pnl") is not None else (t.get("realized_after_tax_pnl_inr") or 0.0))
+            for t in recent
+        ]
+        n = len(pnls)
+        wins = sum(1 for p in pnls if p > 0)
+        wr = round((wins / n) * 100.0, 2) if n > 0 else 0.0
+        gw = sum(p for p in pnls if p > 0)
+        gl = abs(sum(p for p in pnls if p <= 0))
+        pf = round(gw / gl, 3) if gl > 0 else (round(gw, 3) if gw > 0 else 0.0)
+
+        eq = float(initial_capital)
+        peak = float(initial_capital)
+        dd_pct = 0.0
+        for p in pnls:
+            eq += p
+            peak = max(peak, eq)
+            if peak > 0:
+                dd_pct = max(dd_pct, (peak - eq) / peak * 100.0)
+        dd_pct = round(dd_pct, 2)
+
+        if not self.kill_rule_triggered and n >= min_trades:
+            breaches: List[str] = []
+            if wr < min_wr:
+                breaches.append(f"rolling win rate {wr:.1f}% < {min_wr:.1f}%")
+            if pf < min_pf:
+                breaches.append(f"rolling profit factor {pf:.2f} < {min_pf:.2f}")
+            if dd_pct >= max_dd:
+                breaches.append(f"rolling drawdown {dd_pct:.2f}% >= {max_dd:.1f}%")
+            if breaches:
+                self.kill_rule_triggered = True
+                self.kill_rule_reason = "; ".join(breaches)
+                from datetime import datetime, timezone
+                self.kill_rule_triggered_at = datetime.now(timezone.utc).isoformat()
+                self._log_risk_event("LIVE_KILL_RULE_HALT", self.kill_rule_reason, "PORTFOLIO")
+
+        return {
+            "triggered": bool(self.kill_rule_triggered),
+            "status": "HALTED" if self.kill_rule_triggered else ("ACTIVE" if n >= min_trades else "MONITORING"),
+            "reason": self.kill_rule_reason,
+            "triggered_at": self.kill_rule_triggered_at,
+            "evaluated_trades": n,
+            "min_trades_required": min_trades,
+            "rolling_win_rate_pct": wr,
+            "rolling_profit_factor": pf,
+            "rolling_drawdown_pct": dd_pct,
+            "thresholds": {
+                "min_win_rate_pct": min_wr,
+                "min_profit_factor": min_pf,
+                "max_drawdown_pct": max_dd,
+            },
+        }
+
     def get_metrics_summary(self) -> Dict[str, Any]:
         return {
             "orders_per_minute": len(self._order_timestamps),
             "known_order_hashes": len(self._seen_order_hashes),
             "consecutive_losses": self.consecutive_losses,
             "consecutive_loss_paused": self.consecutive_losses >= int(self._num_setting("max_consecutive_losses", 3.0)),
+            "kill_rule_triggered": self.kill_rule_triggered,
+            "kill_rule_reason": self.kill_rule_reason,
             "emergency_kill_switch": settings.emergency_kill_switch_active,
             "live_trading_enabled": settings.live_trading_enabled,
             "limits": {

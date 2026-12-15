@@ -1,7 +1,16 @@
 from __future__ import annotations
 from datetime import date, timedelta
 from typing import Dict, Any, List
-from schemas.finance import AetherPravahState
+from schemas.finance import (
+    AetherPravahState,
+    CashBridgePlan,
+    CashBridgeStep,
+    Customer,
+    GSTHorizonAssessment,
+    GSTLiabilitySnapshot,
+    Invoice,
+    Obligation,
+)
 from finance.calculators import fmt_compact, fmt_inr
 
 def build_gst_plan(state: AetherPravahState, current_date: date) -> Dict[str, Any]:
@@ -141,3 +150,126 @@ def build_gst_plan(state: AetherPravahState, current_date: date) -> Dict[str, An
         "steps": steps,
         "calendar": calendar
     }
+
+
+def evaluate_gst_horizon(
+    *,
+    current_date: date,
+    bank_cash: float,
+    tax_vault_balance: float,
+    invoices: List[Invoice],
+    obligations: List[Obligation],
+    gst_snapshot: GSTLiabilitySnapshot,
+) -> GSTHorizonAssessment:
+    """Assess GSTR-3B cash shortfall risk over the upcoming statutory payment window."""
+    due_date = gst_snapshot.gstr3b_due_date
+    days_left = max(0, (due_date - current_date).days)
+    tax_demand = max(0.0, float(gst_snapshot.net_gst_cash_payable))
+    vault_deficit = max(0.0, tax_demand - float(tax_vault_balance))
+    senior_due = sum(float(o.amount) for o in obligations if o.due_date <= due_date)
+    free_bank_cash = max(0.0, float(bank_cash) - senior_due)
+    shortfall_depth = round(max(0.0, vault_deficit - free_bank_cash), 2)
+
+    unpaid = sorted(
+        [inv for inv in invoices if inv.status != "PAID" and inv.unpaid_cash > 0],
+        key=lambda inv: inv.unpaid_cash,
+        reverse=True,
+    )
+    primary = unpaid[0] if unpaid else None
+    risk_prob = round(min(0.99, max(0.05, shortfall_depth / max(tax_demand, 1.0))), 2) if shortfall_depth > 0 else 0.1
+    severity = "CRITICAL" if shortfall_depth > 0 else ("ELEVATED" if vault_deficit > 0 else "LOW")
+    return GSTHorizonAssessment(
+        event_horizon_date=due_date,
+        days_to_event_horizon=days_left,
+        cash_shortfall_depth=shortfall_depth,
+        statutory_tax_demand=round(tax_demand, 2),
+        tax_vault_deficit=round(vault_deficit, 2),
+        gst_accrual_trap_component=round(float(gst_snapshot.gst_on_unpaid_invoices), 2),
+        probability_of_default=risk_prob,
+        is_shortfall_imminent=shortfall_depth > 0,
+        severity=severity,
+        primary_trapped_invoice_id=primary.invoice_number if primary else "",
+        primary_debtor_name=primary.customer_name if primary else "",
+        causal_root_chains=[
+            f"GSTR-3B statutory demand ₹{tax_demand:,.2f} due {due_date.strftime('%d %b')}",
+            f"Tax Vault reserve ₹{tax_vault_balance:,.2f}; net shortfall ₹{shortfall_depth:,.2f}",
+        ],
+    )
+
+
+def build_cash_bridge_candidates(
+    *,
+    current_date: date,
+    horizon: GSTHorizonAssessment,
+    bank_cash: float,
+    tax_vault_balance: float,
+    invoices: List[Invoice],
+    customers: List[Customer],
+    obligations: List[Obligation],
+    gst_snapshot: GSTLiabilitySnapshot,
+) -> List[CashBridgePlan]:
+    """Generate structured early-settlement & Tax Vault cash-bridge strategies."""
+    unpaid = sorted(
+        [inv for inv in invoices if inv.status != "PAID" and inv.unpaid_cash > 0],
+        key=lambda inv: inv.unpaid_cash,
+        reverse=True,
+    )
+    if not unpaid:
+        return []
+    need = max(horizon.cash_shortfall_depth, horizon.tax_vault_deficit, 50_000.0)
+    top_inv = unpaid[0]
+    specs = [
+        ("Balanced Early-Discount & Tax Vault Bridge", 0.020, 36, 0.94, 0.70),
+        ("Rapid Receivable Factoring Bridge", 0.025, 24, 0.97, 0.90),
+        ("Selective Discount + Supplier Credit Bridge", 0.015, 48, 0.91, 0.55),
+    ]
+    out: List[CashBridgePlan] = []
+    for idx, (title, rate, hrs, prob, share) in enumerate(specs, start=1):
+        gross = round(max(need, top_inv.unpaid_cash * share), 2)
+        cost = round(gross * rate, 2)
+        apr = round(rate * (365.0 / 30.0) * 100.0, 1)
+        runway_gain = max(5, int(gross / 20_000.0))
+        steps = [
+            CashBridgeStep(
+                step_number=1,
+                action_type="ACCELERATED_DYNAMIC_DISCOUNT",
+                target_entity=top_inv.customer_name,
+                amount_unlocked=gross,
+                cost_or_haircut=cost,
+                implementation_time_hours=hrs,
+                confidence=prob,
+                causal_mechanism=f"Offer {rate*100:.1f}% prompt discount on {top_inv.invoice_number} to bridge {horizon.event_horizon_date.strftime('%d %b')} GST debit.",
+            ),
+            CashBridgeStep(
+                step_number=2,
+                action_type="TAX_VAULT_AUTO_SWEEP",
+                target_entity="GSTR-3B Tax Vault",
+                amount_unlocked=round(min(gross, max(0.0, horizon.tax_vault_deficit)), 2),
+                cost_or_haircut=0.0,
+                implementation_time_hours=1,
+                confidence=0.99,
+                causal_mechanism="Ring-fence statutory GST obligation automatically on receipt.",
+            ),
+        ]
+        out.append(
+            CashBridgePlan(
+                id=f"BRG-{idx:02d}",
+                title=title,
+                horizon_id=horizon.id,
+                steps=steps,
+                gross_liquidity_created=gross,
+                total_net_cost=cost,
+                effective_apr_annualized=apr,
+                runway_days_restored=runway_gain,
+                shortfall_coverage_probability=prob,
+                explanation_narrative=f"Unlocks ₹{gross:,.2f} ahead of {horizon.event_horizon_date.strftime('%d %b')} GSTR-3B due date.",
+                counterfactual_inaction_damage=f"Unaddressed ₹{horizon.cash_shortfall_depth:,.2f} shortfall triggers 18% p.a. GST Section 50 interest.",
+            )
+        )
+    return out
+
+
+def build_cash_bridge(**kwargs: Any) -> CashBridgePlan | None:
+    """Return the top recommended CashBridgePlan or None."""
+    cands = build_cash_bridge_candidates(**kwargs)
+    return cands[0] if cands else None

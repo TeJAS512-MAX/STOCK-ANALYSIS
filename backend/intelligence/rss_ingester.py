@@ -11,9 +11,233 @@ from urllib.parse import urlencode
 
 import httpx
 
-from intelligence.ai_debate import ai_debate_engine
 from intelligence.event_radar import event_radar
 from services.providers.upstox_market_data import INSTRUMENT_KEYS
+
+HARD_VETO_KEYWORDS = (
+    "fraud",
+    "scam",
+    "insolvency",
+    "bankruptcy",
+    "nclt",
+    "default",
+    "sebi ban",
+    "investigation",
+    "ed raid",
+    "income tax raid",
+    "promoter pledg",
+    "block deal",
+    "earnings miss",
+    "miss estimates",
+    "resignation",
+    "auditor resigned",
+    "trading suspended",
+    "delisting",
+    "sanction",
+)
+
+POSITIVE_NEWS_TERMS = (
+    "profit",
+    "beat",
+    "growth",
+    "surge",
+    "order win",
+    "contract",
+    "dividend",
+    "bonus",
+    "upgrade",
+    "expansion",
+    "buyback",
+    "acquisition",
+    "record high",
+)
+
+NEGATIVE_NEWS_TERMS = (
+    "loss",
+    "miss",
+    "drop",
+    "fall",
+    "decline",
+    "slump",
+    "downgrade",
+    "contraction",
+    "cut",
+    "penalty",
+    "fine",
+    "probe",
+    "investigation",
+    "recall",
+    "delay",
+)
+
+
+def hard_veto_reason(headline: str) -> str | None:
+    """Return matched governance/insolvency hard-veto term when present in headline."""
+    h = str(headline or "").lower()
+    for term in HARD_VETO_KEYWORDS:
+        if term in h:
+            return f"Hard veto trigger detected: {term}"
+    return None
+
+
+def analyze_catalyst_deterministic(
+    event: dict,
+    quant_context: dict | None = None,
+    ml_probability: float | None = None,
+) -> dict:
+    """Deterministic keyword catalyst scorer replacing bloated LLM debate wrappers."""
+    headline = str((event or {}).get("headline") or "").strip()
+    if not headline or headline.upper() == "NO_CATALYST":
+        return {
+            "what_changed": "No active news catalyst.",
+            "is_material": False,
+            "expectation_gap": "NONE",
+            "priced_in": "NONE",
+            "bull_case": "Evaluated strictly on quantitative technical/swing factors.",
+            "bear_case": "No material news catalyst identified.",
+            "invalidation_risk": "Adverse sector or index volatility.",
+            "meta_confidence": 0.5,
+            "quant_alignment": "NEUTRAL",
+            "sentiment_label": "NEUTRAL",
+            "impact_score": 0.0,
+            "edge_exceeds_costs": False,
+            "final_decision": "NO_TRADE",
+        }
+
+    veto = hard_veto_reason(headline)
+    if veto:
+        return {
+            "what_changed": headline,
+            "is_material": True,
+            "expectation_gap": "HIGH",
+            "priced_in": "NONE",
+            "bull_case": "Blocked by hard governance/insolvency veto.",
+            "bear_case": veto,
+            "invalidation_risk": veto,
+            "meta_confidence": 0.95,
+            "quant_alignment": "CONTRADICTS",
+            "sentiment_label": "NEGATIVE",
+            "impact_score": 1.0,
+            "edge_exceeds_costs": False,
+            "final_decision": "NO_TRADE",
+        }
+
+    h_low = headline.lower()
+    pos_hits = sum(1 for kw in POSITIVE_NEWS_TERMS if kw in h_low)
+    neg_hits = sum(1 for kw in NEGATIVE_NEWS_TERMS if kw in h_low)
+    direction = str((quant_context or {}).get("candidate_direction") or "LONG").upper()
+    rsi_val = float((quant_context or {}).get("rsi", (quant_context or {}).get("rsi14", 50.0)) or 50.0)
+    ret20_val = float((quant_context or {}).get("return_20", (quant_context or {}).get("ret_20", 0.0)) or 0.0)
+
+    if pos_hits > neg_hits:
+        sentiment = "POSITIVE"
+        impact = min(0.9, 0.35 + 0.15 * pos_hits)
+        alignment = "SUPPORTS" if direction == "LONG" else "CONTRADICTS"
+    elif neg_hits > pos_hits:
+        sentiment = "NEGATIVE"
+        impact = min(0.9, 0.35 + 0.15 * neg_hits)
+        alignment = "CONTRADICTS" if direction == "LONG" else "SUPPORTS"
+    else:
+        sentiment = "NEUTRAL"
+        impact = 0.0
+        alignment = "NEUTRAL"
+
+    final_dec = "TRADE" if alignment == "SUPPORTS" else "NO_TRADE"
+    priced_in = "HIGHLY" if (rsi_val > 75.0 or ret20_val > 15.0) else ("PARTIALLY" if (pos_hits or neg_hits) else "NONE")
+    return {
+        "what_changed": headline,
+        "is_material": pos_hits > 0 or neg_hits > 0,
+        "expectation_gap": "MODERATE" if (pos_hits or neg_hits) else "NONE",
+        "priced_in": priced_in,
+        "bull_case": headline if sentiment == "POSITIVE" else "Quantitative signal only.",
+        "bear_case": headline if sentiment == "NEGATIVE" else "Standard execution risk.",
+        "invalidation_risk": "Follow-through fails on earnings/sector guidance.",
+        "meta_confidence": round(0.5 + 0.2 * impact, 2),
+        "quant_alignment": alignment,
+        "sentiment_label": sentiment,
+        "impact_score": round(impact, 2),
+        "edge_exceeds_costs": bool(final_dec == "TRADE"),
+        "final_decision": final_dec,
+    }
+
+
+def fetch_live_headlines(symbol: str, limit: int = 6) -> list[dict]:
+    """Fetch recent Yahoo RSS headlines for an NSE ticker without requiring LLM calls."""
+    import os
+    import urllib.request
+
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return []
+    sym_u = str(symbol or "").strip().upper()
+    if not sym_u:
+        return []
+    yahoo_sym = f"{YAHOO_TICKER_OVERRIDES.get(sym_u, sym_u)}.NS"
+    url = f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={yahoo_sym}&region=IN&lang=en-IN"
+    items: list[dict] = []
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
+            root = ET.fromstring(resp.read())
+        for item in root.findall(".//item")[: max(1, int(limit))]:
+            title = (item.findtext("title") or "").strip()
+            pub = (item.findtext("pubDate") or "").strip()
+            if title:
+                items.append({"headline": title, "published_at": pub, "source": "YahooRSS"})
+    except Exception:
+        return []
+    return items
+
+
+def fetch_live_news(symbol: str) -> str:
+    """Return latest headline string or 'NO_CATALYST'."""
+    items = fetch_live_headlines(symbol, limit=1)
+    return str(items[0]["headline"]) if items else "NO_CATALYST"
+
+
+def score_headlines_sentiment(headlines: list[dict], symbol: str = "") -> dict:
+    """Compute bounded [-1, +1] deterministic sentiment score and hard_veto flag."""
+    if not headlines:
+        return {
+            "symbol": symbol,
+            "score": 0.0,
+            "sentiment": "NEUTRAL",
+            "headline": "NO_CATALYST",
+            "headlines_count": 0,
+            "material_count": 0,
+            "hard_veto": False,
+        }
+    scores: list[float] = []
+    material = 0
+    vetoed = False
+    for item in headlines:
+        hl = str(item.get("headline") or "").strip()
+        if not hl or hl.upper() == "NO_CATALYST":
+            continue
+        det = analyze_catalyst_deterministic({"headline": hl}, {"candidate_direction": "LONG"})
+        if hard_veto_reason(hl):
+            vetoed = True
+        if det["is_material"]:
+            material += 1
+        lbl = det["sentiment_label"]
+        imp = float(det["impact_score"])
+        scores.append(imp if lbl == "POSITIVE" else (-imp if lbl == "NEGATIVE" else 0.0))
+
+    avg_score = round(max(-1.0, min(1.0, sum(scores) / len(scores))), 3) if scores else 0.0
+    if vetoed or avg_score < -0.15:
+        sent_lbl = "NEGATIVE"
+    elif avg_score > 0.15:
+        sent_lbl = "POSITIVE"
+    else:
+        sent_lbl = "NEUTRAL"
+    return {
+        "symbol": symbol,
+        "score": avg_score,
+        "sentiment": sent_lbl,
+        "headline": str(headlines[0].get("headline") or "NO_CATALYST"),
+        "headlines_count": len(headlines),
+        "material_count": material,
+        "hard_veto": vetoed,
+    }
 
 WATCHLIST = list(dict.fromkeys(symbol for symbol in INSTRUMENT_KEYS if symbol != "ZOMATO"))
 YAHOO_TICKER_OVERRIDES = {"ETERNAL": "ZOMATO"}
@@ -246,22 +470,10 @@ async def ingest_public_news():
                         is_simulated=False,
                     )
                     if added:
-                        veto_msg = ai_debate_engine._hard_veto_reason(title)
-                        if veto_msg:
-                            scored = ai_debate_engine._no_trade_result(veto_msg)
-                        elif llm_budget > 0:
-                            llm_budget -= 1
-                            scored = ai_debate_engine.analyze_event(
-                                added, {"candidate_direction": "LONG"}, ml_probability=0.55
-                            )
-                            if scored.get("what_changed") == "Catalyst LLM unavailable or returned invalid output.":
-                                scored = ai_debate_engine.analyze_catalyst_deterministic(
-                                    added, {"candidate_direction": "LONG"}, ml_probability=0.55
-                                )
-                        else:
-                            scored = ai_debate_engine.analyze_catalyst_deterministic(
-                                added, {"candidate_direction": "LONG"}, ml_probability=0.55
-                            )
+                        veto_msg = hard_veto_reason(title)
+                        scored = analyze_catalyst_deterministic(
+                            added, {"candidate_direction": "LONG"}, ml_probability=0.55
+                        )
                         event_radar.update_event(added["event_id"], {
                             "available_at": available_at,
                             "availability_type": availability_type,

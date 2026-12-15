@@ -87,16 +87,17 @@ def _summarize_trades(
 
 def _build_ohlc_lookup(historical_data: dict[str, list[dict[str, Any]]]) -> dict[tuple[str, pd.Timestamp], dict[str, float]]:
     lookup: dict[tuple[str, pd.Timestamp], dict[str, float]] = {}
+    has_eternal = "ETERNAL" in historical_data
     for sym, bars in historical_data.items():
         sym_u = str(sym).upper()
-        if sym_u in {"NIFTY50", "ZOMATO"} and "ETERNAL" in historical_data:
-            if sym_u == "ZOMATO":
-                continue
+        if sym_u == "NIFTY50" or (sym_u == "ZOMATO" and has_eternal):
+            continue
         for b in bars:
-            ts = pd.to_datetime(b.get("timestamp"), errors="coerce")
-            if pd.isna(ts):
+            raw_ts = pd.to_datetime(b.get("timestamp"), utc=True, errors="coerce")
+            if pd.isna(raw_ts):
                 continue
-            lookup[(sym_u, ts)] = {
+            dt_val = raw_ts.tz_convert("Asia/Kolkata").normalize()
+            lookup[(sym_u, dt_val)] = {
                 "open": float(b.get("open") or b.get("close") or 0.0),
                 "high": float(b.get("high") or b.get("close") or 0.0),
                 "low": float(b.get("low") or b.get("close") or 0.0),
@@ -115,21 +116,26 @@ async def _simulate_swing_arena_pass(
     adaptive: bool,
     run_llm_post_mortem: bool,
 ) -> dict[str, Any]:
-    """Run one causal daily PaperBroker replay over unseen sessions (static vs adaptive online learning)."""
+    """Run one causal daily PaperBroker replay (next-day OPEN, CNC+DP rupee fees, intraday-low DD, 20% STCG)."""
+    from core.config import get_settings
     from intelligence.online_learner import OnlineLearner
     from intelligence.swing_alpha import (
-        SWING_CONVICTION_ENTRY_PCT,
+        SWING_ENTRY_MAX_GAP_PCT,
         SWING_HORIZON_SESSIONS,
-        SWING_MAX_ENTRY_RSI,
+        SWING_MAX_ADDV_PARTICIPATION,
         SWING_MAX_PER_SECTOR,
+        SWING_MAX_POSITION_PCT,
         SWING_MAX_POSITIONS,
-        SWING_MAX_SMA20_DIST_PCT,
+        SWING_MIN_ADDV_INR,
+        SWING_MIN_EDGE_BUFFER_PCT,
         SWING_REBALANCE_STEP,
         SWING_TOTAL_ALLOCATION_PCT,
+        compute_swing_trade_cost_inr,
     )
 
+    stcg_rate = float(getattr(get_settings(), "stcg_tax_rate_pct", 20.0)) / 100.0
     broker = PaperBroker(initial_capital=initial_capital, market_mode="stocks", state_path=None)
-    learner = OnlineLearner(persist=False) if adaptive else None
+    learner = OnlineLearner(persist=False, enabled=True) if adaptive else None
     if learner is not None:
         learner.reset(keep_llm_lessons=False)
 
@@ -137,17 +143,73 @@ async def _simulate_swing_arena_pass(
         dt_val: grp.copy() for dt_val, grp in panel_arena.groupby("dt", sort=True)
     }
 
+    med_addv = float(panel_arena["addv_20_inr"].median()) if "addv_20_inr" in panel_arena.columns else 0.0
+    min_addv_req = SWING_MIN_ADDV_INR if med_addv >= 1e8 else 0.0
+
     open_meta: dict[str, dict[str, Any]] = {}
+    pending_orders: list[dict[str, Any]] = []
     closed_trades: list[dict[str, Any]] = []
     equity_curve: list[float] = [float(initial_capital)]
+    equity_low_curve: list[float] = [float(initial_capital)]
     vetoed_by_learner = 0
     vetoed_by_conformal = 0
     llm_candidates: list[tuple[dict[str, Any], dict[str, Any]]] = []
 
     rebalance_dates = set(arena_dates[::SWING_REBALANCE_STEP])
-    n_tranches = SWING_HORIZON_SESSIONS // SWING_REBALANCE_STEP
+    n_tranches = max(1, SWING_HORIZON_SESSIONS // SWING_REBALANCE_STEP)
+    slots_per_tranche = max(1, (SWING_MAX_POSITIONS + n_tranches - 1) // n_tranches)
 
     for session_idx, dt_val in enumerate(arena_dates):
+        # 0. Fill prior session's pending rebalance signals at today's OPEN
+        if pending_orders:
+            acct_now = await broker.get_account()
+            cash = float(acct_now.get("cash") or 0.0)
+            eq_now = float(acct_now.get("total_equity") or initial_capital)
+            for cand in pending_orders:
+                sym = cand["symbol"]
+                if sym in open_meta:
+                    continue
+                bar = ohlc_lookup.get((sym, dt_val))
+                if bar is None or bar["open"] <= 0:
+                    continue
+                open_px = bar["open"]
+                sig_close = float(cand["close"])
+                if sig_close > 0 and abs(open_px / sig_close - 1.0) * 100.0 > SWING_ENTRY_MAX_GAP_PCT:
+                    continue
+                eff_budget = min(cand["target_inr"], eq_now * (SWING_MAX_POSITION_PCT / 100.0))
+                if min_addv_req > 0 and cand.get("addv", 0.0) > 0:
+                    eff_budget = min(eff_budget, cand["addv"] * SWING_MAX_ADDV_PARTICIPATION)
+                qty = int(eff_budget / open_px)
+                if qty <= 0 or qty * open_px > cash * 0.96:
+                    continue
+                buy_res = await broker.place_order(
+                    ticker=sym,
+                    direction="BUY",
+                    quantity=qty,
+                    order_type="MARKET",
+                    price=open_px,
+                    product="D",
+                    tag="paper_arena_swing_entry",
+                )
+                if buy_res.get("status") == "FILLED":
+                    fill_px = float(buy_res.get("fill_price") or open_px)
+                    open_meta[sym] = {
+                        "entry_idx": session_idx,
+                        "entry_date": str(dt_val)[:10],
+                        "entry_price": fill_px,
+                        "peak_price": max(fill_px, bar["high"]),
+                        "trailing_active": False,
+                        "trailing_stop": 0.0,
+                        "qty": qty,
+                        "sector": cand["sector"],
+                        "regime": cand["regime"],
+                        "pred_swing": cand["pred_sw"],
+                        "pred_deep": cand["pred_dp"],
+                        "features": cand["feats"],
+                    }
+                    cash = float((await broker.get_account()).get("cash") or 0.0)
+            pending_orders = []
+
         # 1. Mark-to-market & exit management against real unseen high/low/close bars
         for sym in list(open_meta.keys()):
             bar = ohlc_lookup.get((sym, dt_val))
@@ -158,24 +220,25 @@ async def _simulate_swing_arena_pass(
             entry_px = meta["entry_price"]
             meta["peak_price"] = max(meta["peak_price"], bar["high"])
             peak_gain_pct = ((meta["peak_price"] - entry_px) / entry_px * 100.0) if entry_px > 0 else 0.0
-            if adaptive and peak_gain_pct >= TRAILING_ACTIVATE_PCT:
+            if peak_gain_pct >= TRAILING_ACTIVATE_PCT:
                 meta["trailing_active"] = True
                 meta["trailing_stop"] = max(meta["trailing_stop"], entry_px * (1.0 + TRAILING_LOCK_PCT / 100.0))
 
-            held = session_idx - meta["entry_idx"]
+            held = session_idx - meta["entry_idx"] + 1
             exit_px: float | None = None
             reason: str | None = None
 
-            if bar["low"] <= entry_px * (1.0 + PROTECTIVE_STOP_PCT / 100.0):
-                sl_px = entry_px * (1.0 + PROTECTIVE_STOP_PCT / 100.0)
-                exit_px = min(bar["open"], sl_px) if bar["open"] > 0 else sl_px
-                reason = f"STOP_LOSS ({PROTECTIVE_STOP_PCT:.1f}%)"
-            elif adaptive and meta["trailing_active"] and bar["low"] <= meta["trailing_stop"]:
-                exit_px = min(bar["open"], meta["trailing_stop"]) if bar["open"] > 0 else meta["trailing_stop"]
-                reason = f"TRAILING_PROFIT_LOCK (+{TRAILING_LOCK_PCT:.1f}%)"
+            hard_px = entry_px * (1.0 + PROTECTIVE_STOP_PCT / 100.0)
+            if bar["open"] <= hard_px:
+                exit_px, reason = bar["open"], f"GAP_HARD_STOP ({PROTECTIVE_STOP_PCT:.1f}%)"
+            elif meta["trailing_active"] and bar["open"] <= meta["trailing_stop"]:
+                exit_px, reason = bar["open"], f"GAP_TRAILING_LOCK (+{TRAILING_LOCK_PCT:.1f}%)"
+            elif bar["low"] <= hard_px:
+                exit_px, reason = hard_px, f"STOP_LOSS ({PROTECTIVE_STOP_PCT:.1f}%)"
+            elif meta["trailing_active"] and bar["low"] <= meta["trailing_stop"]:
+                exit_px, reason = meta["trailing_stop"], f"TRAILING_PROFIT_LOCK (+{TRAILING_LOCK_PCT:.1f}%)"
             elif held >= SWING_HORIZON_SESSIONS:
-                exit_px = bar["close"]
-                reason = f"HORIZON_{SWING_HORIZON_SESSIONS}D"
+                exit_px, reason = bar["close"], f"HORIZON_{SWING_HORIZON_SESSIONS}D"
 
             if exit_px is not None and reason is not None:
                 sell_res = await broker.place_order(
@@ -184,6 +247,7 @@ async def _simulate_swing_arena_pass(
                     quantity=meta["qty"],
                     order_type="MARKET",
                     price=exit_px,
+                    product="D",
                     tag="paper_arena_swing_exit",
                 )
                 if sell_res.get("status") == "FILLED":
@@ -222,16 +286,21 @@ async def _simulate_swing_arena_pass(
                             llm_candidates.append((out_rec, meta["features"]))
                     open_meta.pop(sym, None)
 
-        # 2. Entry scan on staggered 5-session rebalance days
-        if dt_val in rebalance_dates and dt_val in by_dt and session_idx + 2 < len(arena_dates):
+        # 2. Entry scan on staggered 5-session rebalance days (executes at next session OPEN)
+        if dt_val in rebalance_dates and dt_val in by_dt and session_idx + 1 < len(arena_dates) and len(open_meta) < SWING_MAX_POSITIONS:
             day_df = by_dt[dt_val].copy()
             if "ETERNAL" in set(day_df["symbol"].str.upper()):
                 day_df = day_df[day_df["symbol"].str.upper() != "ZOMATO"].copy()
 
-            w_swing, w_deep = learner.get_ensemble_weights() if learner is not None else (0.72, 0.28)
+            w_swing, w_deep = learner.get_ensemble_weights() if learner is not None else (1.0, 0.0)
             mkt_up = float(day_df["mkt_above_sma200"].iloc[0]) >= 0.5
             mkt_vol = float(day_df["mkt_vol_20"].iloc[0])
             regime = "high_volatility" if mkt_vol >= 20.0 else ("trending" if mkt_up else "ranging")
+
+            acct = await broker.get_account()
+            equity = float(acct.get("total_equity") or initial_capital)
+            slot_budget = equity * ((SWING_TOTAL_ALLOCATION_PCT / SWING_MAX_POSITIONS) / 100.0)
+            hurdle_pct = float(compute_swing_trade_cost_inr(slot_budget)["total_cost_pct"]) + SWING_MIN_EDGE_BUFFER_PCT
 
             scored_candidates: list[dict[str, Any]] = []
             for _, row in day_df.iterrows():
@@ -241,15 +310,14 @@ async def _simulate_swing_arena_pass(
                 close_px = float(row["close"])
                 if close_px <= 0:
                     continue
+                addv_val = float(row.get("addv_20_inr", 0.0) or 0.0)
+                if min_addv_req > 0 and addv_val < min_addv_req:
+                    continue
                 pred_sw = float(row["base_pred_15d"])
                 dp = deep_pred_map.get((sym, dt_val))
                 pred_dp = float(dp["deep_pred_15d_pct"]) if dp else None
 
-                if adaptive and pred_dp is not None:
-                    blended = w_swing * pred_sw + w_deep * pred_dp
-                else:
-                    blended = pred_sw
-
+                blended = (w_swing * pred_sw + w_deep * pred_dp) if (adaptive and pred_dp is not None) else pred_sw
                 if adaptive and dp and dp.get("uncertainty_abstain"):
                     vetoed_by_conformal += 1
                     continue
@@ -277,73 +345,50 @@ async def _simulate_swing_arena_pass(
                     eff_pred += float(adj.get("adjustment_pct", 0.0))
                     size_mult = float(adj.get("size_multiplier", 1.0))
 
-                if (
-                    float(row["rsi14"]) > SWING_MAX_ENTRY_RSI
-                    or float(row.get("sma20_dist", 0.0)) > SWING_MAX_SMA20_DIST_PCT
-                ):
-                    continue
-                if eff_pred >= SWING_CONVICTION_ENTRY_PCT:
+                if eff_pred >= hurdle_pct:
                     scored_candidates.append({
                         "symbol": sym,
                         "sector": str(row["sector"]),
                         "close": close_px,
+                        "addv": addv_val,
                         "eff_pred": eff_pred,
                         "pred_sw": pred_sw,
                         "pred_dp": pred_dp,
                         "size_mult": size_mult,
+                        "vol_20": max(float(row["vol_20"]), 0.5),
+                        "regime": regime,
                         "feats": feats,
                     })
 
             scored_candidates.sort(key=lambda x: x["eff_pred"], reverse=True)
-            acct = await broker.get_account()
-            equity = float(acct.get("total_equity") or initial_capital)
-            cash = float(acct.get("cash") or equity)
-            slot_budget = equity * ((SWING_TOTAL_ALLOCATION_PCT / SWING_MAX_POSITIONS / max(n_tranches, 1)) / 100.0)
-
+            open_slots = max(0, SWING_MAX_POSITIONS - len(open_meta))
             sec_counts: dict[str, int] = {}
-            picked_n = 0
+            picked: list[dict[str, Any]] = []
             for cand in scored_candidates:
-                if picked_n >= SWING_MAX_POSITIONS or cash < cand["close"] * 1.01:
+                if len(picked) >= min(slots_per_tranche, open_slots):
                     break
                 sec = cand["sector"]
                 if sec_counts.get(sec, 0) >= SWING_MAX_PER_SECTOR:
                     continue
-                eff_budget = slot_budget * cand["size_mult"]
-                qty = int(eff_budget / cand["close"])
-                if qty == 0 and cand["close"] <= equity * 0.10:
-                    qty = 1
-                if qty <= 0 or (qty * cand["close"] > equity * 0.15):
-                    continue
-                buy_res = await broker.place_order(
-                    ticker=cand["symbol"],
-                    direction="BUY",
-                    quantity=qty,
-                    order_type="MARKET",
-                    price=cand["close"],
-                    tag="paper_arena_swing_entry",
-                )
-                if buy_res.get("status") == "FILLED":
-                    fill_px = float(buy_res.get("fill_price") or cand["close"])
-                    open_meta[cand["symbol"]] = {
-                        "entry_idx": session_idx,
-                        "entry_date": str(dt_val)[:10],
-                        "entry_price": fill_px,
-                        "peak_price": fill_px,
-                        "trailing_active": False,
-                        "trailing_stop": 0.0,
-                        "qty": qty,
-                        "sector": sec,
-                        "regime": regime,
-                        "pred_swing": cand["pred_sw"],
-                        "pred_deep": cand["pred_dp"],
-                        "features": cand["feats"],
-                    }
-                    sec_counts[sec] = sec_counts.get(sec, 0) + 1
-                    picked_n += 1
-                    cash = float((await broker.get_account()).get("cash") or 0.0)
+                sec_counts[sec] = sec_counts.get(sec, 0) + 1
+                picked.append(cand)
+            if picked:
+                inv_v = np.array([1.0 / max(c["vol_20"], 0.5) for c in picked], dtype=float)
+                weights = inv_v / inv_v.sum()
+                tranche_budget = equity * (SWING_TOTAL_ALLOCATION_PCT / 100.0) / n_tranches * (len(picked) / max(slots_per_tranche, 1))
+                for w, cand in zip(weights, picked):
+                    pending_orders.append({**cand, "target_inr": tranche_budget * float(w) * cand["size_mult"]})
 
         acct_eod = await broker.get_account()
-        equity_curve.append(float(acct_eod.get("total_equity") or initial_capital))
+        eod_close_eq = float(acct_eod.get("total_equity") or initial_capital)
+        cash_eod = float(acct_eod.get("cash") or 0.0)
+        low_mv = 0.0
+        for sym_m, m_info in open_meta.items():
+            bar_m = ohlc_lookup.get((sym_m, dt_val))
+            low_px_m = bar_m["low"] if (bar_m and bar_m["low"] > 0) else m_info["entry_price"]
+            low_mv += m_info["qty"] * low_px_m
+        equity_curve.append(eod_close_eq)
+        equity_low_curve.append(cash_eod + low_mv)
 
     # Liquidate remaining open positions cleanly at final arena date close
     last_dt = arena_dates[-1]
@@ -357,6 +402,7 @@ async def _simulate_swing_arena_pass(
             quantity=meta["qty"],
             order_type="MARKET",
             price=exit_px,
+            product="D",
             tag="paper_arena_closeout",
         )
         if sell_res.get("status") == "FILLED":
@@ -376,43 +422,31 @@ async def _simulate_swing_arena_pass(
                 "reason": "ARENA_END_MARK",
             }
             closed_trades.append(rec_item)
-            if learner is not None:
-                out_rec = learner.record_outcome(
-                    symbol=sym,
-                    strategy="swing_cnc_arena",
-                    sector=meta["sector"],
-                    regime=meta["regime"],
-                    entry_price=meta["entry_price"],
-                    exit_price=exit_px,
-                    realized_pnl=realized,
-                    realized_pct=ret_pct,
-                    predicted_swing_pct=meta["pred_swing"],
-                    predicted_deep_pct=meta.get("pred_deep"),
-                    reason="ARENA_END_MARK",
-                    entry_features=meta["features"],
-                )
-                if realized < 0:
-                    llm_candidates.append((out_rec, meta["features"]))
             open_meta.pop(sym, None)
 
     final_acct = await broker.get_account()
-    final_eq = float(final_acct.get("total_equity") or initial_capital)
-    equity_curve.append(final_eq)
+    pretax_final_eq = float(final_acct.get("total_equity") or initial_capital)
+    pretax_net = pretax_final_eq - float(initial_capital)
+    stcg_tax_inr = round(max(0.0, pretax_net) * stcg_rate, 2)
+    after_tax_final_eq = pretax_final_eq - stcg_tax_inr
+
+    equity_curve.append(after_tax_final_eq)
+    equity_low_curve.append(after_tax_final_eq)
 
     llm_lessons_generated: list[dict[str, Any]] = []
     if adaptive and learner is not None and run_llm_post_mortem and llm_candidates and "PYTEST_CURRENT_TEST" not in os.environ:
         worst_mistakes = sorted(llm_candidates, key=lambda x: float(x[0].get("realized_pnl", 0.0)))[:4]
-        logger.info("Running LLM post-mortems on closed arena mistakes", count=len(worst_mistakes))
         for out_rec, feats in worst_mistakes:
             try:
                 lesson = await asyncio.wait_for(learner.run_llm_post_mortem(out_rec, feats), timeout=20.0)
                 if lesson:
                     llm_lessons_generated.append(lesson)
-            except Exception as exc:
-                logger.warning("Arena LLM post-mortem skipped", symbol=out_rec.get("symbol"), error=str(exc))
-        logger.info("Completed arena LLM post-mortems", generated=len(llm_lessons_generated))
+            except Exception:
+                pass
 
-    stats = _summarize_trades(closed_trades, initial_capital, final_eq, equity_curve)
+    stats = _summarize_trades(closed_trades, initial_capital, after_tax_final_eq, equity_low_curve)
+    stats["pretax_net_profit_inr"] = round(pretax_net, 2)
+    stats["stcg_tax_inr"] = stcg_tax_inr
     return {
         "stats": stats,
         "vetoed_by_learner": vetoed_by_learner,
@@ -425,81 +459,6 @@ async def _simulate_swing_arena_pass(
     }
 
 
-def _run_intraday_unseen_arena(
-    *,
-    intraday_data: dict[str, list[dict[str, Any]]],
-    initial_capital: float,
-    ml_mode: str = "aggressive",
-) -> dict[str, Any]:
-    """Train a strictly causal 7-model ML Tribunal on first 75% of 30m bars and trade the final 25%."""
-    import backtesting.engine as bt_eng
-    from backtesting.train_ml import build_triple_barrier_dataset
-    from intelligence.ml_filter import MLQualityFilter
-
-    tr_slice: dict[str, list[dict[str, Any]]] = {}
-    oos_slice: dict[str, list[dict[str, Any]]] = {}
-    for sym, bars in intraday_data.items():
-        if len(bars) < 80:
-            continue
-        sub = bars[-1600:] if len(bars) > 1600 else bars
-        split_i = int(len(sub) * 0.70)
-        tr_slice[sym] = sub[:split_i]
-        oos_slice[sym] = sub[split_i:]
-
-    if len(tr_slice) < 5 or len(oos_slice) < 5:
-        return {"status": "skipped", "reason": "insufficient_intraday_bars"}
-
-    train_tb = build_triple_barrier_dataset(tr_slice)
-    if train_tb.empty or len(train_tb) < 200:
-        return {"status": "skipped", "reason": "insufficient_triple_barrier_rows"}
-    logger.info("Intraday arena triple-barrier built", rows=len(train_tb))
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        flt = MLQualityFilter(model_prefix="arena_intraday")
-        flt.model_dir = Path(tmpdir)
-        ok = flt.train_on_backtest_data(train_tb, mode=ml_mode, validation_fraction=0.2)
-        if not ok:
-            return {"status": "skipped", "reason": "causal_intraday_fit_failed"}
-        logger.info("Intraday arena 7-model tribunal fit done", threshold=flt.approval_threshold)
-
-        orig_flt = bt_eng.ml_filter
-        bt_eng.ml_filter = flt
-        try:
-            res = bt_eng.run_backtest(
-                oos_slice,
-                use_phase1=True,
-                use_ml_filter=True,
-                initial_capital=initial_capital,
-                market_trend_filter=True,
-                top_k_per_bar=1,
-                max_concurrent_positions=2,
-                ml_threshold_override=max(0.40 if ml_mode == "aggressive" else 0.45, float(flt.approval_threshold)),
-            )
-            p1 = bt_eng.run_backtest(
-                oos_slice,
-                use_phase1=True,
-                use_ml_filter=False,
-                initial_capital=initial_capital,
-            )
-        finally:
-            bt_eng.ml_filter = orig_flt
-
-        return {
-            "status": "ok",
-            "ml_mode": ml_mode,
-            "calibrated_threshold": float(flt.approval_threshold),
-            "model_weights": dict(flt.model_weights),
-            "phase1_baseline_net_profit_inr": round(float(p1.get("net_profit", 0.0)), 2),
-            "phase1_baseline_trades": int(p1.get("total_trades", 0)),
-            "ai_trades": int(res.get("total_trades", 0)),
-            "ai_win_rate_pct": float(res.get("win_rate_pct", 0.0)),
-            "ai_net_profit_inr": round(float(res.get("net_profit", 0.0)), 2),
-            "ai_profit_factor": float(res.get("profit_factor", 0.0)),
-            "ai_max_drawdown_inr": round(float(res.get("max_drawdown", 0.0)), 2),
-            "capital_preserved_vs_phase1_inr": round(float(res.get("net_profit", 0.0)) - float(p1.get("net_profit", 0.0)), 2),
-        }
-
-
 def _write_arena_report(report: dict[str, Any]) -> None:
     """Atomically persist the paper-arena summary report to disk."""
     ARENA_REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -508,67 +467,26 @@ def _write_arena_report(report: dict[str, Any]) -> None:
     tmp.replace(ARENA_REPORT_PATH)
 
 
-async def _run_intraday_arena_subprocess(
-    initial_capital: float,
-    ml_mode: str,
-    timeout_s: float = 600.0,
-) -> dict[str, Any]:
-    """Run Track B intraday 30m arena in a clean child process to avoid Windows OpenMP/LGBM thread contention."""
-    backend_dir = Path(__file__).resolve().parent.parent
-    script = (
-        "import json, sys; "
-        "from pathlib import Path; "
-        "from intelligence.paper_arena import _run_intraday_unseen_arena, DATA_DIR; "
-        "data = json.loads((DATA_DIR / 'historical_candles_90d.json').read_text(encoding='utf-8')); "
-        "res = _run_intraday_unseen_arena(intraday_data=data, initial_capital=float(sys.argv[2]), ml_mode=sys.argv[3]); "
-        "Path(sys.argv[1]).write_text(json.dumps(res, default=str), encoding='utf-8')"
-    )
-    with tempfile.TemporaryDirectory() as tmpdir:
-        out_path = Path(tmpdir) / "intraday_arena_result.json"
-        proc = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-c",
-            script,
-            str(out_path),
-            str(float(initial_capital)),
-            str(ml_mode),
-            cwd=str(backend_dir),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        try:
-            stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
-            logger.warning("Track B intraday subprocess timed out", timeout_s=timeout_s)
-            return {"status": "error", "reason": f"timeout_after_{int(timeout_s)}s"}
-
-        if proc.returncode != 0 or not out_path.is_file():
-            err_tail = (stderr_b or stdout_b or b"").decode("utf-8", errors="replace")[-400:]
-            logger.warning(
-                "Track B intraday subprocess failed",
-                returncode=proc.returncode,
-                tail=err_tail,
-            )
-            return {"status": "error", "reason": f"subprocess_exit_{proc.returncode}"}
-
-        return json.loads(out_path.read_text(encoding="utf-8"))
-
-
 async def run_paper_arena_simulation(
     *,
     historical_data: dict[str, list[dict[str, Any]]] | None = None,
     intraday_data: dict[str, list[dict[str, Any]]] | None = None,
-    initial_capital: float = 20_000.0,
+    initial_capital: float = 50_000.0,
     arena_sessions: int = 120,
     deep_epochs: int = 8,
-    run_llm_post_mortem: bool = True,
-    warm_online_learner: bool = True,
+    run_llm_post_mortem: bool = False,
+    warm_online_learner: bool = False,
     save_report: bool = True,
-    ml_mode: str = "aggressive",
+    ml_mode: str = "standard",
+    holdout_start_date: str | None = "2026-01-01",
 ) -> dict[str, Any]:
-    """Run causal paper-money self-play simulation & mistake-learning benchmark on unseen NSE sessions."""
+    """Run causal PaperBroker replay on PIT NSE sessions and reconcile directly against chronological backtest."""
+    from backtesting.historical_constituents import (
+        NIFTY50_CONSTITUENT_WINDOWS,
+        fetch_missing_pit_constituents,
+        is_pit_constituent,
+    )
+    from core.config import get_settings
     from intelligence.deep_quant_net import (
         SEQ_LOOKBACK,
         _fit_deep_model_on_slice,
@@ -579,12 +497,17 @@ async def run_paper_arena_simulation(
     from intelligence.swing_alpha import (
         DAILY_CACHE_PATH,
         SWING_FEATURE_COLUMNS,
+        SWING_MIN_EDGE_BUFFER_PCT,
         SWING_PURGE_SESSIONS,
+        SWING_RIDGE_ALPHA,
+        SWING_TOTAL_ALLOCATION_PCT,
         _fit_swing_model,
+        _simulate_swing_portfolio_chronological,
         build_swing_panel,
     )
 
     t0 = time.monotonic()
+    stcg_rate_pct = float(getattr(get_settings(), "stcg_tax_rate_pct", 20.0))
     if historical_data is None:
         if not DAILY_CACHE_PATH.is_file():
             return {"status": "error", "error": f"Daily cache missing at {DAILY_CACHE_PATH}"}
@@ -593,17 +516,42 @@ async def run_paper_arena_simulation(
     if "ETERNAL" in historical_data and "ZOMATO" in historical_data:
         historical_data = {k: v for k, v in historical_data.items() if k != "ZOMATO"}
 
-    panel_labeled = build_swing_panel(historical_data, include_targets=True)
-    all_dates = sorted(panel_labeled["dt"].unique())
-    if len(all_dates) < arena_sessions + SWING_PURGE_SESSIONS + 60:
-        return {"status": "error", "error": f"Insufficient history ({len(all_dates)} sessions) for arena={arena_sessions}."}
+    eval_syms = {s.upper() for s in historical_data if s.upper() != "NIFTY50"}
+    apply_pit = len(eval_syms & set(NIFTY50_CONSTITUENT_WINDOWS)) >= 15
+    if apply_pit:
+        historical_data, _ = fetch_missing_pit_constituents(historical_data, allow_network=False)
 
-    arena_start = all_dates[-arena_sessions]
-    train_cutoff = all_dates[-arena_sessions - SWING_PURGE_SESSIONS]
+    panel_labeled = build_swing_panel(historical_data, include_targets=True)
+    if apply_pit and not panel_labeled.empty:
+        panel_labeled = panel_labeled.loc[
+            [is_pit_constituent(s, d) for s, d in zip(panel_labeled["symbol"], panel_labeled["dt"])]
+        ].copy()
+
+    all_dates = sorted(panel_labeled["dt"].unique())
+    use_cal_lock = False
+    if holdout_start_date and all_dates:
+        lock_ts = pd.Timestamp(holdout_start_date)
+        sample_tz = getattr(pd.Timestamp(all_dates[0]), "tzinfo", None)
+        if sample_tz is not None and lock_ts.tzinfo is None:
+            lock_ts = lock_ts.tz_localize(sample_tz)
+        elif sample_tz is None and lock_ts.tzinfo is not None:
+            lock_ts = lock_ts.tz_localize(None)
+        if sum(1 for d in all_dates if d >= lock_ts) >= 40 and sum(1 for d in all_dates if d < lock_ts) >= 100:
+            use_cal_lock = True
+
+    if use_cal_lock:
+        pre_dates = [d for d in all_dates if d < lock_ts]
+        arena_start = [d for d in all_dates if d >= lock_ts][0]
+        train_cutoff = pre_dates[-min(len(pre_dates), SWING_PURGE_SESSIONS)]
+    else:
+        if len(all_dates) < arena_sessions + SWING_PURGE_SESSIONS + 60:
+            return {"status": "error", "error": f"Insufficient history ({len(all_dates)} sessions) for arena={arena_sessions}."}
+        arena_start = all_dates[-arena_sessions]
+        train_cutoff = all_dates[-arena_sessions - SWING_PURGE_SESSIONS]
 
     clean_tr = panel_labeled.dropna(subset=[*SWING_FEATURE_COLUMNS, "fwd_15d"]).copy()
     clean_tr = clean_tr[clean_tr["dt"] <= train_cutoff].copy()
-    ridge_alpha = 400.0 if ml_mode == "aggressive" else 800.0
+    ridge_alpha = 400.0 if ml_mode == "aggressive" else SWING_RIDGE_ALPHA
     causal_swing = await asyncio.to_thread(
         _fit_swing_model, clean_tr, "fwd_15d", ridge_alpha, True, "gpu_ensemble"
     )
@@ -663,8 +611,13 @@ async def run_paper_arena_simulation(
         logger.warning("Causal PyTorch DeepQuant arena fit skipped", error=str(exc))
 
     panel_full = build_swing_panel(historical_data, include_targets=False)
+    if apply_pit and not panel_full.empty:
+        panel_full = panel_full.loc[
+            [is_pit_constituent(s, d) for s, d in zip(panel_full["symbol"], panel_full["dt"])]
+        ].copy()
     panel_arena = panel_full[panel_full["dt"] >= arena_start].dropna(subset=SWING_FEATURE_COLUMNS).copy()
     panel_arena["base_pred_15d"] = causal_swing.predict(panel_arena[SWING_FEATURE_COLUMNS])
+    panel_arena["pred_15d"] = panel_arena["base_pred_15d"]
     arena_dates = sorted(panel_arena["dt"].unique())
     ohlc_lookup = _build_ohlc_lookup(historical_data)
 
@@ -687,7 +640,19 @@ async def run_paper_arena_simulation(
         run_llm_post_mortem=run_llm_post_mortem,
     )
 
-    nifty_bars = [b for b in historical_data.get("NIFTY50", []) if pd.to_datetime(b.get("timestamp"), errors="coerce") >= arena_start]
+    # Direct apples-to-apples backtest reconciliation over the exact same arena dates & panel
+    bt_recon = _simulate_swing_portfolio_chronological(
+        panel_arena,
+        initial_capital=initial_capital,
+        target_column="fwd_15d",
+        entry_buffer_pct=SWING_MIN_EDGE_BUFFER_PCT,
+        inverse_volatility=True,
+        total_allocation_pct=SWING_TOTAL_ALLOCATION_PCT,
+        rebalance_offset=0,
+        stcg_tax_rate_pct=stcg_rate_pct,
+    )
+
+    nifty_bars = [b for b in historical_data.get("NIFTY50", []) if pd.to_datetime(b.get("timestamp"), utc=True, errors="coerce") >= pd.Timestamp(arena_start).tz_convert("UTC")]
     nifty_ret_pct = 0.0
     if len(nifty_bars) >= 2 and float(nifty_bars[0]["close"]) > 0:
         nifty_ret_pct = round(
@@ -695,34 +660,18 @@ async def run_paper_arena_simulation(
             2,
         )
 
-    # Warm persistent OnlineLearner strictly from causal OOS experience BEFORE Track B
-    warmed_summary = None
     adapted_learner = adaptive_res.pop("_learner_instance", None)
     static_res.pop("_learner_instance", None)
-    if warm_online_learner and adapted_learner is not None and "PYTEST_CURRENT_TEST" not in os.environ:
-        src_sum = adapted_learner.get_summary()
-        with online_learner._lock:
-            st = online_learner._state
-            st["adaptive_weights"] = dict(src_sum.get("adaptive_weights") or st["adaptive_weights"])
-            st["model_ewma_sq_err"] = dict(src_sum.get("model_ewma_sq_err") or st["model_ewma_sq_err"])
-            st["regime_stats"] = dict(src_sum.get("regime_stats") or st["regime_stats"])
-            st["sector_stats"] = dict(src_sum.get("sector_stats") or st["sector_stats"])
-            st["linear_residual_weights"] = list(adapted_learner._state.get("linear_residual_weights") or st["linear_residual_weights"])
-            st["linear_residual_bias"] = float(adapted_learner._state.get("linear_residual_bias", 0.0))
-            st["total_recorded_outcomes"] = int(src_sum.get("total_recorded_outcomes", 0))
-            st["clean_outcomes_count"] = int(src_sum.get("clean_outcomes_count", 0))
-            st["recent_mistakes"] = list(src_sum.get("recent_mistakes") or [])[-20:]
-            online_learner._save()
-        for lsn in adaptive_res.get("llm_lessons_generated") or []:
-            online_learner.append_llm_lesson(lsn)
-        warmed_summary = online_learner.get_summary()
-
     adapt_profit = float(adaptive_res["stats"]["net_profit_inr"])
     static_profit = float(static_res["stats"]["net_profit_inr"])
+    bt_profit = float(bt_recon.get("net_profit") or 0.0)
+
     report: dict[str, Any] = {
         "status": "ok",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "duration_seconds": round(time.monotonic() - t0, 2),
+        "primary_mode": "static_zero_leakage",
+        "pit_constituents_enabled": apply_pit,
         "arena_window": {
             "start": str(arena_dates[0])[:10],
             "end": str(arena_dates[-1])[:10],
@@ -732,41 +681,26 @@ async def run_paper_arena_simulation(
         },
         "swing_paper_arena": {
             "static_baseline": static_res["stats"],
+            "adaptive_ai_experimental": adaptive_res["stats"],
             "adaptive_ai": adaptive_res["stats"],
             "online_learning_improvement_inr": round(adapt_profit - static_profit, 2),
-            "vs_nifty50_alpha_pct": round(float(adaptive_res["stats"]["return_pct"]) - nifty_ret_pct, 2),
+            "vs_nifty50_alpha_pct": round(float(static_res["stats"]["return_pct"]) - nifty_ret_pct, 2),
             "vetoed_by_learner": adaptive_res["vetoed_by_learner"],
             "vetoed_by_conformal": adaptive_res["vetoed_by_conformal"],
-            "learned_ensemble_weights": (adaptive_res.get("final_learner_summary") or {}).get("adaptive_weights"),
-            "llm_lessons_generated": adaptive_res["llm_lessons_generated"],
-            "top_winners": adaptive_res["top_winners"],
-            "worst_losers": adaptive_res["worst_losers"],
+            "top_winners": static_res["top_winners"],
+            "worst_losers": static_res["worst_losers"],
         },
-        "intraday_unseen_arena": {"status": "running", "reason": "track_b_pending"},
-        "online_learner_warmed": bool(warmed_summary is not None),
+        "backtest_reconciliation": {
+            "arena_static_net_profit_inr": static_profit,
+            "chronological_backtest_net_profit_inr": bt_profit,
+            "profit_difference_inr": round(static_profit - bt_profit, 2),
+            "arena_max_dd_pct": float(static_res["stats"]["max_drawdown_pct"]),
+            "backtest_max_dd_pct": float(bt_recon.get("max_drawdown_pct") or 0.0),
+            "arena_trades": int(static_res["stats"]["total_trades"]),
+            "backtest_trades": int(bt_recon.get("trades") or 0),
+        },
+        "online_learner_warmed": False,
     }
-
-    if save_report and "PYTEST_CURRENT_TEST" not in os.environ:
-        _write_arena_report(report)
-
-    # Track B: Intraday 30m unseen replay when 30m data is available
-    logger.info("Track A Swing Paper Arena completed; starting Track B Intraday 30m Arena")
-    intraday_res: dict[str, Any] = {"status": "skipped", "reason": "no_intraday_cache"}
-    intra_path = DATA_DIR / "historical_candles_90d.json"
-    if intraday_data is not None:
-        intraday_res = await asyncio.to_thread(
-            _run_intraday_unseen_arena,
-            intraday_data=intraday_data,
-            initial_capital=initial_capital,
-            ml_mode=ml_mode,
-        )
-    elif intra_path.is_file() and "PYTEST_CURRENT_TEST" not in os.environ:
-        intraday_res = await _run_intraday_arena_subprocess(
-            initial_capital=initial_capital,
-            ml_mode=ml_mode,
-        )
-
-    report["intraday_unseen_arena"] = intraday_res
     report["duration_seconds"] = round(time.monotonic() - t0, 2)
 
     if save_report and "PYTEST_CURRENT_TEST" not in os.environ:

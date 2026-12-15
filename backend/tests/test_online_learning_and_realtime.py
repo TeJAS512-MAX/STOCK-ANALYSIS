@@ -8,7 +8,7 @@ import pytest
 def test_online_learner_fast_mistake_adaptation_and_quarantine(tmp_path):
     from intelligence.online_learner import OnlineLearner
 
-    learner = OnlineLearner(state_path=tmp_path / "ai_learning_memory.json")
+    learner = OnlineLearner(state_path=tmp_path / "ai_learning_memory.json", enabled=True)
     feats = {"rsi14": 74.0, "ret_5": 6.5, "atr_pct": 2.4, "dist_20_high_pct": -1.2}
 
     # Two consecutive losing predictions on INFY where swing model was over-optimistic
@@ -138,49 +138,6 @@ async def test_signals_watchlist_and_thesis_endpoint(client, monkeypatch):
 
     missing = await client.get("/api/v1/signals/UNKNOWN_THESIS_XYZ")
     assert missing.status_code == 404
-
-
-def test_pytorch_intraday_resnet_classifier_fit_and_proba():
-    from intelligence.deep_quant_net import SklearnDeepIntradayClassifier
-
-    rng = np.random.default_rng(42)
-    X = rng.normal(size=(360, 10)).astype(np.float32)
-    logits = 2.0 * X[:, 0] - 1.5 * X[:, 1]
-    y = (logits > 0).astype(int)
-
-    clf = SklearnDeepIntradayClassifier(epochs=20, batch_size=64, lr=8e-3, hidden=32, pos_weight=1.0, seed=42)
-    clf.fit(X[:240], y[:240])
-    probs = clf.predict_proba(X[240:])
-    assert probs.shape == (120, 2)
-    assert np.allclose(probs.sum(axis=1), 1.0, atol=1e-4)
-    acc = float(((probs[:, 1] >= 0.5).astype(int) == y[240:]).mean())
-    assert acc >= 0.80
-
-
-def test_aggressive_ml_filter_calibration(tmp_path):
-    import pandas as pd
-    from intelligence.ml_filter import MLQualityFilter, SCALE_INVARIANT_FEATURE_COLS
-
-    rng = np.random.default_rng(7)
-    n = 300
-    data = {col: rng.normal(size=n) for col in SCALE_INVARIANT_FEATURE_COLS}
-    data["timestamp"] = pd.date_range("2026-01-01", periods=n, freq="30min").astype(str)
-    score = 1.4 * data["ema9_dist_pct"] + 1.1 * data["trend_strength"] + 0.6 * data["macd_hist"]
-    data["target"] = (score > 0.25).astype(int)
-    df = pd.DataFrame(data)
-
-    flt = MLQualityFilter(model_prefix="test_aggr")
-    flt.model_dir = tmp_path
-    ok = flt.train_on_backtest_data(df, mode="aggressive", validation_fraction=0.2)
-    assert ok is True
-    assert flt.training_mode == "aggressive"
-    assert len(flt.model_weights) == len(flt.models)
-    assert pytest.approx(sum(flt.model_weights.values()), abs=1e-2) == 1.0
-    assert 0.37 <= flt.approval_threshold <= 0.56
-    assert flt.is_loaded is True
-    probs = flt.predict_batch(df.tail(20))
-    assert probs.shape == (20,)
-    assert np.all((probs >= 0.0) & (probs <= 1.0))
 
 
 @pytest.mark.asyncio

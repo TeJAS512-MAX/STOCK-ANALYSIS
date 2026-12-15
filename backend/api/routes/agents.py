@@ -14,7 +14,6 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from api.deps import require_api_access
-from intelligence.nlp_chat_agent import trading_chat_agent
 from intelligence.stock_trading_agent import stock_trading_agent
 
 router = APIRouter()
@@ -30,23 +29,14 @@ class StockAgentCycleRequest(BaseModel):
     target_profit_inr: float = 1000.0
 
 
-class ChatbotAskRequest(BaseModel):
-    message: str
-    session_id: str = "default"
-    symbol: Optional[str] = None
-    exchange: Optional[str] = None
-
-
-@router.get("", summary="List the two unified platform AI agents and live status", dependencies=[Depends(require_api_access("read:signals"))])
+@router.get("", summary="List active quant stock trading agent telemetry", dependencies=[Depends(require_api_access("read:signals"))])
 async def get_agents_overview():
     stock_status = await stock_trading_agent.get_status()
-    chatbot_status = trading_chat_agent.get_status()
     return {
-        "architecture": "dual_agent",
-        "agent_count": 2,
+        "architecture": "swing_quant_agent",
+        "agent_count": 1,
         "agents": {
             "stock_trading_agent": stock_status,
-            "chatbot_agent": chatbot_status,
         },
     }
 
@@ -80,31 +70,6 @@ async def run_stock_agent_cycle(payload: StockAgentCycleRequest):
     return {"agent_id": stock_trading_agent.AGENT_ID, **res}
 
 
-@router.get("/chatbot/status", summary="Agent 2: Financial Chatbot AI Agent status", dependencies=[Depends(require_api_access("read:signals"))])
-async def get_chatbot_agent_status():
-    return trading_chat_agent.get_status()
-
-
-@router.post("/chatbot/ask", summary="Agent 2: Conversational financial chatbot (delegates tools to Agent 1)", dependencies=[Depends(require_api_access("read:signals"))])
-async def ask_chatbot_agent(payload: ChatbotAskRequest):
-    res = await trading_chat_agent.chat(
-        payload.message,
-        session_id=payload.session_id,
-        symbol=payload.symbol,
-        exchange=payload.exchange,
-    )
-    if isinstance(res, dict):
-        tools = set(res.get("tools_run") or [])
-        res.setdefault("agent_id", trading_chat_agent.AGENT_ID)
-        res.setdefault("agent_name", trading_chat_agent.AGENT_NAME)
-        if tools:
-            res.setdefault("delegated_to_agent", stock_trading_agent.AGENT_ID)
-            res.setdefault("delegated_to_agent_name", stock_trading_agent.AGENT_NAME)
-        else:
-            res.setdefault("delegated_to_agent", None)
-    return res
-
-
 @router.get("/specialists", summary="Unified Specialist Signal, Derivatives Regime, Monte Carlo & Risk Breakdown", dependencies=[Depends(require_api_access("read:signals"))])
 async def get_specialists_telemetry():
     """Return combined telemetry across Swing, PyTorch Conformal, Intraday, Options/VIX, Monte Carlo, MetaAgent & RiskManager."""
@@ -125,7 +90,7 @@ async def get_specialists_telemetry():
 
 @router.get("/boss/{symbol}", summary="Evaluate Hierarchical BossAgent Signal Fusion for a Symbol", dependencies=[Depends(require_api_access("read:signals"))])
 async def get_boss_symbol_evaluation(symbol: str):
-    """Run live multi-specialist signal fusion (Microstructure + Swing + DeepQuant + Options + News + Cost)."""
+    """Run live multi-specialist signal fusion (Swing + DeepQuant + Options + News + Cost)."""
     from core.config import get_settings
     from trading.bot_engine import engine
     from intelligence.boss_agent import evaluate_symbol_boss

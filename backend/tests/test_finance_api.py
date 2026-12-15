@@ -25,11 +25,11 @@ def test_finance_api_state():
     assert res.status_code == 200
     data = res.json()
     assert "state" in data
-    assert "singularity" in data
+    assert "gst_horizon" in data
     assert "graph" in data
 
 
-def test_finance_api_chat_and_wormhole_flow():
+def test_finance_api_chat_and_cash_bridge_flow():
     client.post("/api/v1/finance/archetype/STEEL_TRADER")
 
     res1 = client.post("/api/v1/finance/chat", json={"message": "How is my money?"})
@@ -45,7 +45,7 @@ def test_finance_api_chat_and_wormhole_flow():
     assert res2.status_code == 200
     assert "GST" in res2.json()["plain_language_summary"]
 
-    res3 = client.post("/api/v1/finance/wormhole/activate")
+    res3 = client.post("/api/v1/finance/cash-bridge/activate")
     assert res3.status_code == 200
     assert res3.json()["state"]["genome"]["overall_score"] > 60
 
@@ -57,17 +57,15 @@ def test_finance_api_counterfactual_and_candidates():
     assert res_cf.status_code == 200
     data_cf = res_cf.json()
     assert "baseline_median" in data_cf
-    assert "wormhole_median" in data_cf
+    assert "intervention_median" in data_cf
     assert len(data_cf["baseline_median"]) == 40
 
-    res_cand = client.get("/api/v1/finance/wormholes/candidates")
+    res_cand = client.get("/api/v1/finance/cash-bridge/candidates")
     assert res_cand.status_code == 200
     candidates = res_cand.json()["candidates"]
     assert len(candidates) >= 3
     titles = [c["title"] for c in candidates]
-    assert any("Trident" in t for t in titles)
-    assert any("Velocity" in t for t in titles)
-    assert any("Sovereign" in t for t in titles)
+    assert any("Bridge" in t for t in titles)
 
 
 def test_finance_api_tools_and_reset():

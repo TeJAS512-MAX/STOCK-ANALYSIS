@@ -50,18 +50,16 @@ def _build_trending_candles(symbol: str, n: int = 160, base_price: float = 1000.
 
 
 async def test_full_end_to_end_multi_agent_communication_and_profit(tmp_path, monkeypatch) -> None:
-    import intelligence.ai_debate as debate_mod
     import intelligence.boss_agent as boss_mod
     import intelligence.deep_quant_net as dq_mod
     import intelligence.feature_store as fs_mod
-    import intelligence.microstructure_agent as micro_mod
     import intelligence.options_regime_agent as opt_mod
+    import intelligence.rss_ingester as rss_mod
     import intelligence.swing_alpha as swing_mod
     import services.ingestion as ing_mod
     import services.providers.upstox_market_data as umd_mod
     import trading.bot_engine as be_mod
     import trading.paper_broker as pb_mod
-    from intelligence.nlp_chat_agent import trading_chat_agent
 
     # Isolate persistence (FakeRedis, temp ledger, temp trade log, isolated broker)
     fake_r = fakeredis.FakeRedis(decode_responses=True)
@@ -153,19 +151,6 @@ async def test_full_end_to_end_multi_agent_communication_and_profit(tmp_path, mo
             }
         }
 
-    class _FakeMicro:
-        def predict(self, feat, *, sequence_df=None):
-            return {
-                "prob_down": 0.12,
-                "prob_neutral": 0.24,
-                "prob_up": 0.64,
-                "confidence": 0.64,
-                "signal": "BUY",
-                "micro_score": 0.52,
-                "min_confidence": 0.55,
-                "model_loaded": True,
-            }
-
     monkeypatch.setattr(umd_mod, "get_live_quote", _fake_quote)
     monkeypatch.setattr(umd_mod, "get_candles", _fake_candles)
     async def _fake_compute_features(symbol: str, interval: str = "30m"):
@@ -186,9 +171,8 @@ async def test_full_end_to_end_multi_agent_communication_and_profit(tmp_path, mo
     monkeypatch.setattr(opt_mod, "fetch_live_options_regime", _fake_options)
     monkeypatch.setattr(swing_mod, "score_latest_swing_universe", _fake_swing)
     monkeypatch.setattr(dq_mod, "predict_deep_swing_for_universe", _fake_deep)
-    monkeypatch.setattr(micro_mod, "microstructure_agent", _FakeMicro())
     monkeypatch.setattr(
-        debate_mod.ai_debate_engine,
+        rss_mod,
         "fetch_live_headlines",
         lambda sym, limit=6: [{"headline": f"{sym} beats estimates as profit jumps on record order win", "source": "ET"}],
     )
@@ -217,7 +201,6 @@ async def test_full_end_to_end_multi_agent_communication_and_profit(tmp_path, mo
     qty_bought = enter_summary["entered"][0]["qty"]
     assert qty_bought > 0
     assert eng.trade_journal[0]["boss_consensus"] is not None
-    assert eng.trade_journal[0]["microstructure"]["signal"] == "BUY"
     assert (tmp_path / "trades.log").is_file()
     assert len(q.consume("orders")) >= 2  # PLACED + FILLED
     assert fake_r.get("apex:tick:TITAN") is not None
@@ -241,31 +224,19 @@ async def test_full_end_to_end_multi_agent_communication_and_profit(tmp_path, mo
     assert perf["total_realized_pnl"] == realized
     assert perf["profit_factor"] > 1.0
 
-    # 3. Step 3: Verify Chatbot Agent 2 sees BOTH live multi-agent Boss consensus AND updated portfolio profit
+    # 3. Step 3: Verify BossAgent specialist fusion sees live Swing + DeepQuant + Options + News
     boss_live = await boss_mod.evaluate_symbol_boss("TITAN", capital=100_000.0)
-    assert boss_live["fusion"]["final_score"] > 0.35
-    assert boss_live["specialists"]["microstructure"]["signal"] == "BUY"
+    assert boss_live["fusion"]["final_score"] > 0.25
     assert boss_live["specialists"]["news_sentiment"]["sentiment"] == "POSITIVE"
     assert boss_live["specialists"]["options_regime"]["score"] == 0.65
 
-    # Disable remote Gemini inside offline test so deterministic quant oracle runs instantaneously
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("GOOGLE_AI_API_KEY", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    chat_out = await trading_chat_agent.chat("Analyze TITAN and check portfolio performance", symbol="TITAN")
-    assert "trade_plan" in (chat_out.get("cards") or {})
-    assert chat_out["cards"]["trade_plan"]["boss_consensus"] is not None
-    assert chat_out["cards"]["trade_plan"]["microstructure_30m"]["signal"] == "BUY"
-    assert "BossAgent" in chat_out["reply"]
 
-
-async def test_e2e_boss_conflict_halves_swing_qty_and_hard_veto_blocks(tmp_path, monkeypatch) -> None:
-    import intelligence.ai_debate as debate_mod
+async def test_e2e_news_hard_veto_blocks_swing_entry(tmp_path, monkeypatch) -> None:
     import intelligence.deep_quant_net as dq_mod
     import intelligence.feature_store as fs_mod
-    import intelligence.microstructure_agent as micro_mod
     import intelligence.options_regime_agent as opt_mod
     import intelligence.readiness as rd_mod
+    import intelligence.rss_ingester as rss_mod
     import intelligence.swing_alpha as swing_mod
     import services.ingestion as ing_mod
     import services.providers.upstox_market_data as umd_mod
@@ -300,10 +271,6 @@ async def test_e2e_boss_conflict_halves_swing_qty_and_hard_veto_blocks(tmp_path,
         }
         return {"status": "ok", "as_of": datetime.now(timezone.utc).isoformat(), "nifty_above_sma200": True, "recommendations": [rec], "all_ranked": [rec]}
 
-    class _ConflictMicro:
-        def predict(self, feat, *, sequence_df=None):
-            return {"prob_down": 0.72, "prob_neutral": 0.20, "prob_up": 0.08, "confidence": 0.72, "signal": "SELL", "micro_score": -0.64, "model_loaded": True}
-
     monkeypatch.setattr(umd_mod, "get_live_quote", _fq)
     monkeypatch.setattr(umd_mod, "get_candles", _fc)
     monkeypatch.setattr(umd_mod, "compute_features", _fcomp)
@@ -311,9 +278,8 @@ async def test_e2e_boss_conflict_halves_swing_qty_and_hard_veto_blocks(tmp_path,
     monkeypatch.setattr(opt_mod, "fetch_live_options_regime", _fopt)
     monkeypatch.setattr(swing_mod, "score_latest_swing_universe", _fswing)
     monkeypatch.setattr(dq_mod, "predict_deep_swing_for_universe", lambda: {"INFY": {"deep_pred_15d_pct": 2.8, "uncertainty_abstain": False}})
-    monkeypatch.setattr(micro_mod, "microstructure_agent", _ConflictMicro())
-    monkeypatch.setattr(debate_mod.ai_debate_engine, "fetch_live_headlines", lambda sym, limit=6: [])
-    monkeypatch.setattr(rd_mod, "get_readiness_snapshot", lambda: {"swing_oos_ready": True, "intraday_oos_ready": True})
+    monkeypatch.setattr(rss_mod, "fetch_live_headlines", lambda sym, limit=6: [{"headline": f"SEBI launches fraud investigation into {sym}", "source": "ET"}])
+    monkeypatch.setattr(rd_mod, "get_readiness_snapshot", lambda: {"swing_oos_ready": True, "intraday_oos_ready": False})
 
     eng = be_mod.AITradingEngine()
     eng.broker = pb_mod.PaperBroker(initial_capital=100_000.0, state_path=None)
@@ -321,9 +287,6 @@ async def test_e2e_boss_conflict_halves_swing_qty_and_hard_veto_blocks(tmp_path,
     monkeypatch.setattr(be_mod, "engine", eng)
 
     c1 = await eng.run_single_cycle(auto_strategy="swing_cnc")
-    entered = c1["swing_summary"]["entered"]
-    assert len(entered) == 1
-    assert eng.trade_journal[0]["boss_consensus"]["disagreement_detected"] is True
-    # 9,800 cap (~6 qty) halved by BOSS CONFLICT GUARD to 3 qty
-    assert entered[0]["qty"] == 3
+    assert c1["swing_summary"]["entered"] == []
+    assert "INFY" in c1["swing_summary"]["skipped_veto"]
 

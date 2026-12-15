@@ -58,11 +58,12 @@ def _clear_inference_caches() -> None:
 
 
 def _summarize_swing_report(report: dict[str, Any]) -> dict[str, Any]:
-    """Extract key OOS, blind-holdout, and gate metrics from a Swing CNC report."""
+    """Extract key OOS, blind-holdout, DSR, capital breakeven & benchmark metrics from a Swing CNC report."""
     summary = report.get("summary") or {}
     blind = report.get("blind_holdout") or {}
     return {
         "swing_oos_ready": bool(report.get("swing_oos_ready")),
+        "holdout_policy": report.get("holdout_policy"),
         "data_through": report.get("data_through"),
         "symbols_count": report.get("symbols_count"),
         "labeled_samples": report.get("labeled_samples"),
@@ -70,11 +71,18 @@ def _summarize_swing_report(report: dict[str, Any]) -> dict[str, Any]:
         "combined_oos_net_profit_inr": summary.get("combined_net_profit"),
         "combined_oos_profit_factor": summary.get("combined_profit_factor"),
         "combined_outperformance_vs_benchmark_inr": summary.get("combined_outperformance_vs_benchmark"),
+        "combined_outperformance_vs_nifty50_inr": summary.get("combined_outperformance_vs_nifty50"),
+        "deflated_sharpe_ratio": summary.get("deflated_sharpe_ratio"),
+        "dsr_probability": summary.get("dsr_probability"),
+        "minimum_viable_capital_inr": summary.get("minimum_viable_capital_inr"),
         "blind_holdout_net_profit_inr": blind.get("mean_net_profit"),
+        "blind_holdout_nifty50_return_pct": blind.get("benchmark_nifty50_buy_hold_return_pct"),
         "blind_holdout_min_offset_profit_inr": blind.get("min_offset_net_profit"),
         "blind_holdout_max_offset_profit_inr": blind.get("max_offset_net_profit"),
         "blind_holdout_mean_daily_ic": blind.get("mean_daily_spearman_ic"),
         "blind_holdout_max_dd_pct": blind.get("worst_offset_max_drawdown_pct"),
+        "capital_sensitivity": report.get("capital_sensitivity", []),
+        "horizon_sensitivity": report.get("horizon_sensitivity", {}),
     }
 
 
@@ -96,38 +104,20 @@ def _summarize_deep_report(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _train_microstructure_bundle(intraday_data: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
-    """Train MicrostructureAgent (LGBM+XGB+LSTM) in an isolated instance and hot-reload singleton."""
-    from intelligence.microstructure_agent import microstructure_agent
-
-    prod_micro = type(microstructure_agent)()
-    micro_res = prod_micro.train(
-        intraday_data,
-        horizon_bars=2,
-        barrier_pct=0.25,
-        lstm_epochs=6,
-        max_rows=200_000,
-        save_artifacts=True,
-    )
-    if micro_res.get("trained"):
-        microstructure_agent._load_if_exists()
-    return micro_res
-
-
 async def run_live_training_pipeline(
     *,
     days_back: int = 60,
     full_refresh: bool = False,
     include_swing: bool = True,
     include_pytorch: bool = True,
-    include_microstructure: bool = True,
+    include_microstructure: bool = False,
     include_stress: bool = True,
     sync_parquet: bool = True,
     epochs: int = 18,
     refresh_intraday_readiness: bool = False,
     training_mode: Literal["standard", "aggressive"] = "standard",
 ) -> dict[str, Any]:
-    """Refresh live Upstox candles, retrain Swing + PyTorch (+ Intraday/Daily) models, and update OOS readiness."""
+    """Refresh live Upstox candles, retrain Swing + PyTorch models, and update OOS readiness."""
     from intelligence.deep_quant_net import train_and_evaluate_deep_swing_net
     from intelligence.readiness import evaluate_system_readiness
     from intelligence.swing_alpha import (
@@ -178,12 +168,13 @@ async def run_live_training_pipeline(
                 holdout_sessions=SWING_HOLDOUT_SESSIONS,
                 save_artifacts=True,
                 target_mode="absolute_return",
-                ridge_alpha=800.0 if mode_norm == "aggressive" else SWING_RIDGE_ALPHA,
+                ridge_alpha=None,
                 ensemble=True,
-                regime_throttling=False,
-                inverse_volatility=False,
+                regime_throttling=True,
+                inverse_volatility=True,
                 model_family="gpu_ensemble",
                 total_allocation_pct=SWING_PRODUCTION_ALLOCATION_PCT,
+                auto_tune=True,
             )
             swing_summary = _summarize_swing_report(swing_report)
 
@@ -202,108 +193,37 @@ async def run_live_training_pipeline(
 
         _clear_inference_caches()
 
-        parquet_sync: dict[str, Any] = {"daily_symbols": 0, "intraday_30m_symbols": 0}
+        parquet_sync: dict[str, Any] = {"daily_symbols": 0}
         if sync_parquet and historical_data:
             try:
-                from services.parquet_store import save_universe_parquet
+                from services.parquet_store import save_versioned_parquet_snapshot
 
-                parquet_sync["daily_symbols"] = await asyncio.to_thread(
-                    save_universe_parquet,
+                snap_meta = await asyncio.to_thread(
+                    save_versioned_parquet_snapshot,
                     historical_data,
                     interval="daily",
                 )
+                parquet_sync["daily_symbols"] = snap_meta.get("symbols_written", 0)
+                parquet_sync["snapshot_id"] = snap_meta.get("snapshot_id")
+                parquet_sync["quality_audit"] = snap_meta.get("quality_audit")
             except Exception as exc:
                 parquet_sync["daily_error"] = str(exc)
 
-        intraday_data: dict[str, list[dict[str, Any]]] | None = None
-        if include_microstructure or refresh_intraday_readiness or mode_norm == "aggressive":
+        cc_status: dict[str, Any] | None = None
+        if include_swing and swing_summary is not None:
             try:
-                from backtesting.historical_fetcher import fetch_historical_data
+                from intelligence.champion_challenger import register_candidate_model
+                from intelligence.swing_alpha import SWING_MODEL_PATH
 
-                intraday_data = await fetch_historical_data(
-                    days_back=max(365, days_back),
-                    force_refresh=full_refresh,
+                reg_res = await asyncio.to_thread(
+                    register_candidate_model,
+                    version_tag=f"swing_v5_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
+                    model_path=SWING_MODEL_PATH,
+                    holdout_metrics=swing_summary,
                 )
-                if sync_parquet and intraday_data:
-                    from services.parquet_store import save_universe_parquet
-
-                    parquet_sync["intraday_30m_symbols"] = await asyncio.to_thread(
-                        save_universe_parquet,
-                        intraday_data,
-                        interval="30m",
-                    )
+                cc_status = {"assigned_role": reg_res.get("assigned_role")}
             except Exception as exc:
-                parquet_sync["intraday_fetch_error"] = str(exc)
-
-        microstructure_summary: dict[str, Any] | None = None
-        if include_microstructure:
-            try:
-                if intraday_data:
-                    microstructure_summary = await asyncio.to_thread(
-                        _train_microstructure_bundle,
-                        intraday_data,
-                    )
-                else:
-                    microstructure_summary = {"status": "skipped", "reason": "no_intraday_data"}
-            except Exception as exc:
-                microstructure_summary = {"status": "error", "error": str(exc)}
-
-        daily_direction_summary: dict[str, Any] | None = None
-        if refresh_intraday_readiness or mode_norm == "aggressive":
-            from backtesting.train_ml import build_triple_barrier_dataset
-            from intelligence.ml_filter import ml_filter
-
-            if intraday_data:
-                tb_df = await asyncio.to_thread(build_triple_barrier_dataset, intraday_data)
-                if tb_df is not None and len(tb_df) >= 2000:
-                    prod_flt = type(ml_filter)()
-                    trained_ok = await asyncio.to_thread(prod_flt.train_on_backtest_data, tb_df, mode_norm, 0.2)
-                    if trained_ok:
-                        ml_filter._load_if_exists()
-
-            try:
-                import shutil
-                from pathlib import Path
-                from tempfile import TemporaryDirectory
-                from intelligence.stock_direction import (
-                    METADATA_PATH as SD_META_PATH,
-                    MODEL_PATH as SD_MODEL_PATH,
-                    SHADOW_MODEL_PATH as SD_SHADOW_PATH,
-                    get_candidate_status,
-                    train_stock_direction_candidate,
-                )
-
-                def _refresh_daily_direction() -> dict[str, Any]:
-                    SD_MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
-                    with TemporaryDirectory(prefix="sd_live_", dir=SD_MODEL_PATH.parent) as tmpd:
-                        st_model = Path(tmpd) / SD_MODEL_PATH.name
-                        st_meta = Path(tmpd) / SD_META_PATH.name
-                        rep = train_stock_direction_candidate(
-                            historical_data,
-                            model_path=st_model,
-                            metadata_path=st_meta,
-                            data_source="upstox_live",
-                            data_report={"provider": "upstox", "refreshed_at": datetime.now(timezone.utc).isoformat()},
-                            training_sessions=None,
-                            test_sessions=90,
-                            allow_historical_promotion=False,
-                        )
-                        tmp_sh = SD_SHADOW_PATH.with_suffix(SD_SHADOW_PATH.suffix + ".tmp")
-                        shutil.copy2(st_model, tmp_sh)
-                        tmp_sh.replace(SD_SHADOW_PATH)
-                        existing_st = get_candidate_status(SD_MODEL_PATH).get("state")
-                        if rep.get("eligible_for_live_display") or existing_st in {"not_trained", "needs_retraining", "withheld"}:
-                            st_model.replace(SD_MODEL_PATH)
-                            st_meta.replace(SD_META_PATH)
-                        return {
-                            "eligible_for_live_display": rep.get("eligible_for_live_display"),
-                            "mean_accuracy": (rep.get("oos_summary") or {}).get("accuracy"),
-                            "mean_ic": (rep.get("oos_summary") or {}).get("spearman_ic"),
-                        }
-
-                daily_direction_summary = await asyncio.to_thread(_refresh_daily_direction)
-            except Exception as exc:
-                daily_direction_summary = {"error": str(exc)}
+                cc_status = {"error": str(exc)}
 
         monte_carlo_summary: dict[str, Any] | None = None
         if include_stress and historical_data:
@@ -319,14 +239,9 @@ async def run_live_training_pipeline(
             except Exception as exc:
                 monte_carlo_summary = {"status": "error", "stress_gate_passed": False, "error": str(exc)}
 
-        wf_source = (
-            (intraday_data or historical_data)
-            if (refresh_intraday_readiness or mode_norm == "aggressive")
-            else None
-        )
         readiness = await asyncio.to_thread(
             evaluate_system_readiness,
-            historical_data=wf_source,
+            historical_data=None,
             save_report=True,
             ml_mode=mode_norm,
         )
@@ -339,7 +254,7 @@ async def run_live_training_pipeline(
                 generate_backtest_html_report,
                 swing_report=None,
                 stress_report=monte_carlo_summary,
-                micro_report=microstructure_summary,
+                micro_report=None,
                 readiness_report=readiness,
             )
             backtest_report_path = str(BACKTEST_HTML_PATH)
@@ -357,7 +272,6 @@ async def run_live_training_pipeline(
                     "training_mode": mode_norm,
                     "swing_net_cagr_pct": (swing_summary or {}).get("net_cagr_pct"),
                     "pytorch_net_cagr_pct": (deep_summary or {}).get("net_cagr_pct"),
-                    "microstructure_val_auc": ((microstructure_summary or {}).get("validation_metrics") or {}).get("roc_auc"),
                     "stress_gate_passed": (monte_carlo_summary or {}).get("stress_gate_passed"),
                 },
             )
@@ -413,9 +327,7 @@ async def run_live_training_pipeline(
             "cache_refresh": cache_refresh,
             "swing_model": swing_summary,
             "pytorch_model": deep_summary,
-            "microstructure_model": microstructure_summary,
             "monte_carlo_stress": monte_carlo_summary,
-            "daily_direction_model": daily_direction_summary,
             "parquet_sync": parquet_sync,
             "backtest_report_path": backtest_report_path,
             "meta_snapshot": meta_snapshot,
@@ -423,12 +335,10 @@ async def run_live_training_pipeline(
                 "paper_ready": readiness.get("paper_ready"),
                 "swing_oos_ready": readiness.get("swing_oos_ready"),
                 "deep_quant_ready": readiness.get("deep_quant_ready"),
-                "intraday_oos_ready": readiness.get("intraday_oos_ready"),
+                "intraday_oos_ready": False,
                 "live_capital_ready": readiness.get("live_capital_ready"),
                 "live_trading_enabled": readiness.get("live_trading_enabled"),
                 "recommended_strategy": readiness.get("recommended_strategy"),
-                "intraday_model": readiness.get("intraday_model"),
-                "walk_forward_oos": readiness.get("walk_forward_oos"),
                 "blocking_reasons": readiness.get("blocking_reasons") or [],
                 "research_blocking_reasons": readiness.get("research_blocking_reasons") or [],
             },

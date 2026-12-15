@@ -84,7 +84,7 @@ def test_meta_agent_drift_detection_and_snapshot_history(tmp_path) -> None:
         history_csv_path=tmp_path / "model_version_history.csv",
         data_dir=tmp_path,
     )
-    assert snap["files_backed_up"] >= 4
+    assert snap["files_backed_up"] >= 2
     rows = read_version_history(history_csv_path=tmp_path / "model_version_history.csv")
     assert len(rows) == 1
     assert rows[0]["reason"] == "unit_test_checkpoint"

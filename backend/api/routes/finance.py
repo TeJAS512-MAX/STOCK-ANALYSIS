@@ -17,11 +17,10 @@ from finance.calculators import (
     profit_model,
 )
 from finance.causal.simulator import CounterfactualSimulator
-from finance.causal.wormhole_forger import LiquidityWormholeForger
 from finance.cns import CentralNervousSystem
 from finance.defaults import finance_defaults
 from finance.forecast import Scenario, run_forecast
-from finance.gst_plan import build_gst_plan
+from finance.gst_plan import build_cash_bridge_candidates, build_gst_plan
 from finance.persistence import FinancePersistence
 
 router = APIRouter()
@@ -294,7 +293,7 @@ def update_profile(req: ProfileRequest) -> Dict[str, Any]:
         "status": "PROFILE_SAVED",
         "current_date": cns.current_date.isoformat(),
         "state": new_state.model_dump(),
-        "singularity": cns.predict_current_singularity().model_dump(),
+        "gst_horizon": cns.assess_gst_horizon().model_dump(),
     }
 
 
@@ -306,7 +305,7 @@ def reset_profile_endpoint() -> Dict[str, Any]:
         "status": "RESET_SUCCESS",
         "current_date": cns.current_date.isoformat(),
         "state": new_state.model_dump(),
-        "singularity": cns.predict_current_singularity().model_dump(),
+        "gst_horizon": cns.assess_gst_horizon().model_dump(),
     }
 
 
@@ -353,11 +352,11 @@ def record_payment_endpoint(req: PaymentRecordRequest) -> Dict[str, Any]:
 @router.get("/state", summary="Get full SME causal financial state")
 def get_organism_state() -> Dict[str, Any]:
     cns.sync_graph()
-    singularity = cns.predict_current_singularity()
+    horizon = cns.assess_gst_horizon()
     return {
         "current_date": cns.current_date.isoformat(),
         "state": cns.state.model_dump(),
-        "singularity": singularity.model_dump(),
+        "gst_horizon": horizon.model_dump(),
         "graph": cns.graph.export_graph_visualization(),
     }
 
@@ -365,13 +364,13 @@ def get_organism_state() -> Dict[str, Any]:
 @router.post("/archetype/{archetype_id}", summary="Switch SME business archetype")
 def switch_archetype(archetype_id: str) -> Dict[str, Any]:
     new_state = cns.set_archetype(archetype_id)
-    singularity = cns.predict_current_singularity()
+    horizon = cns.assess_gst_horizon()
     _persist()
     return {
         "status": "SWITCHED",
         "current_date": cns.current_date.isoformat(),
         "state": new_state.model_dump(),
-        "singularity": singularity.model_dump(),
+        "gst_horizon": horizon.model_dump(),
         "graph": cns.graph.export_graph_visualization(),
     }
 
@@ -397,20 +396,20 @@ async def upload_invoice(file: UploadFile = File(...)) -> Dict[str, Any]:
     return payload
 
 
-@router.post("/wormhole/activate", summary="Activate synthesized liquidity wormhole")
-def activate_wormhole() -> Dict[str, Any]:
-    payload = cns.process_user_message("activate wormhole")
+@router.post("/cash-bridge/activate", summary="Activate receivables cash bridge strategy")
+def activate_cash_bridge() -> Dict[str, Any]:
+    payload = cns.process_user_message("activate cash bridge")
     payload["current_date"] = cns.current_date.isoformat()
     _persist()
     return payload
 
 
-@router.get("/wormholes/candidates", summary="List Pareto liquidity wormhole candidates")
-def get_wormhole_candidates() -> Dict[str, Any]:
-    singularity = cns.predict_current_singularity()
-    candidates = LiquidityWormholeForger.forge_candidate_wormholes(
+@router.get("/cash-bridge/candidates", summary="List early-settlement cash bridge strategies")
+def get_cash_bridge_candidates() -> Dict[str, Any]:
+    horizon = cns.assess_gst_horizon()
+    candidates = build_cash_bridge_candidates(
         current_date=cns.current_date,
-        singularity=singularity,
+        horizon=horizon,
         bank_cash=cns.state.physics_state.bank_cash,
         tax_vault_balance=cns.state.physics_state.tax_vault_balance,
         invoices=cns.state.invoices,
@@ -429,9 +428,14 @@ def simulate_customer_delay() -> Dict[str, Any]:
     return payload
 
 
-@router.get("/counterfactual", summary="Run Pearlian counterfactual Monte-Carlo trajectories")
+@router.get("/counterfactual", summary="Run counterfactual cashflow Monte-Carlo trajectories")
 def get_counterfactual_simulation() -> Dict[str, Any]:
-    active_w = cns.state.active_wormholes[0] if cns.state.active_wormholes else None
+    active_bridge = cns.state.active_cash_bridges[0] if cns.state.active_cash_bridges else None
+    intervention_cash = (
+        active_bridge.gross_liquidity_created - active_bridge.total_net_cost
+        if active_bridge
+        else 0.0
+    )
     configured_burn = getattr(cns.state.business, "monthly_burn_rate", None)
     if configured_burn and configured_burn > 0:
         burn = float(configured_burn)
@@ -445,7 +449,7 @@ def get_counterfactual_simulation() -> Dict[str, Any]:
         obligations=cns.state.obligations,
         gst_snapshot=cns.state.gst_snapshot,
         monthly_burn=burn,
-        wormhole=active_w,
+        intervention_cash=intervention_cash,
         days_ahead=40,
         num_simulations=100,
     )

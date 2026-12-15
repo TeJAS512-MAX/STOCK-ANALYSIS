@@ -121,6 +121,6 @@ def fetch_yahoo_daily_data(
 
 if __name__ == "__main__":
     data = fetch_yahoo_daily_data(
-        years_back=int(os.environ.get("STOCK_DIRECTION_YEARS_BACK", "10"))
+        years_back=int(os.environ.get("SWING_YEARS_BACK", "10"))
     )
     print(f"symbols={len(data)} rows={sum(len(rows) for rows in data.values())}")

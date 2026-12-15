@@ -5,8 +5,7 @@ import os
 from typing import Any, Dict
 
 from intelligence import opportunity_ranker
-from intelligence.ai_debate import ai_debate_engine
-from intelligence.ml_filter import ml_filter
+from intelligence.rss_ingester import analyze_catalyst_deterministic, fetch_live_news, hard_veto_reason
 
 
 def evaluate_ensemble_consensus(
@@ -131,49 +130,39 @@ def analyze_setup(
         result["reason"] = f"Technical score below {min_score:.1f}."
         return result
 
-    probability = float(ml_filter.predict(scored))
-    result["ml_probability"] = probability
-    threshold = float(getattr(ml_filter, "approval_threshold", 0.6))
-    if probability < threshold:
-        result["reason"] = f"ML probability below {threshold:.2f}."
-        return result
-
     if not include_debate:
         consensus = evaluate_ensemble_consensus(
             technical_score=float(scored.get("opportunity_score", 0.0)),
             candidate_direction=scored.get("candidate_direction", "NO_TRADE"),
-            ml_probability=probability,
-            ml_threshold=threshold,
+            ml_probability=None,
             macd_hist=features.get("macd_hist"),
             bb_pct_b=features.get("bb_pct_b"),
         )
         result["ensemble"] = consensus
         result["decision"] = "TRADE" if consensus["approved"] else "NO_TRADE"
         result["reason"] = (
-            "Passed technical and ML filters."
+            "Passed technical and quantitative filters."
             if consensus["approved"]
             else "; ".join(consensus["reasons"]) or "Ensemble quorum not met."
         )
         return result
 
-    analysis = ai_debate_engine.analyze_event(
+    analysis = analyze_catalyst_deterministic(
         {"headline": "NO_CATALYST", "symbol": scored.get("symbol")},
-        {**scored, "ml_threshold": threshold},
-        ml_probability=probability,
+        scored,
     )
     consensus = evaluate_ensemble_consensus(
         technical_score=float(scored.get("opportunity_score", 0.0)),
         candidate_direction=scored.get("candidate_direction", "NO_TRADE"),
-        ml_probability=probability,
-        ml_threshold=threshold,
+        ml_probability=None,
         debate_analysis=analysis,
         macd_hist=features.get("macd_hist"),
         bb_pct_b=features.get("bb_pct_b"),
     )
     result["analysis"] = analysis
     result["ensemble"] = consensus
-    result["decision"] = analysis.get("final_decision", "NO_TRADE") if consensus["approved"] else "NO_TRADE"
-    result["reason"] = analysis.get("bear_case", "AI arbiter rejected the setup.")
+    result["decision"] = "TRADE" if (consensus["approved"] and analysis.get("final_decision") != "NO_TRADE") else "NO_TRADE"
+    result["reason"] = analysis.get("bear_case", "Quantitative/risk filter withheld trade.")
     return result
 
 
@@ -293,18 +282,8 @@ def _daily_cache_features_fallback(symbol: str) -> Dict[str, Any]:
 
 
 def _optional_gemini_qa_answer(query: str, summary_payload: Dict[str, Any]) -> str | None:
-    """Optionally synthesize a grounded natural-language reply via Gemini primary or FreeModel fallback."""
-    import json
-
-    if not query.strip():
-        return None
-    prompt = (
-        "You are an institutional NSE/BSE trading analyst. Answer the user's question concisely in 3-5 bullet/short lines "
-        "using ONLY the exact verified JSON numbers below. Never invent prices or override NO_TRADE/risk limits.\n"
-        f"User question: {query}\n"
-        f"Verified telemetry: {json.dumps(summary_payload)}"
-    )
-    return ai_debate_engine.generate_text(prompt, temperature=0.15, max_output_tokens=240)
+    """Deprecated LLM wrapper removed; answers always use verified deterministic quant metrics."""
+    return None
 
 
 async def answer_stock_question(
@@ -315,13 +294,10 @@ async def answer_stock_question(
     capital: float = 50_000.0,
     use_llm: bool = True,
 ) -> Dict[str, Any]:
-    """Run all trained AI pillars and synthesize an exact, numbers-grounded answer for a user query."""
+    """Run swing quant, conformal, options regime, and news safety pillars for a symbol."""
     import asyncio
-    import pandas as pd
-    from intelligence import exit_engine
     from intelligence.event_radar import event_radar
     from intelligence.readiness import get_readiness_snapshot
-    from intelligence.stock_direction import get_candidate_status
     from intelligence.swing_alpha import get_swing_status, score_latest_swing_universe
     from services.providers.upstox_market_data import (
         INSTRUMENT_KEYS,
@@ -394,19 +370,10 @@ async def answer_stock_question(
     pred_15d_gross = float(swing_entry["predicted_15d_gross_pct"]) if swing_entry else None
     swing_rank = int(swing_entry["rank"]) if swing_entry else None
 
-    # Continuous raw ML probability + binary threshold vote from the GPU+CPU 6-model Tribunal
-    ml_threshold = float(getattr(ml_filter, "approval_threshold", 0.66))
     raw_ml_prob: float | None = None
-    if getattr(ml_filter, "is_loaded", False):
-        try:
-            probe_dir = 1.0 if (cand_dir == "LONG" or (pred_15d_net or 0.0) > 0.0) else (-1.0 if cand_dir == "SHORT" else 1.0)
-            probs = ml_filter.predict_batch(pd.DataFrame([{**scored_tech, "direction": probe_dir}]))
-            if len(probs):
-                raw_ml_prob = round(float(probs[0]), 4)
-        except Exception:
-            raw_ml_prob = None
+    ml_threshold = 0.0
 
-    # PyTorch TemporalAlphaPatchNet + Conformal Bounds + Online Fast-Learner
+    # PyTorch TemporalAlphaPatchNet + Conformal Bounds (OnlineLearner disabled by default)
     deep_entry: Dict[str, Any] = {}
     try:
         from intelligence.deep_quant_net import predict_deep_swing_for_universe
@@ -416,20 +383,7 @@ async def answer_stock_question(
     except Exception:
         deep_entry = {}
 
-    online_adj: Dict[str, Any] = {"adjustment_pct": 0.0, "size_multiplier": 1.0, "cooldown_veto": False, "veto_reason": None}
-    if "PYTEST_CURRENT_TEST" not in os.environ:
-        try:
-            from intelligence.online_learner import online_learner
-            from trading.bot_engine import SYMBOL_SECTORS
-
-            online_adj = online_learner.adjust_prediction(
-                symbol=resolved_sym,
-                sector=SYMBOL_SECTORS.get(resolved_sym, "OTHER"),
-                regime="high_volatility" if float(features.get("volatility", 1.5)) >= 2.2 else "trending",
-                features={**features, **deep_entry},
-            )
-        except Exception:
-            pass
+    online_adj: Dict[str, Any] = {"adjustment_pct": 0.0, "size_multiplier": 1.0, "cooldown_veto": False, "veto_reason": None, "disabled": True}
 
     from datetime import datetime, timedelta, timezone
 
@@ -449,7 +403,7 @@ async def answer_stock_question(
     else:
         live_hl = "NO_CATALYST"
         if "PYTEST_CURRENT_TEST" not in os.environ:
-            live_hl = await asyncio.to_thread(ai_debate_engine.fetch_live_news, resolved_sym)
+            live_hl = await asyncio.to_thread(fetch_live_news, resolved_sym)
         ev = {
             "headline": live_hl,
             "symbol": resolved_sym,
@@ -463,28 +417,13 @@ async def answer_stock_question(
         "deep_pred_15d_pct": deep_entry.get("deep_pred_15d_pct"),
         "conformal_low_90_pct": deep_entry.get("conformal_low_90_pct"),
         "conformal_high_90_pct": deep_entry.get("conformal_high_90_pct"),
-        "ml_threshold": ml_threshold,
     }
-    if use_llm and "PYTEST_CURRENT_TEST" not in os.environ:
-        debate = await asyncio.to_thread(
-            ai_debate_engine.analyze_event,
-            ev,
-            debate_ctx,
-            ml_probability=float(raw_ml_prob or 0.5),
-            allow_llm_without_headline=True,
-        )
-    else:
-        debate = await asyncio.to_thread(
-            ai_debate_engine.analyze_event,
-            ev,
-            debate_ctx,
-            ml_probability=float(raw_ml_prob or 0.5),
-        )
+    debate = analyze_catalyst_deterministic(ev, debate_ctx)
     hl_text = str(ev.get("headline") or "")
     has_material_news = bool(
         hl_text != "NO_CATALYST"
         and (
-            ai_debate_engine._hard_veto_reason(hl_text) is not None
+            hard_veto_reason(hl_text) is not None
             or debate.get("is_material", False)
             or debate.get("final_decision") == "TRADE"
         )
@@ -493,9 +432,8 @@ async def answer_stock_question(
 
     readiness = get_readiness_snapshot()
     swing_status = get_swing_status()
-    daily_status = get_candidate_status()
 
-    # Primary horizon & ensemble check: favor validated 15-day CNC Swing if qualified LONG alpha > 0, else Intraday
+    # Primary swing decision: qualified LONG swing alpha after full rupee costs and safety gates
     swing_qualified_long = bool(
         readiness.get("swing_oos_ready")
         and swing_entry is not None
@@ -512,8 +450,7 @@ async def answer_stock_question(
     consensus = evaluate_ensemble_consensus(
         technical_score=eval_tech_score,
         candidate_direction=eval_dir,
-        ml_probability=raw_ml_prob if (cand_dir in ("LONG", "SHORT") and readiness.get("intraday_oos_ready")) else None,
-        ml_threshold=ml_threshold,
+        ml_probability=None,
         debate_analysis=active_debate,
         quant_net_return_pct=pred_15d_net,
         macd_hist=features.get("macd_hist"),
@@ -522,27 +459,13 @@ async def answer_stock_question(
 
     if swing_qualified_long and consensus["approved"] and eval_dir == "LONG":
         action = "BUY"
-        strategy_label = "15-Day Swing CNC + PyTorch Conformal Blend (OOS Validated 8/8)"
-        stop_loss = round(ltp * 0.92, 2) if ltp > 0 else 0.0
+        strategy_label = "CNC Delivery Swing Ensemble + PyTorch Conformal Blend"
+        stop_loss = round(ltp * 0.925, 2) if ltp > 0 else 0.0
         target_gain_pct = max(2.0, float(pred_15d_gross or 2.0))
         target_price = round(ltp * (1.0 + target_gain_pct / 100.0), 2) if ltp > 0 else 0.0
         budget = float(swing_rec["suggested_budget_inr"]) if swing_rec else round(capital * (50.0 / 5.0 / 3.0) / 100.0, 2)
-        budget *= float(online_adj.get("size_multiplier", 1.0))
-        qty = max(1, int(budget / ltp)) if (ltp > 0 and ltp <= capital * 0.10) else (int(budget / ltp) if ltp > 0 else 0)
-        holding_horizon = "15 NSE trading sessions (trailing lock +0.5% activated at +6.0%)"
-    elif consensus["approved"] and cand_dir in ("LONG", "SHORT") and readiness.get("intraday_oos_ready") and not bool(online_adj.get("cooldown_veto", False)):
-        action = "BUY" if cand_dir == "LONG" else "SELL"
-        strategy_label = "Intraday 30m Momentum"
-        exits = exit_engine.compute_exits(
-            entry_price=ltp,
-            atr14=float(features.get("atr14") or ltp * 0.015),
-            direction=cand_dir,
-            ema_trend_aligned=(float(features.get("ema9", 0)) > float(features.get("ema21", 0))) if cand_dir == "LONG" else (float(features.get("ema9", 0)) < float(features.get("ema21", 0))),
-        )
-        stop_loss = round(float(exits["stop_loss"]), 2)
-        target_price = round(float(exits["take_profit"]), 2)
-        qty = max(1, int((capital * 0.05) / ltp)) if (ltp > 0 and ltp <= capital * 0.10) else 0
-        holding_horizon = "Intraday (auto square-off at 15:15 IST)"
+        qty = max(1, int(budget / ltp)) if (ltp > 0 and ltp <= capital * 0.15) else (int(budget / ltp) if ltp > 0 else 0)
+        holding_horizon = "CNC Swing horizon (trailing lock +2.2% activated at +5.5%, stop -7.5%)"
     else:
         action = "NO_TRADE"
         strategy_label = "Abstain / Wait for Higher Edge"
@@ -550,7 +473,7 @@ async def answer_stock_question(
         stop_loss = round(max(0.0, ltp - 1.5 * atr), 2) if ltp > 0 else 0.0
         target_price = round(ltp + 2.5 * atr, 2) if ltp > 0 else 0.0
         qty = 0
-        holding_horizon = "Wait for 4-pillar alignment / stronger positive 15d alpha"
+        holding_horizon = "Wait for OOS gate approval & positive net-of-cost Swing alpha"
 
     risk_per_share = abs(ltp - stop_loss) if ltp > 0 and stop_loss > 0 else 0.0
     reward_per_share = abs(target_price - ltp) if ltp > 0 and target_price > 0 else 0.0
@@ -566,7 +489,6 @@ async def answer_stock_question(
         "holding_horizon": holding_horizon,
     }
 
-    # BossAgent + Phase 4A Microstructure + Phase 1 Options Regime unified synthesis
     boss_eval: Dict[str, Any] = {}
     _run_full_boss = "PYTEST_CURRENT_TEST" not in os.environ
     if not _run_full_boss:
@@ -597,18 +519,13 @@ async def answer_stock_question(
     else:
         try:
             from intelligence.boss_agent import fuse_specialist_signals
-            from intelligence.feature_store import live_feature_store
-            from intelligence.microstructure_agent import microstructure_agent
             from trading.bot_engine import engine as _eng_ref
 
-            m_feat = live_feature_store.get_feature_dict(resolved_sym) or features
-            m_seq = live_feature_store.get_features(resolved_sym)
-            m_out = microstructure_agent.predict(m_feat, sequence_df=m_seq if not m_seq.empty else None)
             opt_cached = getattr(_eng_ref, "_latest_market_regime", None) or {}
             swing_u = max(-1.0, min(1.0, float(pred_15d_net or 0.0) / 4.0))
             boss_eval = {
                 "fusion": fuse_specialist_signals(
-                    micro_score=float(m_out.get("micro_score", 0.0)),
+                    micro_score=0.0,
                     trend_score=swing_u,
                     news_score=0.0,
                     options_score=float(opt_cached.get("options_score", 0.0) or 0.0),
@@ -616,12 +533,6 @@ async def answer_stock_question(
                     confidence=0.72,
                 ),
                 "specialists": {
-                    "microstructure": {
-                        "score": float(m_out.get("micro_score", 0.0)),
-                        "signal": m_out.get("signal", "HOLD"),
-                        "confidence": float(m_out.get("confidence", 0.0)),
-                        "model_loaded": bool(m_out.get("model_loaded", False)),
-                    },
                     "options_regime": {
                         "score": float(opt_cached.get("options_score", 0.0) or 0.0),
                         "vix_regime": opt_cached.get("vix_regime", "UNKNOWN"),
@@ -637,8 +548,6 @@ async def answer_stock_question(
     boss_specialists = boss_eval.get("specialists") or {}
 
     swing_str = f"+{pred_15d_net:.2f}% net (#{swing_rank}/{len(all_ranked)})" if swing_entry else "unranked"
-    ml_str = f"{raw_ml_prob * 100:.1f}% (threshold {ml_threshold * 100:.0f}%)" if raw_ml_prob is not None else "N/A"
-    boss_micro = boss_specialists.get("microstructure") or {}
     boss_opt = boss_specialists.get("options_regime") or {}
     boss_line = ""
     if boss_fusion:
@@ -646,8 +555,6 @@ async def answer_stock_question(
             f" | BossAgent: {boss_fusion.get('decision', 'HOLD')} "
             f"(score {float(boss_fusion.get('final_score', 0.0)):+.3f}, conf {float(boss_fusion.get('confidence', 0.0))*100:.0f}%)"
         )
-        if boss_micro:
-            boss_line += f" | Micro30m: {boss_micro.get('signal', 'HOLD')} ({float(boss_micro.get('score', 0.0)):+.2f})"
         if boss_opt.get("india_vix") is not None:
             boss_line += f" | VIX {float(boss_opt['india_vix']):.2f} ({boss_opt.get('vix_regime', 'NORMAL')})"
 
@@ -656,45 +563,12 @@ async def answer_stock_question(
         f"Reference Price Rs.{ltp:.2f} | Entry Rs.{levels['entry_price_inr']:.2f} | "
         f"Stop-Loss Rs.{levels['stop_loss_inr']:.2f} | Target Rs.{levels['target_price_inr']:.2f} "
         f"(R:R {rr_ratio:.2f}x, Qty {qty}, Est Capital Rs.{levels['suggested_capital_inr']:.2f}). "
-        f"15d Swing Forecast: {swing_str} | Intraday ML Tribunal: {ml_str} | "
+        f"Swing Forecast: {swing_str} | "
         f"RSI14={float(features.get('rsi', 50)):.1f}, MACD Hist={float(features.get('macd_hist', 0)):+.2f}, BB %B={float(features.get('bb_pct_b', 0.5)):.2f}"
         f"{boss_line}."
     )
     if auto_selected and top_picks:
         deterministic_answer = f"[Top Swing Pick Selected] {deterministic_answer}"
-
-    compact_context = {
-        "symbol": resolved_sym,
-        "exchange": ex_u,
-        "verdict": action,
-        "strategy": strategy_label,
-        "levels": levels,
-        "swing_rank": swing_rank,
-        "swing_universe_count": len(all_ranked),
-        "predicted_15d_net_pct": pred_15d_net,
-        "ml_probability": raw_ml_prob,
-        "ml_threshold": ml_threshold,
-        "rsi": round(float(features.get("rsi", 50.0)), 2),
-        "macd_hist": round(float(features.get("macd_hist", 0.0)), 3),
-        "bb_pct_b": round(float(features.get("bb_pct_b", 0.5)), 3),
-        "nifty_above_sma200": swing_scored.get("nifty_above_sma200"),
-        "deep_quant_pytorch": deep_entry or None,
-        "microstructure_30m": boss_micro or None,
-        "options_regime": boss_opt or None,
-        "boss_consensus": boss_fusion or None,
-        "online_learning": online_adj,
-        "ensemble": consensus,
-        "news_headline": ev.get("headline", "NO_CATALYST"),
-        "top_3_swing": [
-            {"symbol": r["symbol"], "rank": r["rank"], "predicted_15d_net_pct": r["predicted_15d_net_pct"], "last_close": r["last_close"]}
-            for r in top_picks[:3]
-        ],
-    }
-    gemini_reply = (
-        await asyncio.to_thread(_optional_gemini_qa_answer, query, compact_context)
-        if use_llm
-        else None
-    )
 
     return {
         "query": query,
@@ -704,9 +578,9 @@ async def answer_stock_question(
         "instrument_keys": {"nse": nse_key, "bse": bse_key},
         "verdict": action,
         "strategy": strategy_label,
-        "exact_answer": gemini_reply or deterministic_answer,
+        "exact_answer": deterministic_answer,
         "structured_summary": deterministic_answer,
-        "answer_source": "gemini_grounded" if gemini_reply else "deterministic_quant_oracle",
+        "answer_source": "deterministic_quant_oracle",
         "levels": levels,
         "technicals": {
             "ltp": round(ltp, 2),
@@ -740,19 +614,9 @@ async def answer_stock_question(
                 "nifty_above_sma200": swing_scored.get("nifty_above_sma200"),
                 "nifty_above_sma50": swing_scored.get("nifty_above_sma50"),
             },
-            "intraday_ml": {
-                "oos_ready": bool(readiness.get("intraday_oos_ready")),
-                "raw_probability": raw_ml_prob,
-                "approval_threshold": ml_threshold,
-                "approved": bool(raw_ml_prob is not None and raw_ml_prob >= ml_threshold),
-                "models_loaded": sorted(ml_filter.models.keys()) if getattr(ml_filter, "models", None) else [],
-            },
-            "daily_direction": daily_status,
             "deep_quant_pytorch": deep_entry or None,
-            "microstructure_30m": boss_micro or None,
             "options_regime": boss_opt or None,
             "boss_consensus": boss_fusion or None,
-            "online_learning": online_adj,
             "news_debate": {
                 "headline": ev.get("headline", "NO_CATALYST"),
                 "decision": debate.get("final_decision"),
