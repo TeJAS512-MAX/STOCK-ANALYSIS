@@ -20,8 +20,10 @@ _SIGNALS_LOCK = asyncio.Lock()
 _SIGNALS_CACHE: dict[str, object] = {"ts": 0.0, "payload": None}
 _SWING_LOCK = asyncio.Lock()
 _SWING_CACHE: dict[float, tuple[float, dict]] = {}
-_SIGNALS_TTL_SECONDS = 20.0
-_SWING_TTL_SECONDS = 45.0
+_SIGNALS_TTL_SECONDS = 5.0
+_SWING_TTL_SECONDS = 8.0
+_BG_DAILY_REFRESH_LOCK = asyncio.Lock()
+_BG_DAILY_REFRESH_TS = 0.0
 
 # Instruments the AI watches — must match upstox_market_data.INSTRUMENT_KEYS
 WATCHLIST = ['RELIANCE', 'INFY', 'TCS', 'SBIN', 'ETERNAL', 'ITC', 'ICICIBANK', 'WIPRO']
@@ -223,6 +225,31 @@ async def list_signals():
                 except Exception:
                     logger.debug("Swing/DeepQuant enrichment skipped in signals scan")
 
+            scan_symbols = list(WATCHLIST)
+            if use_cache:
+                dynamic_syms: list[str] = []
+                try:
+                    from trading.bot_engine import engine as _eng_sig
+                    if _eng_sig.broker is not None:
+                        held = await _eng_sig.broker.get_positions()
+                        for pos in held:
+                            s = str(pos.get("symbol") or "").strip().upper()
+                            if s:
+                                dynamic_syms.append(s)
+                except Exception:
+                    pass
+                for item in sorted(swing_lookup.values(), key=lambda x: int(x.get("rank") or 999))[:4]:
+                    s = str(item.get("symbol") or "").strip().upper()
+                    if s:
+                        dynamic_syms.append(s)
+                seen_sym = set(scan_symbols)
+                for s in dynamic_syms:
+                    if s not in seen_sym:
+                        seen_sym.add(s)
+                        scan_symbols.append(s)
+                    if len(scan_symbols) >= 14:
+                        break
+
             tasks = [
                 _analyze_symbol(
                     sym,
@@ -236,7 +263,7 @@ async def list_signals():
                     if market_candles is not None
                     else _analyze_symbol(sym)
                 )
-                for sym in WATCHLIST
+                for sym in scan_symbols
             ]
             results = await asyncio.gather(*tasks, return_exceptions=True)
             signals = [r for r in results if isinstance(r, dict)]
@@ -270,11 +297,43 @@ async def list_signals():
             }
 
 
+def _overlay_live_quotes_on_swing(
+    rows: list[dict],
+    quote_map: dict[str, dict],
+    capital: float,
+    *,
+    recalc_qty: bool = False,
+) -> bool:
+    """Update ranked swing rows or recommendations in-place with real-time Upstox LTP."""
+    any_updated = False
+    for item in rows:
+        sym_u = str(item.get("symbol") or "").upper()
+        q = quote_map.get(sym_u)
+        if not q or float(q.get("ltp") or 0.0) <= 0.0:
+            continue
+        ltp = round(float(q["ltp"]), 2)
+        ref_close = float(q.get("close") or q.get("open") or item.get("last_close") or 0.0)
+        item["live_ltp"] = ltp
+        item["last_close"] = ltp
+        item["live_change_pct"] = round(((ltp / ref_close) - 1.0) * 100.0, 2) if ref_close > 0 else 0.0
+        item["quote_timestamp"] = q.get("timestamp")
+        if recalc_qty:
+            budget = float(item.get("suggested_budget_inr") or 0.0)
+            if budget > 0 and ltp > 0:
+                qty = int(budget / ltp)
+                if qty == 0 and ltp <= capital * 0.10:
+                    qty = 1
+                item["suggested_qty"] = qty
+        any_updated = True
+    return any_updated
+
+
 @router.get("/swing", summary="Top 15-day CNC delivery swing alpha picks", dependencies=[Depends(require_api_access("read:signals"))])
 async def list_swing_signals():
-    """Return latest ranked 15-trading-day CNC delivery opportunities and OOS readiness status."""
-    from intelligence.swing_alpha import get_swing_status, score_latest_swing_universe
-    from services.providers.upstox_market_data import INSTRUMENT_KEYS
+    """Return latest ranked 15-trading-day CNC delivery opportunities overlaid with real-time Upstox quotes."""
+    global _BG_DAILY_REFRESH_TS
+    from intelligence.swing_alpha import get_swing_status, refresh_daily_cache_from_upstox, score_latest_swing_universe
+    from services.providers.upstox_market_data import INSTRUMENT_KEYS, get_live_quotes_batch, get_market_data_token
 
     capital = await _active_paper_capital()
     use_cache = "PYTEST_CURRENT_TEST" not in os.environ
@@ -288,8 +347,45 @@ async def list_swing_signals():
             return cached[1]
 
         scored = await asyncio.to_thread(score_latest_swing_universe, capital=capital)
+        ranked = [dict(row) for row in (scored.get("all_ranked") or [])]
+        recs = [dict(row) for row in (scored.get("recommendations") or [])]
+        live_synced_at: str | None = None
+
+        if use_cache and ranked and get_market_data_token():
+            if int(scored.get("stale_days") or 0) > 0 and (monotonic() - _BG_DAILY_REFRESH_TS) > 600.0:
+                _BG_DAILY_REFRESH_TS = monotonic()
+
+                async def _bg_daily_sync() -> None:
+                    if _BG_DAILY_REFRESH_LOCK.locked():
+                        return
+                    async with _BG_DAILY_REFRESH_LOCK:
+                        try:
+                            res = await refresh_daily_cache_from_upstox(days_back=15)
+                            if res.get("updated_symbols", 0) > 0:
+                                _SWING_CACHE.clear()
+                                _SIGNALS_CACHE.update({"ts": 0.0, "payload": None})
+                        except Exception:
+                            pass
+
+                asyncio.create_task(_bg_daily_sync())
+
+            try:
+                ranked_syms = [str(r.get("symbol") or "").upper() for r in ranked if r.get("symbol")]
+                quote_map = await asyncio.wait_for(get_live_quotes_batch(ranked_syms), timeout=4.0)
+                if quote_map:
+                    updated_ranked = _overlay_live_quotes_on_swing(ranked, quote_map, capital, recalc_qty=False)
+                    _overlay_live_quotes_on_swing(recs, quote_map, capital, recalc_qty=True)
+                    if updated_ranked:
+                        live_synced_at = datetime.now(ZoneInfo("Asia/Kolkata")).isoformat()
+            except Exception:
+                pass
+
         payload = {
             **scored,
+            "all_ranked": ranked,
+            "recommendations": recs,
+            "data_source": "Upstox Real-Time NSE + Swing Alpha" if live_synced_at else scored.get("data_source"),
+            "quotes_synced_at": live_synced_at,
             "universe_symbols": sorted(INSTRUMENT_KEYS.keys()),
             "swing_model": get_swing_status(),
         }

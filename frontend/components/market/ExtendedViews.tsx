@@ -70,8 +70,8 @@ export function MarketOverviewView({
         />
         <StatCard
           label="Registered Master"
-          value={`${swing?.universe_symbols?.length ?? 67} NSE`}
-          sub={`${intradaySignals.length} live 30m probes · as of ${swing?.as_of?.slice(0, 10) || '--'}`}
+          value={`${swing?.universe_symbols?.length ?? '--'} NSE`}
+          sub={`${intradaySignals.length} live probes · ${swing?.quotes_synced_at ? 'Live NSE Quotes' : `as of ${swing?.as_of?.slice(0, 10) || '--'}`}`}
         />
       </div>
 
@@ -135,7 +135,14 @@ export function MarketOverviewView({
                   <td className="py-2 px-4 text-text-muted">#{r.rank}</td>
                   <td className="py-2 px-4 font-bold text-slate-900 hover:text-blue-700">{r.symbol}</td>
                   <td className="py-2 px-4 text-text-secondary">{r.sector}</td>
-                  <td className="py-2 px-4 text-right tabular-nums">₹{Number(r.last_close).toFixed(2)}</td>
+                  <td className="py-2 px-4 text-right tabular-nums">
+                    <div>₹{Number(r.last_close).toFixed(2)}</div>
+                    {r.live_change_pct != null && (
+                      <div className={clsx('text-[10px]', Number(r.live_change_pct) >= 0 ? 'text-emerald-600' : 'text-rose-600')}>
+                        {Number(r.live_change_pct) >= 0 ? '+' : ''}{Number(r.live_change_pct).toFixed(2)}%
+                      </div>
+                    )}
+                  </td>
                   <td className="py-1.5 px-4">
                     <Sparkline
                       values={r.sparkline_15d}
@@ -284,13 +291,17 @@ export function CompanyIntelView({
   selectedSymbol?: string
   onQuickTrade?: (sym: string) => void
 } = {}) {
-  const { data: swing } = useSWR(`${API_BASE}/api/v1/signals/swing`, fetcher, { refreshInterval: 20000 })
-  const { data: posData } = useSWR(`${API_BASE}/api/v1/portfolio/positions`, fetcher, { refreshInterval: 5000 })
-  const symbols: string[] = swing?.universe_symbols || ['TECHM', 'RELIANCE', 'TCS', 'COALINDIA', 'WIPRO', 'ADANIPORTS', 'NESTLEIND']
-  const [selected, setSelected] = useState(selectedSymbol || 'TECHM')
+  const { data: swing } = useSWR(`${API_BASE}/api/v1/signals/swing`, fetcher, { refreshInterval: 10000 })
+  const { data: posData } = useSWR(`${API_BASE}/api/v1/portfolio/positions`, fetcher, { refreshInterval: 4000 })
+  const symbols: string[] = useMemo(() => swing?.universe_symbols || [], [swing?.universe_symbols])
+  const [selected, setSelected] = useState(selectedSymbol || '')
   useEffect(() => {
-    if (selectedSymbol) setSelected(selectedSymbol)
-  }, [selectedSymbol])
+    if (selectedSymbol) {
+      setSelected(selectedSymbol)
+    } else if (!selected && symbols.length > 0) {
+      setSelected(symbols[0])
+    }
+  }, [selectedSymbol, selected, symbols])
   const { data: quote, isValidating: loadingQuote, error: quoteErr } = useSWR(
     selected ? `${API_BASE}/api/v1/signals/quote/${encodeURIComponent(selected)}` : null,
     fetcher,
@@ -975,10 +986,17 @@ export function TradeJournalView() {
 
 export function DataQualityView() {
   const { data: tok } = useSWR(`${API_BASE}/api/v1/token/status`, fetcher, { refreshInterval: 5000 })
-  const { data: swing } = useSWR(`${API_BASE}/api/v1/signals/swing`, fetcher, { refreshInterval: 15000 })
-  const [probeSym, setProbeSym] = useState('RELIANCE')
+  const { data: swing } = useSWR(`${API_BASE}/api/v1/signals/swing`, fetcher, { refreshInterval: 10000 })
+  const [probeSym, setProbeSym] = useState('')
   const [probeResult, setProbeResult] = useState<any>(null)
   const [probing, setProbing] = useState(false)
+
+  useEffect(() => {
+    if (!probeSym) {
+      const firstSym = swing?.all_ranked?.[0]?.symbol || swing?.universe_symbols?.[0]
+      if (firstSym) setProbeSym(String(firstSym).toUpperCase())
+    }
+  }, [probeSym, swing])
 
   const runLiveProbe = async () => {
     setProbing(true)

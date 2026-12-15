@@ -1550,17 +1550,6 @@ export function LivePositions() {
   )
 }
 
-export function PlaceholderView({ title, desc }: { title: string, desc?: string }) {
-  return (
-    <div className="card p-8 flex flex-col items-center justify-center h-[500px] text-text-muted gap-3">
-      <Activity size={36} className="opacity-40 text-blue-500" />
-      <p className="text-sm font-semibold tracking-wide text-text-primary uppercase">{title}</p>
-      {desc && <p className="text-xs">{desc}</p>}
-      <div className="mt-4 px-3 py-1 border border-terminal-border rounded text-[10px] font-mono">Module in Development</div>
-    </div>
-  )
-}
-
 export function AITerminalView() {
   const { data, isValidating } = useSWR(`${API_BASE}/api/v1/bot/journal`, fetcher, { refreshInterval: 5000 })
   const journal = data?.journal || []

@@ -71,7 +71,7 @@ export function QuickOrderModal({
   onClose: () => void
   onOrderFilled: (msg: string) => void
 }) {
-  const [sym, setSym] = useState(symbol || 'TECHM')
+  const [sym, setSym] = useState(symbol || symbols[0] || '')
   const [side, setSide] = useState<'BUY' | 'SELL'>('BUY')
   const [qty, setQty] = useState(1)
   const [quote, setQuote] = useState<number | null>(null)
@@ -79,6 +79,13 @@ export function QuickOrderModal({
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
+    if (!sym && symbols.length > 0) {
+      setSym(symbols[0])
+    }
+  }, [sym, symbols])
+
+  useEffect(() => {
+    if (!sym) return
     let alive = true
     setQuote(null)
     setError(null)

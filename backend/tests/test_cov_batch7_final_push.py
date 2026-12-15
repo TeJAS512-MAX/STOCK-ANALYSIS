@@ -338,7 +338,9 @@ async def test_signals_microstructure_persistence_ingestion_and_main(tmp_path, m
         monkeypatch.setattr(sa_mod, "score_latest_swing_universe", lambda capital=50000.0: {"all_ranked": [{"symbol": "TCS", "predicted_15d_net_pct": 1.8, "rank": 1}]})
         monkeypatch.setattr(dq_mod, "predict_deep_swing_for_universe", lambda: {"TCS": {"deep_pred_15d_pct": 1.5, "conformal_low_90_pct": 0.0, "conformal_high_90_pct": 3.0}})
         monkeypatch.setattr(sa_mod, "get_swing_status", lambda: {"swing_oos_ready": True})
+        from trading.paper_broker import PaperBroker
         monkeypatch.setattr(sig_mod, "WATCHLIST", ["TCS"])
+        monkeypatch.setattr(be_mod.engine, "broker", PaperBroker(initial_capital=50_000.0, state_path=None))
         monkeypatch.setattr(sig_mod, "_analyze_symbol", lambda *a, **kw: asyncio.sleep(0, result={"symbol": "TCS", "confidence": 85.0, "signal": "BUY"}))
         res1 = await sig_mod.list_signals()
         res2 = await sig_mod.list_signals()

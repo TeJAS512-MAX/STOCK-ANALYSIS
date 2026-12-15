@@ -19,7 +19,7 @@ from typing import AsyncGenerator
 from dotenv import load_dotenv, find_dotenv
 load_dotenv(find_dotenv())
 
-from fastapi import FastAPI
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 from core.config import get_settings
@@ -54,6 +54,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     MongoDBManager.get_client()
 
     warmup_task = None
+    live_stream_task = None
     nightly_scheduler_task = None
     if "PYTEST_CURRENT_TEST" not in os.environ:
         async def _warm_quant_caches() -> None:
@@ -82,9 +83,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 try:
                     from api.routes.signals import list_signals
                     from intelligence.options_regime_agent import fetch_live_options_regime
+                    from intelligence.rss_ingester import ingest_public_news
 
-                    _, regime_snap = await asyncio.wait_for(
-                        asyncio.gather(list_signals(), fetch_live_options_regime(), return_exceptions=True),
+                    _, regime_snap, _ = await asyncio.wait_for(
+                        asyncio.gather(
+                            list_signals(),
+                            fetch_live_options_regime(),
+                            ingest_public_news(),
+                            return_exceptions=True,
+                        ),
                         timeout=14.0,
                     )
                     if isinstance(regime_snap, dict) and regime_snap.get("status"):
@@ -133,12 +140,30 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     logger.warning("Nightly MetaAgent check skipped: %s", exc)
                 await asyncio.sleep(300)
 
+        async def _live_market_stream_loop() -> None:
+            """Continuously ingest real-time Upstox quotes into LiveFeed & PaperBroker MTM."""
+            from datetime import datetime, timezone
+            from services.ingestion import sync_live_ticks_once
+            from trading.bot_engine import _is_nse_swing_session_open
+
+            await asyncio.sleep(3.0)
+            while True:
+                try:
+                    await sync_live_ticks_once()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.debug("Live tick poll cycle skipped: %s", exc)
+                in_session = _is_nse_swing_session_open(datetime.now(timezone.utc))
+                await asyncio.sleep(6 if in_session else 25)
+
         warmup_task = asyncio.create_task(_warm_quant_caches())
+        live_stream_task = asyncio.create_task(_live_market_stream_loop())
         nightly_scheduler_task = asyncio.create_task(_nightly_meta_scheduler())
 
     yield  # Application is running
 
-    for bg_task in (warmup_task, nightly_scheduler_task):
+    for bg_task in (warmup_task, live_stream_task, nightly_scheduler_task):
         if bg_task is not None and not bg_task.done():
             bg_task.cancel()
     try:
@@ -199,3 +224,66 @@ if _get_settings().feature_sme_finance:
     from api.routes import agents as agents_route
 app.include_router(agents_route.router, prefix="/api/v1/agents", tags=["AI Agents"])
 app.include_router(finance.router, prefix="/api/v1/finance", tags=["SME Finance"])
+
+
+async def _build_ws_telemetry_snapshot() -> dict:
+    """Assemble the live telemetry payload broadcast over /ws/live."""
+    from datetime import datetime, timezone
+    from services.ingestion import live_feed
+    from trading.bot_engine import _is_nse_swing_session_open, engine
+
+    account = {}
+    positions = []
+    try:
+        broker = await engine._ensure_broker()
+        account = await broker.get_account()
+        positions = await broker.get_positions()
+    except Exception:
+        pass
+    with live_feed._lock:
+        ticks_snap = dict(live_feed.last_ticks)
+        ticks_count = live_feed.ticks_ingested
+        last_poll_at = live_feed.last_poll_at
+
+    return {
+        "type": "live_tick",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "market_open_ist": _is_nse_swing_session_open(datetime.now(timezone.utc)),
+        "ticks_ingested": ticks_count,
+        "last_poll_at": last_poll_at,
+        "ticks": ticks_snap,
+        "portfolio": account,
+        "positions": positions,
+        "bot": {
+            "is_running": engine.is_running,
+            "cycle_count": engine.cycle_count,
+            "auto_strategy": engine.auto_strategy,
+            "last_cycle_at": engine.last_cycle_at,
+        },
+    }
+
+
+@app.websocket("/ws/live")
+async def live_telemetry_websocket(websocket: WebSocket):
+    """Push real-time ticks, portfolio equity/P&L, and bot telemetry over WebSocket."""
+    import asyncio
+
+    if settings.api_auth_enabled or settings.is_production:
+        key_hdr = (websocket.headers.get("x-api-key") or websocket.query_params.get("api_key") or "").strip()
+        auth_hdr = (websocket.headers.get("authorization") or "").strip()
+        if not key_hdr and not auth_hdr:
+            await websocket.close(code=1008)
+            return
+
+    await websocket.accept()
+    try:
+        while True:
+            await websocket.send_json(await _build_ws_telemetry_snapshot())
+            await asyncio.sleep(3.0)
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        try:
+            await websocket.close()
+        except Exception:
+            pass

@@ -1,29 +1,53 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import useSWR from 'swr'
 import { Activity, BrainCircuit, Gauge, ShieldAlert } from 'lucide-react'
 import { API_BASE } from '@/lib/config'
 import { fetcher } from '@/components/market/MarketViews'
 
-const QUICK_SYMBOLS = ['RELIANCE', 'TCS', 'HDFCBANK', 'INFY', 'ICICIBANK']
-
 export default function SpecialistsTelemetryStrip({
-  selectedSymbol = 'RELIANCE',
+  selectedSymbol = '',
   onQuickTrade,
 }: {
   selectedSymbol?: string
   onQuickTrade?: (symbol: string) => void
 }) {
-  const [bossSymbol, setBossSymbol] = useState<string>(selectedSymbol || 'RELIANCE')
   const { data: specialists } = useSWR(`${API_BASE}/api/v1/agents/specialists`, fetcher, {
-    refreshInterval: 30000,
+    refreshInterval: 15000,
     revalidateOnFocus: false,
   })
+  const { data: swingData } = useSWR(`${API_BASE}/api/v1/signals/swing`, fetcher, {
+    refreshInterval: 15000,
+    revalidateOnFocus: false,
+  })
+  const { data: posData } = useSWR(`${API_BASE}/api/v1/portfolio/positions`, fetcher, {
+    refreshInterval: 8000,
+    revalidateOnFocus: false,
+  })
+
+  const chipSymbols = useMemo(() => {
+    const dynamicPool = [
+      selectedSymbol,
+      ...((posData?.positions || []).map((p: any) => p?.symbol) as string[]),
+      ...((swingData?.all_ranked || []).slice(0, 6).map((r: any) => r?.symbol) as string[]),
+    ]
+      .filter(Boolean)
+      .map((s) => String(s).trim().toUpperCase())
+    return Array.from(new Set(dynamicPool)).slice(0, 5)
+  }, [selectedSymbol, posData, swingData])
+
+  const [bossSymbol, setBossSymbol] = useState<string>(selectedSymbol || '')
+  useEffect(() => {
+    if (!bossSymbol && chipSymbols.length > 0) {
+      setBossSymbol(chipSymbols[0])
+    }
+  }, [bossSymbol, chipSymbols])
+
   const { data: bossData, isValidating: bossLoading } = useSWR(
     bossSymbol ? `${API_BASE}/api/v1/agents/boss/${encodeURIComponent(bossSymbol)}` : null,
     fetcher,
-    { refreshInterval: 45000, revalidateOnFocus: false }
+    { refreshInterval: 20000, revalidateOnFocus: false }
   )
 
   const regime = specialists?.market_regime || {}
@@ -45,10 +69,6 @@ export default function SpecialistsTelemetryStrip({
       : decision === 'SELL'
         ? 'bg-rose-50 text-rose-700 border-rose-200'
         : 'bg-slate-100 text-slate-700 border-slate-200'
-
-  const chipSymbols = Array.from(
-    new Set([String(selectedSymbol || 'RELIANCE').toUpperCase(), ...QUICK_SYMBOLS])
-  ).slice(0, 5)
 
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">

@@ -248,11 +248,10 @@ class LiveFeed:
                 out.append(self.on_tick(t))
             return out
 
-        import asyncio
-        from services.providers.upstox_market_data import get_live_quote
+        from services.providers.upstox_market_data import get_live_quotes_batch
 
-        quotes = await asyncio.gather(*(get_live_quote(s) for s in symbols), return_exceptions=True)
-        for q in quotes:
+        quote_map = await get_live_quotes_batch(symbols)
+        for q in quote_map.values():
             if isinstance(q, dict) and float(q.get("ltp") or 0.0) > 0:
                 out.append(self.on_tick(q))
         return out
@@ -291,3 +290,33 @@ class LiveFeed:
 
 
 live_feed = LiveFeed(mock=False)
+
+
+async def sync_live_ticks_once(symbols: List[str] | None = None) -> list[dict[str, Any]]:
+    """Poll active portfolio holdings + watchlist into LiveFeed and update PaperBroker MTM."""
+    from services.providers.upstox_market_data import get_market_data_token
+    from trading.bot_engine import engine
+
+    if not get_market_data_token():
+        return []
+
+    poll_syms = list(symbols or ())
+    if not poll_syms:
+        from api.routes.signals import WATCHLIST
+
+        poll_syms = list(WATCHLIST)
+    if engine.broker is not None:
+        positions = await engine.broker.get_positions()
+        for pos in positions:
+            sym = str(pos.get("symbol") or "").strip().upper()
+            if sym and sym not in poll_syms:
+                poll_syms.append(sym)
+
+    ticks = await live_feed.poll_symbols(poll_syms)
+    if engine.broker is not None and ticks:
+        for tick in ticks:
+            sym = str(tick.get("symbol") or "").upper()
+            ltp = float(tick.get("ltp") or 0.0)
+            if sym and ltp > 0 and hasattr(engine.broker, "update_price"):
+                engine.broker.update_price(sym, ltp)
+    return ticks

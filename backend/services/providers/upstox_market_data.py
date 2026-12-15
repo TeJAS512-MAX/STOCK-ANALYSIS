@@ -150,9 +150,9 @@ def get_market_data_token() -> str:
 _HTTP_CLIENTS: Dict[int, httpx.AsyncClient] = {}
 _LIVE_QUOTE_CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
 _CANDLE_CACHE: Dict[tuple[str, str, int], tuple[float, List[Dict[str, Any]]]] = {}
-_QUOTE_TTL_SECONDS = 4.0
-_INTRADAY_CANDLE_TTL_SECONDS = 12.0
-_DAILY_CANDLE_TTL_SECONDS = 45.0
+_QUOTE_TTL_SECONDS = 3.0
+_INTRADAY_CANDLE_TTL_SECONDS = 8.0
+_DAILY_CANDLE_TTL_SECONDS = 30.0
 
 
 def clear_market_data_caches() -> None:
@@ -413,49 +413,24 @@ def _is_jwt_expired(token: str) -> bool:
         return False
 
 
-async def get_live_quote(symbol: str) -> Dict[str, Any]:
-    """
-    Fetch the latest live market quote for a symbol via Upstox Market Quote API.
-    Returns LTP, OHLC, volume, circuit limits.
-    """
-    instrument_key = INSTRUMENT_KEYS.get(symbol.upper())
-    if not instrument_key:
-        raise ValueError(f"Unknown symbol: {symbol}")
-
-    sym_u = symbol.upper()
-    use_cache = "PYTEST_CURRENT_TEST" not in os.environ
-    if use_cache:
-        q_hit = _LIVE_QUOTE_CACHE.get(sym_u)
-        if q_hit is not None and (time.monotonic() - q_hit[0]) < _QUOTE_TTL_SECONDS:
-            return dict(q_hit[1])
-
-    url = f"{UPSTOX_BASE}/market-quote/quotes"
-    params = {"instrument_key": instrument_key}
+def _quote_auth_headers() -> Dict[str, str]:
+    """Select active Upstox access token when valid, otherwise fall back to market-data token."""
     live_token = os.environ.get("UPSTOX_ACCESS_TOKEN", "").strip()
     if live_token and not _is_jwt_expired(live_token):
-        headers = {
+        return {
             "Authorization": f"Bearer {live_token}",
             "Accept": "application/json",
             "Content-Type": "application/json",
         }
-    else:
-        headers = _get_headers()
+    return _get_headers()
 
-    async with _upstox_client(timeout=8.0) as client:
-        response = await client.get(url, headers=headers, params=params)
-        if response.status_code == 401 and os.environ.get("UPSTOX_ANALYTICS_TOKEN", "").strip():
-            fallback_headers = _get_headers()
-            if fallback_headers.get("Authorization") != headers.get("Authorization"):
-                response = await client.get(url, headers=fallback_headers, params=params)
-        response.raise_for_status()
-        data = response.json()
 
-    data_map = data.get("data", {}) or {}
-    quote_data = (
-        data_map.get(instrument_key)
-        or data_map.get(f"NSE_EQ:{sym_u}")
-        or (next((v for v in data_map.values() if isinstance(v, dict)), {}))
-    )
+def _normalize_upstox_quote(
+    symbol: str,
+    instrument_key: str,
+    quote_data: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Normalize an Upstox V2 market-quote payload into a uniform dict with L2 imbalance."""
     ohlc = quote_data.get("ohlc", {}) or {}
     ltp_val = quote_data.get("last_price")
     if not ltp_val:
@@ -473,7 +448,7 @@ async def get_live_quote(symbol: str) -> Dict[str, Any]:
     imb_total = bid_qty + ask_qty
     ob_imbalance = round(max(-1.0, min(1.0, (bid_qty - ask_qty) / imb_total)), 6) if imb_total > 0 else 0.0
 
-    out = {
+    return {
         "symbol":               symbol,
         "instrument_key":       instrument_key,
         "ltp":                  float(ltp_val or 0.0),
@@ -493,11 +468,130 @@ async def get_live_quote(symbol: str) -> Dict[str, Any]:
         "timestamp":            datetime.now(timezone.utc).isoformat(),
         "source":               "Upstox Official API (Real-time NSE)",
     }
+
+
+async def get_live_quote(symbol: str) -> Dict[str, Any]:
+    """
+    Fetch the latest live market quote for a symbol via Upstox Market Quote API.
+    Returns LTP, OHLC, volume, circuit limits.
+    """
+    instrument_key = INSTRUMENT_KEYS.get(symbol.upper())
+    if not instrument_key:
+        raise ValueError(f"Unknown symbol: {symbol}")
+
+    sym_u = symbol.upper()
+    use_cache = "PYTEST_CURRENT_TEST" not in os.environ
+    if use_cache:
+        q_hit = _LIVE_QUOTE_CACHE.get(sym_u)
+        if q_hit is not None and (time.monotonic() - q_hit[0]) < _QUOTE_TTL_SECONDS:
+            return dict(q_hit[1])
+
+    url = f"{UPSTOX_BASE}/market-quote/quotes"
+    params = {"instrument_key": instrument_key}
+    headers = _quote_auth_headers()
+
+    async with _upstox_client(timeout=8.0) as client:
+        response = await client.get(url, headers=headers, params=params)
+        if response.status_code == 401 and os.environ.get("UPSTOX_ANALYTICS_TOKEN", "").strip():
+            fallback_headers = _get_headers()
+            if fallback_headers.get("Authorization") != headers.get("Authorization"):
+                response = await client.get(url, headers=fallback_headers, params=params)
+        response.raise_for_status()
+        data = response.json()
+
+    data_map = data.get("data", {}) or {}
+    quote_data = (
+        data_map.get(instrument_key)
+        or data_map.get(f"NSE_EQ:{sym_u}")
+        or (next((v for v in data_map.values() if isinstance(v, dict)), {}))
+    )
+    out = _normalize_upstox_quote(symbol, instrument_key, quote_data)
     if use_cache:
         if len(_LIVE_QUOTE_CACHE) > 256:
             _LIVE_QUOTE_CACHE.clear()
         _LIVE_QUOTE_CACHE[sym_u] = (time.monotonic(), dict(out))
     return out
+
+
+async def get_live_quotes_batch(symbols: List[str]) -> Dict[str, Dict[str, Any]]:
+    """
+    Fetch real-time Upstox quotes for many NSE symbols in batches of 50 per HTTP request.
+    Falls back to cached/per-symbol quotes cleanly when inside tests or partial errors occur.
+    """
+    import asyncio
+
+    results: Dict[str, Dict[str, Any]] = {}
+    unique_syms: List[str] = []
+    seen: set[str] = set()
+    for raw in symbols:
+        sym_u = str(raw or "").strip().upper()
+        if sym_u and sym_u not in seen and sym_u in INSTRUMENT_KEYS:
+            seen.add(sym_u)
+            unique_syms.append(sym_u)
+
+    if not unique_syms:
+        return results
+
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        fetched = await asyncio.gather(*(get_live_quote(s) for s in unique_syms), return_exceptions=True)
+        for sym_u, q in zip(unique_syms, fetched):
+            if isinstance(q, dict) and float(q.get("ltp") or 0.0) > 0:
+                results[sym_u] = q
+        return results
+
+    now_mono = time.monotonic()
+    to_fetch: List[str] = []
+    for sym_u in unique_syms:
+        q_hit = _LIVE_QUOTE_CACHE.get(sym_u)
+        if q_hit is not None and (now_mono - q_hit[0]) < _QUOTE_TTL_SECONDS:
+            results[sym_u] = dict(q_hit[1])
+        else:
+            to_fetch.append(sym_u)
+
+    if not to_fetch:
+        return results
+
+    headers = _quote_auth_headers()
+    url = f"{UPSTOX_BASE}/market-quote/quotes"
+    key_to_sym = {INSTRUMENT_KEYS[s]: s for s in to_fetch}
+    alt_to_sym = {f"NSE_EQ:{s}": s for s in to_fetch}
+
+    async def _fetch_chunk(chunk_syms: List[str]) -> None:
+        params = {"instrument_key": ",".join(INSTRUMENT_KEYS[s] for s in chunk_syms)}
+        async with _upstox_client(timeout=10.0) as client:
+            response = await client.get(url, headers=headers, params=params)
+            if response.status_code == 401 and os.environ.get("UPSTOX_ANALYTICS_TOKEN", "").strip():
+                fallback_headers = _get_headers()
+                if fallback_headers.get("Authorization") != headers.get("Authorization"):
+                    response = await client.get(url, headers=fallback_headers, params=params)
+            response.raise_for_status()
+            payload = response.json()
+
+        data_map = payload.get("data", {}) or {}
+        now_write = time.monotonic()
+        if len(_LIVE_QUOTE_CACHE) > 256:
+            _LIVE_QUOTE_CACHE.clear()
+        for k, qd in data_map.items():
+            if not isinstance(qd, dict):
+                continue
+            token = str(qd.get("instrument_token") or k)
+            sym_u = key_to_sym.get(token) or key_to_sym.get(k) or alt_to_sym.get(k)
+            if not sym_u:
+                continue
+            out = _normalize_upstox_quote(sym_u, INSTRUMENT_KEYS[sym_u], qd)
+            results[sym_u] = out
+            _LIVE_QUOTE_CACHE[sym_u] = (now_write, dict(out))
+
+    chunks = [to_fetch[i : i + 50] for i in range(0, len(to_fetch), 50)]
+    await asyncio.gather(*(_fetch_chunk(ch) for ch in chunks), return_exceptions=True)
+
+    missing = [s for s in to_fetch if s not in results]
+    if missing and len(missing) <= 10:
+        singles = await asyncio.gather(*(get_live_quote(s) for s in missing), return_exceptions=True)
+        for s, q in zip(missing, singles):
+            if isinstance(q, dict) and float(q.get("ltp") or 0.0) > 0:
+                results[s] = q
+    return results
 
 
 def compute_frac_diff(close: Any, d: float = 0.5, window: int = 10) -> Any:

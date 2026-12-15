@@ -324,6 +324,7 @@ async def answer_stock_question(
     from intelligence.stock_direction import get_candidate_status
     from intelligence.swing_alpha import get_swing_status, score_latest_swing_universe
     from services.providers.upstox_market_data import (
+        INSTRUMENT_KEYS,
         compute_features,
         get_exchange_instrument_key,
         get_live_quote,
@@ -345,7 +346,12 @@ async def answer_stock_question(
             resolved_sym = str(all_ranked[0]["symbol"]).upper()
             auto_selected = True
         else:
-            resolved_sym = "RELIANCE"
+            fallback_syms = sorted(s for s in INSTRUMENT_KEYS if s != "ZOMATO")
+            resolved_sym = (
+                "RELIANCE"
+                if "RELIANCE" in INSTRUMENT_KEYS
+                else (fallback_syms[0] if fallback_syms else "RELIANCE")
+            )
             auto_selected = True
 
     nse_key = get_exchange_instrument_key(resolved_sym, "NSE")
@@ -361,8 +367,16 @@ async def answer_stock_question(
         features = await compute_features(resolved_sym, interval="30m")
         feature_source = features.get("source", "Upstox 30m Live")
     except Exception:
-        features = _daily_cache_features_fallback(resolved_sym)
-        feature_source = features.get("source", "10Y Daily Cache Fallback")
+        if "PYTEST_CURRENT_TEST" not in os.environ:
+            try:
+                features = await compute_features(resolved_sym, interval="1D")
+                feature_source = features.get("source", "Upstox 1D Live")
+            except Exception:
+                features = _daily_cache_features_fallback(resolved_sym)
+                feature_source = features.get("source", "10Y Daily Cache Fallback")
+        else:
+            features = _daily_cache_features_fallback(resolved_sym)
+            feature_source = features.get("source", "10Y Daily Cache Fallback")
 
     ltp = float(quote.get("ltp") or features.get("ltp") or 0.0)
     if ltp <= 0.0:

@@ -1,4 +1,4 @@
-"""
+r"""
 Unified single-command launcher for Market Intelligence AI (Backend + Frontend).
 
 Starts FastAPI (backend) and Next.js (frontend) together in one process group,

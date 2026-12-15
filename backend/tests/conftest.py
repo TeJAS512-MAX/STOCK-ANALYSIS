@@ -37,3 +37,23 @@ async def client() -> AsyncGenerator[AsyncClient, None]:
         base_url="http://test",
     ) as ac:
         yield ac
+
+
+@pytest.fixture(autouse=True)
+def _reset_singleton_cooldowns():
+    """Prevent singleton LLM rate-limit cooldowns from leaking across tests."""
+    yield
+    try:
+        from intelligence.ai_debate import ai_debate_engine
+
+        ai_debate_engine._gemini_cooldown_until = 0.0
+        ai_debate_engine._freemodel_cooldown_until = 0.0
+    except Exception:
+        pass
+    try:
+        from api.routes import signals as sig_mod
+
+        sig_mod._SIGNALS_CACHE.update({"ts": 0.0, "payload": None})
+        sig_mod._SWING_CACHE.clear()
+    except Exception:
+        pass

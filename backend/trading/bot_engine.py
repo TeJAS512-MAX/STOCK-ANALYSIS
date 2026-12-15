@@ -191,6 +191,7 @@ class AITradingEngine:
         self.cycle_count = 0
         self.last_cycle_at: Optional[str] = None
         self._last_cache_refresh: float = 0.0
+        self._last_news_sync: float = 0.0
         self._last_offhours_log: float = 0.0
         self._latest_quote_ts: Dict[str, Any] = {}
         self.enforce_cnc_cost_hurdle: bool = "PYTEST_CURRENT_TEST" not in os.environ
@@ -569,14 +570,49 @@ class AITradingEngine:
                 self.task = None
 
     async def _mark_positions_to_live(self, broker, instruments: Dict[str, str]) -> Dict[str, float]:
-        """Refresh open positions with live Upstox LTPs and return {SYMBOL: ltp} map."""
+        """Refresh open positions with live Upstox LTPs and publish ticks to LiveFeed."""
         quotes: Dict[str, float] = {}
         positions = await broker.get_positions()
+        if not positions:
+            return quotes
+
+        pos_pairs: list[tuple[str, str]] = []
         for pos in positions:
             raw_ticker = pos.get("ticker", pos.get("symbol", ""))
             sym = str(pos.get("symbol") or raw_ticker.split("|")[-1]).upper()
-            if sym not in instruments:
-                continue
+            if sym in instruments:
+                pos_pairs.append((raw_ticker, sym))
+
+        if not pos_pairs:
+            return quotes
+
+        if "PYTEST_CURRENT_TEST" not in os.environ:
+            try:
+                from services.ingestion import live_feed
+                from services.providers.upstox_market_data import get_live_quotes_batch
+
+                batch = await get_live_quotes_batch([sym for _, sym in pos_pairs])
+                for raw_ticker, sym in pos_pairs:
+                    q = batch.get(sym)
+                    if not q:
+                        continue
+                    ltp = float(q.get("ltp") or 0.0)
+                    if ltp > 0:
+                        quotes[sym] = ltp
+                        if q.get("timestamp"):
+                            self._latest_quote_ts[sym] = q.get("timestamp")
+                        if hasattr(broker, "update_price"):
+                            broker.update_price(raw_ticker, ltp)
+                        try:
+                            live_feed.on_tick(q)
+                        except Exception:
+                            pass
+                if quotes:
+                    return quotes
+            except Exception:
+                pass
+
+        for raw_ticker, sym in pos_pairs:
             try:
                 q = await get_live_quote(sym)
                 ltp = float(q.get("ltp") or 0.0)
@@ -1632,6 +1668,15 @@ class AITradingEngine:
                 )
             except Exception:
                 pass
+            now_mono = asyncio.get_running_loop().time()
+            if (now_mono - self._last_news_sync) > 900.0:
+                self._last_news_sync = now_mono
+                try:
+                    from intelligence.rss_ingester import ingest_public_news
+
+                    await asyncio.wait_for(ingest_public_news(), timeout=8.0)
+                except Exception:
+                    pass
         now_utc_cycle = datetime.now(timezone.utc)
         if (
             self.auto_strategy != "swing_cnc"
@@ -1684,7 +1729,7 @@ class AITradingEngine:
                         if self.auto_strategy == "swing_cnc"
                         else _is_nse_intraday_open(now_utc)
                     )
-                    sleep_s = (60 if in_session else 300) if self.auto_strategy == "swing_cnc" else (30 if in_session else 180)
+                    sleep_s = 15 if in_session else 60
                     await asyncio.sleep(sleep_s)
                 except asyncio.CancelledError:
                     raise

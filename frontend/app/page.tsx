@@ -11,7 +11,7 @@ import {
 import clsx from 'clsx'
 import useSWR, { mutate } from 'swr'
 import ExecutiveDeck from '@/components/finance/ExecutiveDeck'
-import { API_BASE } from '@/lib/config'
+import { API_BASE, WS_BASE } from '@/lib/config'
 import {
   fetcher, pnlBg,
   SystemStatus, Signal,
@@ -51,13 +51,15 @@ const QUICK_NAV_ITEMS = [
 export default function DashboardPage() {
   const [activePage, setActivePage] = useState('dashboard')
   const [isMounted, setIsMounted] = useState(false)
-  const [selectedSymbol, setSelectedSymbol] = useState('TECHM')
+  const [selectedSymbol, setSelectedSymbol] = useState('')
   const [quickTradeSymbol, setQuickTradeSymbol] = useState<string | null>(null)
   const [cmdOpen, setCmdOpen] = useState(false)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
+  const [wsLive, setWsLive] = useState(false)
+  const [lastTickAt, setLastTickAt] = useState<string | null>(null)
   
-  // Poll live signals every 12s (aligned with backend cache so polls never overlap)
-  const { data, isValidating } = useSWR(`${API_BASE}/api/v1/signals`, fetcher, { refreshInterval: 12000 })
+  // Poll live signals every 8s (backed by real-time WebSocket stream)
+  const { data, isValidating } = useSWR(`${API_BASE}/api/v1/signals`, fetcher, { refreshInterval: 8000 })
   const liveSignals = data?.signals || []
   
   useEffect(() => {
@@ -95,12 +97,78 @@ export default function DashboardPage() {
   const pnlBars = historyData?.trades || []
   
   // Fetch Engine Status, Positions, Token Status & Verified Readiness / Swing Top-5
-  const { data: engineStatus, mutate: mutateEngineStatus } = useSWR(`${API_BASE}/api/v1/bot/status`, fetcher, { refreshInterval: 2000 })
+  const { data: engineStatus, mutate: mutateEngineStatus } = useSWR(`${API_BASE}/api/v1/bot/status`, fetcher, { refreshInterval: 4000 })
   const { data: agentsData, mutate: mutateAgents } = useSWR(`${API_BASE}/api/v1/agents`, fetcher, { refreshInterval: 5000 })
   const { data: readiness } = useSWR(`${API_BASE}/api/v1/bot/readiness`, fetcher, { refreshInterval: 15000 })
-  const { data: swingData } = useSWR(`${API_BASE}/api/v1/signals/swing`, fetcher, { refreshInterval: 15000 })
-  const { data: posData, mutate: mutatePositions } = useSWR(`${API_BASE}/api/v1/portfolio/positions`, fetcher, { refreshInterval: 5000 })
+  const { data: swingData } = useSWR(`${API_BASE}/api/v1/signals/swing`, fetcher, { refreshInterval: 10000 })
+  const { data: posData, mutate: mutatePositions } = useSWR(`${API_BASE}/api/v1/portfolio/positions`, fetcher, { refreshInterval: 4000 })
   const { data: tokenStatus, mutate: mutateTokenStatus } = useSWR(`${API_BASE}/api/v1/token/status`, fetcher, { refreshInterval: 10000 })
+
+  useEffect(() => {
+    if (selectedSymbol) return
+    const liveDefault =
+      swingData?.all_ranked?.[0]?.symbol ||
+      swingData?.universe_symbols?.[0] ||
+      posData?.positions?.[0]?.symbol
+    if (liveDefault) setSelectedSymbol(String(liveDefault).toUpperCase())
+  }, [selectedSymbol, swingData, posData])
+
+  // Real-time WebSocket stream for instant portfolio, MTM, and bot updates
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof WebSocket === 'undefined') return
+    let active = true
+    let ws: WebSocket | null = null
+    let retryTimer: ReturnType<typeof setTimeout> | null = null
+
+    const connect = () => {
+      if (!active) return
+      try {
+        ws = new WebSocket(`${WS_BASE}/ws/live`)
+        ws.onopen = () => {
+          if (active) setWsLive(true)
+        }
+        ws.onmessage = (evt) => {
+          if (!active) return
+          try {
+            const msg = JSON.parse(evt.data)
+            if (msg?.type !== 'live_tick') return
+            if (msg.timestamp) setLastTickAt(String(msg.timestamp))
+            if (msg.portfolio && Object.keys(msg.portfolio).length > 0) {
+              mutatePortfolio(msg.portfolio, false)
+            }
+            if (Array.isArray(msg.positions)) {
+              mutatePositions({ positions: msg.positions }, false)
+            }
+            if (msg.bot) {
+              mutateEngineStatus(
+                (prev: any) => (prev ? { ...prev, ...msg.bot } : msg.bot),
+                false
+              )
+            }
+          } catch {
+            // ignore malformed WS frame
+          }
+        }
+        ws.onclose = () => {
+          if (!active) return
+          setWsLive(false)
+          retryTimer = setTimeout(connect, 4000)
+        }
+        ws.onerror = () => {
+          ws?.close()
+        }
+      } catch {
+        setWsLive(false)
+      }
+    }
+
+    connect()
+    return () => {
+      active = false
+      if (retryTimer) clearTimeout(retryTimer)
+      ws?.close()
+    }
+  }, [mutatePortfolio, mutatePositions, mutateEngineStatus])
 
   // Auto-capture Upstox OAuth ?code=... callback when redirected back to this app
   useEffect(() => {
@@ -214,8 +282,18 @@ export default function DashboardPage() {
                   {systemStatus.live_trading_enabled ? 'Live Execution' : 'Paper Mode · NSE'}
                 </span>
               </div>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Direct Upstox NSE quotes · Updated {isMounted ? new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : '--:--'} IST
+              <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-2">
+                <span>
+                  {wsLive ? 'Real-Time Stream · Upstox NSE' : 'Direct Upstox NSE quotes'} · Updated{' '}
+                  {isMounted
+                    ? new Date(lastTickAt || swingData?.quotes_synced_at || Date.now()).toLocaleTimeString('en-IN', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit',
+                      })
+                    : '--:--:--'}{' '}
+                  IST
+                </span>
               </p>
             </div>
 
@@ -250,8 +328,16 @@ export default function DashboardPage() {
 
               <button
                 type="button"
-                onClick={() => setQuickTradeSymbol(selectedSymbol)}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors"
+                onClick={() =>
+                  setQuickTradeSymbol(
+                    selectedSymbol ||
+                      swingData?.all_ranked?.[0]?.symbol ||
+                      swingData?.universe_symbols?.[0] ||
+                      ''
+                  )
+                }
+                disabled={!(selectedSymbol || swingData?.universe_symbols?.length)}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white transition-colors"
               >
                 New Paper Order
               </button>
@@ -423,7 +509,14 @@ export default function DashboardPage() {
                                     width={76}
                                   />
                                 </td>
-                                <td className="px-5 py-3 font-medium text-slate-900 tabular-nums">₹{Number(r.last_close).toFixed(2)}</td>
+                                <td className="px-5 py-3 font-medium text-slate-900 tabular-nums">
+                                  <div>₹{Number(r.last_close).toFixed(2)}</div>
+                                  {r.live_change_pct != null && (
+                                    <div className={clsx('text-[10px]', Number(r.live_change_pct) >= 0 ? 'text-emerald-600' : 'text-rose-600')}>
+                                      {Number(r.live_change_pct) >= 0 ? '+' : ''}{Number(r.live_change_pct).toFixed(2)}% live
+                                    </div>
+                                  )}
+                                </td>
                                 <td className="px-5 py-3">
                                   <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/80 tabular-nums">
                                     +{r.predicted_15d_net_pct}%
@@ -680,7 +773,7 @@ export default function DashboardPage() {
       {quickTradeSymbol && (
         <QuickOrderModal
           symbol={quickTradeSymbol}
-          symbols={swingData?.universe_symbols || ['TECHM', 'RELIANCE', 'TCS', 'COALINDIA', 'WIPRO', 'ADANIPORTS', 'NESTLEIND']}
+          symbols={swingData?.universe_symbols || []}
           cash={portfolio.cash}
           onClose={() => setQuickTradeSymbol(null)}
           onOrderFilled={handleOrderFilled}
@@ -689,7 +782,7 @@ export default function DashboardPage() {
 
       {cmdOpen && (
         <CommandPaletteModal
-          symbols={swingData?.universe_symbols || ['TECHM', 'RELIANCE', 'TCS', 'COALINDIA', 'WIPRO', 'ADANIPORTS', 'NESTLEIND']}
+          symbols={swingData?.universe_symbols || []}
           navItems={QUICK_NAV_ITEMS}
           onSelectPage={setActivePage}
           onSelectSymbol={handleInspectSymbol}
