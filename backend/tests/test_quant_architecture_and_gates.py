@@ -465,3 +465,121 @@ def test_universe_decoupled_and_experiment_config_logs(monkeypatch, tmp_path):
     assert log_file.is_file()
     parsed = json.loads(log_file.read_text(encoding="utf-8").strip())
     assert parsed["config"]["sizing_mode"] == "hrp"
+
+
+def test_no_lookahead_future_perturbation_invariant():
+    """Perturbing OHLCV bars after cutoff date must leave all features at or before cutoff identical."""
+    syms = ["RELIANCE", "TCS", "INFY", "HDFCBANK", "ITC"]
+    base_data = {"NIFTY50": _make_ohlcv_bars(280, 24000.0, seed=101)}
+    for i, sym in enumerate(syms):
+        base_data[sym] = _make_ohlcv_bars(280, 500.0 + i * 100.0, seed=200 + i)
+
+    perturbed_data = {}
+    cutoff_idx = 250
+    for sym, bars in base_data.items():
+        copied = [dict(b) for b in bars]
+        for b in copied[cutoff_idx + 1:]:
+            b["open"] = round(b["open"] * 3.0, 2)
+            b["high"] = round(b["high"] * 3.2, 2)
+            b["low"] = round(b["low"] * 2.8, 2)
+            b["close"] = round(b["close"] * 3.0, 2)
+            b["volume"] = int(b["volume"] * 5)
+        perturbed_data[sym] = copied
+
+    cutoff_dt = pd.to_datetime(base_data["NIFTY50"][cutoff_idx]["timestamp"], utc=True).tz_convert("Asia/Kolkata").normalize()
+    p1 = build_swing_panel(base_data, include_targets=False)
+    p2 = build_swing_panel(perturbed_data, include_targets=False)
+    s1 = p1[p1["dt"] <= cutoff_dt].sort_values(["dt", "symbol"]).reset_index(drop=True)
+    s2 = p2[p2["dt"] <= cutoff_dt].sort_values(["dt", "symbol"]).reset_index(drop=True)
+
+    assert len(s1) == len(s2) and not s1.empty
+    for col in [*SWING_FEATURE_COLUMNS, "mom_12_1_cs_z", "ret_20_cs_z"]:
+        a = s1[col].to_numpy(dtype=float)
+        b = s2[col].to_numpy(dtype=float)
+        np.testing.assert_allclose(a, b, rtol=1e-12, atol=1e-12, equal_nan=True)
+
+
+def test_continuous_volatility_targeting_scales_smoothly():
+    """Exposure must scale continuously down with higher volatility and zero out in bear/extreme regimes."""
+    from intelligence.swing_alpha import _regime_allocation_pct
+
+    low_v = _regime_allocation_pct(1.0, 14.0, max_allocation_pct=50.0, target_ann_vol_pct=16.0)
+    mid_v = _regime_allocation_pct(1.0, 20.0, max_allocation_pct=50.0, target_ann_vol_pct=16.0)
+    high_v = _regime_allocation_pct(1.0, 26.0, max_allocation_pct=50.0, target_ann_vol_pct=16.0)
+    assert low_v == pytest.approx(50.0, abs=0.01)
+    assert low_v > mid_v > high_v > 0.0
+    assert _regime_allocation_pct(0.0, 14.0, max_allocation_pct=50.0) == 0.0
+    assert _regime_allocation_pct(1.0, 31.0, max_allocation_pct=50.0) == 0.0
+
+
+def test_validated_parquet_loader_and_roundtrip(tmp_path):
+    """Single data layer loader must read validated Parquet snapshots and fall back safely."""
+    from services.parquet_store import load_validated_daily_universe, save_versioned_parquet_snapshot
+
+    bars = {"NIFTY50": _make_ohlcv_bars(40, 24000.0, seed=1), "INFY": _make_ohlcv_bars(40, 1500.0, seed=2)}
+    manifest = save_versioned_parquet_snapshot(bars, interval="daily", parquet_root=tmp_path)
+    assert manifest["symbols_written"] == 2
+    assert manifest["quality_audit"]["passed"] is True
+
+    loaded, meta = load_validated_daily_universe(interval="daily", parquet_root=tmp_path)
+    assert meta["source"] == "parquet_snapshot"
+    assert set(loaded.keys()) == {"NIFTY50", "INFY"}
+    assert len(loaded["INFY"]) == 40
+
+
+def test_event_log_append_and_replay(tmp_path):
+    """Replayable append-only event log must persist and filter signal, fill, and exit events."""
+    from trading.event_log import record_event_sync, replay_events
+
+    log_file = tmp_path / "events.jsonl"
+    record_event_sync("SIGNAL_GENERATED", {"count": 2}, source="signal_service", log_path=log_file)
+    record_event_sync("ORDER_FILLED", {"qty": 3, "price": 1500.0}, symbol="INFY", source="execution_service", log_path=log_file)
+    record_event_sync("POSITION_CLOSED", {"pnl": 250.0}, symbol="TCS", source="execution_service", log_path=log_file)
+
+    all_evts = replay_events(log_path=log_file)
+    assert len(all_evts) == 3
+    infy_fills = replay_events(event_type="ORDER_FILLED", symbol="INFY", log_path=log_file)
+    assert len(infy_fills) == 1
+    assert infy_fills[0]["payload"]["qty"] == 3
+
+
+def test_signal_service_decoupled_and_readiness_pytorch_optional(monkeypatch, tmp_path):
+    """Signal service produces target portfolios with zero execution coupling, and PyTorch does not block live gates."""
+    from intelligence.readiness import evaluate_system_readiness
+    from services.signal_service import generate_daily_target_portfolio
+
+    monkeypatch.setattr(
+        "services.signal_service.score_latest_swing_universe",
+        lambda **kw: {
+            "status": "ok",
+            "as_of": "2026-12-19",
+            "data_source": "parquet_snapshot",
+            "vol_targeted_allocation_pct": 40.0,
+            "sizing_mode": "hrp",
+            "fallback_instrument": "NIFTYBEES",
+            "recommendations": [{"symbol": "INFY", "suggested_budget_inr": 10000.0, "suggested_qty": 6}],
+            "skipped_cost_hurdle": [],
+            "skipped_risk_veto": [],
+            "skipped_liquidity": [],
+            "skipped_unaffordable": [],
+        },
+    )
+    tp = generate_daily_target_portfolio(capital=50_000.0, log_event=False)
+    assert tp["service"] == "signal_service"
+    assert tp["invested_target_inr"] == 10000.0
+    assert tp["idle_fallback_inr"] == 40000.0
+    assert tp["sizing_mode"] == "hrp"
+
+    # PyTorch failing holdout must remain advisory (not in blocking_reasons)
+    monkeypatch.setattr(
+        "intelligence.readiness.get_swing_status",
+        lambda: {"swing_oos_ready": True, "summary": {"deflated_sharpe_ratio": 0.4, "dsr_probability": 0.7}, "blind_holdout": {"mean_daily_spearman_ic": 0.04}},
+    )
+    monkeypatch.setattr(
+        "intelligence.readiness.get_deep_quant_status",
+        lambda: {"passed_blind_holdout": False, "blind_holdout": {"mean_daily_spearman_ic": 0.01}},
+    )
+    monkeypatch.setattr("intelligence.readiness.READINESS_REPORT_PATH", tmp_path / "rd.json")
+    rd = evaluate_system_readiness(save_report=False)
+    assert "deep_quant_blind_holdout_validated" not in rd["blocking_reasons"]
+    assert rd["deep_quant_adds_oos_value"] is False

@@ -793,13 +793,28 @@ class AITradingEngine:
                         dp_paid = float(sell_res.get("dp_charge") or 0.0)
                         if "PYTEST_CURRENT_TEST" not in os.environ:
                             try:
+                                from intelligence.champion_challenger import record_shadow_comparison
                                 from intelligence.swing.reporting import compute_trade_attribution
+                                from trading.event_log import record_event
                                 from trading.forward_ledger import resolve_forward_entry
 
                                 f_id = tpos.get("forward_entry_id") or (self._entry_contexts.get(sym) or {}).get("forward_entry_id")
+                                entry_nifty = float(tpos.get("entry_nifty_close") or (self._entry_contexts.get(sym) or {}).get("entry_nifty_close") or 0.0)
+                                nifty_ret_pct = 0.0
+                                if entry_nifty > 0:
+                                    try:
+                                        nq = await get_live_quote("NIFTY50")
+                                        n_ltp = float(nq.get("ltp") or 0.0)
+                                        if n_ltp > 0:
+                                            nifty_ret_pct = (n_ltp / entry_nifty - 1.0) * 100.0
+                                    except Exception:
+                                        pass
+                                sec_rel_20 = tpos.get("entry_sector_rel_20d")
+                                sec_ret_pct = (nifty_ret_pct + float(sec_rel_20)) if sec_rel_20 is not None else None
                                 attr = compute_trade_attribution(
                                     trade_return_pct=pnl_pct,
-                                    nifty_return_pct=0.0,
+                                    nifty_return_pct=nifty_ret_pct,
+                                    sector_return_pct=sec_ret_pct,
                                 )
                                 if f_id:
                                     resolve_forward_entry(
@@ -811,6 +826,30 @@ class AITradingEngine:
                                         exit_reason=reason,
                                         attribution=attr,
                                     )
+                                chal_pred = tpos.get("challenger_pred_pct") or (self._entry_contexts.get(sym) or {}).get("challenger_pred_pct")
+                                chal_hurdle = float(tpos.get("challenger_hurdle_pct") or 0.5)
+                                if chal_pred is not None:
+                                    # Real forward shadow PnL: realized if Challenger cleared hurdle, else 0 (cash)
+                                    chal_shadow_pnl = realized if float(chal_pred) >= chal_hurdle else 0.0
+                                    record_shadow_comparison(
+                                        symbol=sym,
+                                        champion_pnl_inr=realized,
+                                        challenger_pnl_inr=chal_shadow_pnl,
+                                    )
+                                await record_event(
+                                    "POSITION_CLOSED",
+                                    {
+                                        "qty": qty_to_sell,
+                                        "entry_price": entry_px,
+                                        "exit_price": ltp,
+                                        "pnl_inr": realized,
+                                        "pnl_pct": round(pnl_pct, 3),
+                                        "reason": reason,
+                                        "attribution": attr,
+                                    },
+                                    symbol=sym,
+                                    source="execution_service",
+                                )
                             except Exception:
                                 pass
                         summary["exited"].append({"symbol": sym, "qty": qty_to_sell, "price": ltp, "reason": reason, "pnl": realized, "fees": fees_paid, "dp_charge": dp_paid})
@@ -1257,8 +1296,24 @@ class AITradingEngine:
                 }
                 if "PYTEST_CURRENT_TEST" not in os.environ:
                     try:
+                        from intelligence.champion_challenger import CHALLENGER_MODEL_PATH
+                        from trading.event_log import record_event
                         from trading.forward_ledger import record_pre_outcome_entry
 
+                        entry_nifty_px = 0.0
+                        try:
+                            nq_in = await get_live_quote("NIFTY50")
+                            entry_nifty_px = float(nq_in.get("ltp") or 0.0)
+                        except Exception:
+                            pass
+
+                        chal_pred_pct: float | None = None
+                        if CHALLENGER_MODEL_PATH.is_file():
+                            from intelligence.champion_challenger import score_challenger_symbol
+
+                            chal_pred_pct = await asyncio.to_thread(score_challenger_symbol, sym)
+
+                        chal_hurdle_pct = float(est_cost.get("total_pct", 0.0)) + 0.25
                         fwd_entry = record_pre_outcome_entry(
                             symbol=sym,
                             sector=sector,
@@ -1270,7 +1325,29 @@ class AITradingEngine:
                             strategy="swing_cnc",
                         )
                         filled_rec["forward_entry_id"] = fwd_entry["entry_id"]
+                        filled_rec["entry_nifty_close"] = entry_nifty_px
+                        filled_rec["entry_sector_rel_20d"] = rec.get("sector_relative_20d_pct")
+                        filled_rec["challenger_pred_pct"] = chal_pred_pct
+                        filled_rec["challenger_hurdle_pct"] = chal_hurdle_pct
                         self._entry_contexts[sym]["forward_entry_id"] = fwd_entry["entry_id"]
+                        self._entry_contexts[sym]["entry_nifty_close"] = entry_nifty_px
+                        self._entry_contexts[sym]["challenger_pred_pct"] = chal_pred_pct
+
+                        await record_event(
+                            "ORDER_FILLED",
+                            {
+                                "side": "BUY",
+                                "qty": qty,
+                                "price": exec_price,
+                                "sector": sector,
+                                "predicted_gross_pct": pred_gross_pct,
+                                "entry_nifty_close": entry_nifty_px,
+                                "forward_entry_id": fwd_entry["entry_id"],
+                                "challenger_shadow_active": chal_pred_pct is not None,
+                            },
+                            symbol=sym,
+                            source="execution_service",
+                        )
                     except Exception:
                         pass
                 accepted_recs.append(filled_rec)

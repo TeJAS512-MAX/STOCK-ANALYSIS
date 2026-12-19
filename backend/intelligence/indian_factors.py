@@ -511,6 +511,7 @@ def fetch_market_context_flows(
 
     fii_net_cr: float | None = None
     dii_net_cr: float | None = None
+    india_vix: float | None = None
     flow_date: str | None = None
     sector_strength: dict[str, float] = {}
 
@@ -535,10 +536,12 @@ def fetch_market_context_flows(
         try:
             import yfinance as yf
 
-            tickers = ["^NSEI", *SECTOR_INDEX_TICKERS.values()]
+            tickers = ["^NSEI", "^INDIAVIX", *SECTOR_INDEX_TICKERS.values()]
             df = yf.download(tickers, period="4mo", interval="1d", progress=False, threads=False, auto_adjust=True)
             if df is not None and not df.empty:
                 close_df = df["Close"] if isinstance(df.columns, pd.MultiIndex) else df
+                if "^INDIAVIX" in close_df.columns and not close_df["^INDIAVIX"].dropna().empty:
+                    india_vix = round(float(close_df["^INDIAVIX"].dropna().iloc[-1]), 2)
                 if "^NSEI" in close_df.columns and len(close_df["^NSEI"].dropna()) >= 21:
                     nifty_s = close_df["^NSEI"].dropna()
                     nifty_20 = (float(nifty_s.iloc[-1]) / float(nifty_s.iloc[-21]) - 1.0) * 100.0
@@ -549,7 +552,16 @@ def fetch_market_context_flows(
                                 sec_20 = (float(sec_s.iloc[-1]) / float(sec_s.iloc[-21]) - 1.0) * 100.0
                                 sector_strength[sec_name] = round(sec_20 - nifty_20, 2)
         except Exception as exc:
-            logger.debug("Sector index strength download skipped: %s", exc)
+            logger.debug("Sector index strength / India VIX download skipped: %s", exc)
+
+    if india_vix is None:
+        india_vix = _f_or_none(cache.get("india_vix"))
+
+    vix_regime = (
+        "HIGH_STRESS" if (india_vix is not None and india_vix >= 24.0)
+        else ("ELEVATED" if (india_vix is not None and india_vix >= 18.0)
+              else ("NORMAL" if india_vix is not None else "UNKNOWN"))
+    )
 
     inst_net = (
         round(float(fii_net_cr or 0.0) + float(dii_net_cr or 0.0), 2)
@@ -561,10 +573,12 @@ def fetch_market_context_flows(
         "fii_net_cr": fii_net_cr if fii_net_cr is not None else cache.get("fii_net_cr"),
         "dii_net_cr": dii_net_cr if dii_net_cr is not None else cache.get("dii_net_cr"),
         "institutional_net_cr": inst_net if inst_net is not None else cache.get("institutional_net_cr"),
+        "india_vix": india_vix,
+        "india_vix_regime": vix_regime,
         "flow_date": flow_date or cache.get("flow_date"),
         "sector_relative_20d_pct": sector_strength or cache.get("sector_relative_20d_pct") or {},
     }
-    if allow_network and (fii_net_cr is not None or sector_strength):
+    if allow_network and (fii_net_cr is not None or india_vix is not None or sector_strength):
         _save_json_cache(MARKET_CONTEXT_CACHE_PATH, out)
     return out
 
@@ -599,6 +613,8 @@ def get_symbol_factor_profile(
         "sector_relative_20d_pct": sec_rel_20,
         "fii_net_cr": mkt.get("fii_net_cr"),
         "dii_net_cr": mkt.get("dii_net_cr"),
+        "india_vix": mkt.get("india_vix"),
+        "india_vix_regime": mkt.get("india_vix_regime", "UNKNOWN"),
         "entry_risk_veto": risk_veto,
         "entry_risk_reasons": risk_reasons,
     }
@@ -610,7 +626,7 @@ def refresh_indian_factors_batch(
     max_symbols: int = 12,
     allow_network: bool = True,
 ) -> dict[str, Any]:
-    """Refresh FII/DII market flows + sector strength and bounded symbol institutional factor caches."""
+    """Refresh FII/DII market flows + sector strength + India VIX and bounded symbol institutional factor caches."""
     mkt = fetch_market_context_flows(allow_network=allow_network)
     refreshed = 0
     vetoed_symbols: list[str] = []
@@ -631,5 +647,7 @@ def refresh_indian_factors_batch(
         "vetoed_symbols": vetoed_symbols,
         "fii_net_cr": mkt.get("fii_net_cr"),
         "dii_net_cr": mkt.get("dii_net_cr"),
+        "india_vix": mkt.get("india_vix"),
+        "india_vix_regime": mkt.get("india_vix_regime", "UNKNOWN"),
         "sectors_covered": len(mkt.get("sector_relative_20d_pct") or {}),
     }

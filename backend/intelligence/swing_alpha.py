@@ -34,32 +34,38 @@ DAILY_CACHE_PATH = DATA_DIR / "historical_candles_upstox_daily.json"
 SWING_MODEL_PATH = DATA_DIR / "swing_15d_candidate.joblib"
 SWING_REPORT_PATH = DATA_DIR / "swing_15d_report.json"
 
+from core.experiment_config import SwingExperimentConfig
+
+DEFAULT_SWING_CFG = SwingExperimentConfig()
+
 SWING_SCHEMA_VERSION = 5
-SWING_HORIZON_SESSIONS = 15
+SWING_HORIZON_SESSIONS = DEFAULT_SWING_CFG.horizon_sessions
 SWING_HORIZON_CANDIDATES: tuple[int, ...] = (5, 10, 15, 20)
-SWING_REBALANCE_STEP = 5  # Weekly staggered tranches
-SWING_MAX_POSITIONS = 10  # De-concentrated slot count per tranche
-SWING_MAX_PER_SECTOR = 3
-SWING_TOTAL_ALLOCATION_PCT = 50.0
-SWING_PRODUCTION_ALLOCATION_PCT = 75.0
+SWING_REBALANCE_STEP = DEFAULT_SWING_CFG.rebalance_step  # Weekly staggered tranches
+SWING_MAX_POSITIONS = DEFAULT_SWING_CFG.max_positions  # De-concentrated slot count per tranche
+SWING_MAX_PER_SECTOR = DEFAULT_SWING_CFG.max_per_sector
+SWING_TOTAL_ALLOCATION_PCT = DEFAULT_SWING_CFG.total_allocation_pct
+SWING_PRODUCTION_ALLOCATION_PCT = DEFAULT_SWING_CFG.production_allocation_pct
 SWING_DELIVERY_RT_COST_PCT = 0.32  # Baseline statutory variable delivery charges + slippage prior
-SWING_MIN_EDGE_BUFFER_PCT = 0.25   # Structural edge buffer above actual per-trade rupee CNC + DP costs
+SWING_MIN_EDGE_BUFFER_PCT = DEFAULT_SWING_CFG.entry_edge_buffer_pct   # Structural edge buffer above actual per-trade rupee CNC + DP costs
 SWING_CONVICTION_ENTRY_PCT = SWING_MIN_EDGE_BUFFER_PCT
 SWING_MAX_ENTRY_RSI = 75.0         # Optional caller ceiling; None by default in honest CV
 SWING_MAX_SMA20_DIST_PCT = 10.0    # Optional caller ceiling; None by default in honest CV
-SWING_RIDGE_ALPHA = 500.0          # Unbiased prior when auto_tune=False; nested inner CV picks alpha
+SWING_RIDGE_ALPHA = DEFAULT_SWING_CFG.ridge_alpha_default          # Unbiased prior when auto_tune=False; nested inner CV picks alpha
 SWING_RIDGE_ALPHA_GRID: tuple[float, ...] = (200.0, 500.0, 1000.0, 2000.0)
 SWING_ENTRY_BUFFER_GRID: tuple[float, ...] = (0.0, 0.25, 0.50)
 SWING_TARGET_CLIP_PCT = 25.0
-SWING_PURGE_SESSIONS = 17  # Strictly >= H + 2 so zero target overlap across train/OOS
+SWING_PURGE_SESSIONS = DEFAULT_SWING_CFG.horizon_sessions + 2  # Strictly >= H + 2 so zero target overlap across train/OOS
 SWING_HOLDOUT_SESSIONS = 250
-SWING_IMMUTABLE_HOLDOUT_START = "2026-01-01"
+SWING_IMMUTABLE_HOLDOUT_START = DEFAULT_SWING_CFG.holdout_start_date or "2026-01-01"
+SWING_TARGET_ANN_VOL_PCT = DEFAULT_SWING_CFG.target_ann_vol_pct
 SWING_HIGH_VOL_THRESHOLD_PCT = 20.0
 SWING_EXTREME_VOL_THRESHOLD_PCT = 30.0
-SWING_MAX_POSITION_PCT = 12.0
-SWING_HARD_STOP_PCT = 7.5
-SWING_TRAILING_ARM_PCT = 5.5
-SWING_TRAILING_LOCK_PCT = 2.2
+SWING_MAX_POSITION_PCT = DEFAULT_SWING_CFG.max_position_pct
+SWING_HARD_STOP_PCT = DEFAULT_SWING_CFG.hard_stop_pct
+SWING_TRAILING_ARM_PCT = DEFAULT_SWING_CFG.trail_arm_pct
+SWING_TRAILING_LOCK_PCT = DEFAULT_SWING_CFG.trail_lock_pct
+SWING_TURNOVER_HYSTERESIS_PCT = DEFAULT_SWING_CFG.turnover_hysteresis_pct
 SWING_ENTRY_MAX_GAP_PCT = 6.0
 SWING_SLIPPAGE_BPS = 5.0
 SWING_MIN_ADDV_INR = 50_000_000.0  # Rs.5 Cr 20d ADDV liquidity floor on NSE equities
@@ -404,13 +410,19 @@ def _fit_swing_model(
     return pipe
 
 
-def _regime_allocation_pct(mkt_above_sma200: float, mkt_vol_20: float) -> float:
-    """Throttle long-only exposure using only the market regime known at entry."""
+def _regime_allocation_pct(
+    mkt_above_sma200: float,
+    mkt_vol_20: float,
+    *,
+    max_allocation_pct: float = SWING_TOTAL_ALLOCATION_PCT,
+    target_ann_vol_pct: float = SWING_TARGET_ANN_VOL_PCT,
+) -> float:
+    """Continuous volatility-targeted exposure gated by long-term market regime."""
     if mkt_above_sma200 < 0.5 or mkt_vol_20 >= SWING_EXTREME_VOL_THRESHOLD_PCT:
         return 0.0
-    if mkt_vol_20 >= SWING_HIGH_VOL_THRESHOLD_PCT:
-        return 25.0
-    return SWING_TOTAL_ALLOCATION_PCT
+    vol_eff = max(float(mkt_vol_20), float(target_ann_vol_pct), 1.0)
+    scale = min(1.0, max(0.25, float(target_ann_vol_pct) / vol_eff))
+    return round(float(max_allocation_pct) * scale, 2)
 
 
 def _compute_nifty50_benchmark(
@@ -503,7 +515,7 @@ def _simulate_swing_portfolio_chronological(
     regime_throttling: bool = False,
     inverse_volatility: bool = False,
     sizing_mode: str = "inverse_vol",
-    turnover_hysteresis_pct: float = 0.0,
+    turnover_hysteresis_pct: float = SWING_TURNOVER_HYSTERESIS_PCT,
     meta_label_min_prob: float = 0.50,
     conformal_abstain_width_pct: float = 22.0,
     fallback_mode: str = "cash",
@@ -1023,7 +1035,7 @@ def _simulate_swing_partition_all_offsets(
     regime_throttling: bool = False,
     inverse_volatility: bool = False,
     sizing_mode: str = "inverse_vol",
-    turnover_hysteresis_pct: float = 0.0,
+    turnover_hysteresis_pct: float = SWING_TURNOVER_HYSTERESIS_PCT,
     fallback_mode: str = "cash",
     nifty_closes_by_dt: dict[pd.Timestamp, float] | None = None,
     max_entry_rsi: float | None = None,
@@ -1528,7 +1540,28 @@ def train_and_evaluate_swing_alpha(
         else:
             meta_res = {}
 
-        # 4. Nifty 50 ETF Fallback comparison on idle cash
+        # 4. Pure Per-Date Cross-Sectional Z-Score Ridge (no raw collinear duplicates)
+        cs_z_cols = [c for c in ho_train.columns if c.endswith("_cs_z")]
+        cs_z_res: dict[str, Any] = {}
+        if len(cs_z_cols) >= 5:
+            try:
+                mkt_cols = [c for c in ("mkt_above_sma50", "mkt_above_sma200", "mkt_vol_20") if c in ho_train.columns]
+                z_feats = cs_z_cols + mkt_cols
+                z_pipe = Pipeline([
+                    ("winsor", _QuantileWinsorizer()),
+                    ("scaler", StandardScaler()),
+                    ("regressor", Ridge(alpha=selected_alpha)),
+                ]).fit(
+                    ho_train[z_feats],
+                    ho_train[target_column].clip(-SWING_TARGET_CLIP_PCT, SWING_TARGET_CLIP_PCT),
+                )
+                ho_csz = ho_test.copy()
+                ho_csz["pred_15d"] = z_pipe.predict(ho_csz[z_feats])
+                cs_z_res = _eval_ho(ho_csz, fback="cash")
+            except Exception as exc:
+                logger.debug("Pure CS-Z model shootout skipped: %s", exc)
+
+        # 5. Nifty 50 ETF Fallback comparison on idle cash
         etf_fb_res = _eval_ho(ho_test, fback="nifty_etf") if nifty_closes_by_dt else {}
 
         model_comparison = {
@@ -1542,6 +1575,7 @@ def train_and_evaluate_swing_alpha(
                 "sizing_mode": sizing_mode if inverse_volatility else "equal",
             },
             "simple_baseline_12_1_quality": base_res,
+            "pure_cs_z_ridge": cs_z_res,
             "monotonic_simple_gbdt": mono_res,
             "lambdarank_cross_sectional": lgr_res,
             "primary_with_oof_meta_labeler": meta_res,
@@ -1560,6 +1594,9 @@ def train_and_evaluate_swing_alpha(
             },
             "ml_beats_simple_baseline": bool(holdout_res["mean_net_profit"] > base_res["net_profit_inr"]),
             "lambdarank_beats_simple_baseline": bool(lgr_res["net_profit_inr"] > base_res["net_profit_inr"]),
+            "pure_cs_z_beats_primary": bool(
+                cs_z_res and float(cs_z_res.get("mean_daily_ic") or 0.0) > float(holdout_res["mean_daily_spearman_ic"])
+            ),
         }
 
     # Combinatorial Purged Cross-Validation (CPCV: 15 paths across C(6, 2))
@@ -1926,6 +1963,7 @@ def score_latest_swing_universe(
     historical_data: dict[str, list[dict[str, Any]]] | None = None,
     capital: float = 50_000.0,
     total_allocation_pct: float = SWING_PRODUCTION_ALLOCATION_PCT,
+    held_symbols: set[str] | None = None,
 ) -> dict[str, Any]:
     """Score the NIFTY-50 universe for today's CNC swing rebalance tranche with rupee cost checks."""
     if not SWING_MODEL_PATH.is_file():
@@ -1988,10 +2026,15 @@ def score_latest_swing_universe(
 
         data_source = "provided"
         if historical_data is None:
-            if not DAILY_CACHE_PATH.is_file():
+            from services.parquet_store import load_validated_daily_universe
+
+            historical_data, load_meta = load_validated_daily_universe(
+                json_fallback_path=DAILY_CACHE_PATH,
+                interval="daily",
+            )
+            if not historical_data:
                 return {"status": "no_daily_cache", "recommendations": [], "all_ranked": []}
-            historical_data = json.loads(DAILY_CACHE_PATH.read_text(encoding="utf-8"))
-            data_source = "cached_upstox_daily"
+            data_source = str(load_meta.get("source") or "cached_upstox_daily")
 
         bundle = joblib.load(SWING_MODEL_PATH)
         model = bundle["model"]
@@ -2118,6 +2161,33 @@ def score_latest_swing_universe(
         med_vol = float(latest_rows["vol_20"].median()) if len(latest_rows) else 1.5
         med_vol = max(med_vol, 0.5)
 
+        # Live HRP correlation-aware weights across eligible top-ranked names (matches backtest)
+        from intelligence.swing.simulator import compute_hrp_weights
+
+        mkt_up_live = float(latest_rows["mkt_above_sma200"].iloc[0]) >= 0.5
+        mkt_vol_live = float(latest_rows["mkt_vol_20"].iloc[0])
+        vol_targeted_alloc_pct = _regime_allocation_pct(
+            1.0 if mkt_up_live else 0.0,
+            mkt_vol_live,
+            max_allocation_pct=float(total_allocation_pct),
+        )
+        hrp_weights_map: dict[str, float] = {}
+        try:
+            cand_syms = [str(s).upper() for s in latest_rows["symbol"].head(SWING_MAX_POSITIONS * 2)]
+            cand_vols = [max(float(v), 0.5) for v in latest_rows["vol_20"].head(SWING_MAX_POSITIONS * 2)]
+            if len(cand_syms) >= 3 and "ret_1" in panel.columns:
+                ret_piv = panel[panel["symbol"].str.upper().isin(cand_syms)].pivot_table(
+                    index="dt", columns="symbol", values="ret_1", aggfunc="last"
+                ).tail(60)
+                ret_piv.columns = [str(c).upper() for c in ret_piv.columns]
+                w_arr = compute_hrp_weights(ret_piv, cand_syms, cand_vols)
+                hrp_weights_map = {s: float(w) * len(cand_syms) for s, w in zip(cand_syms, w_arr)}
+        except Exception:
+            hrp_weights_map = {}
+
+        held_upper = {str(s).upper() for s in (held_symbols or set())}
+        top_score_live = float(latest_rows["pred_15d"].iloc[0]) if len(latest_rows) else 0.0
+
         for rank_idx, row in latest_rows.iterrows():
             sym = str(row["symbol"])
             sym_u = sym.upper()
@@ -2126,7 +2196,8 @@ def score_latest_swing_universe(
             sector = str(row["sector"])
             vol_20 = max(float(row["vol_20"]), 0.5)
             addv_inr = float(row.get("addv_20_inr", 0.0) or 0.0)
-            vol_mult = float(np.clip(med_vol / vol_20, 0.5, 1.5))
+            vol_mult = hrp_weights_map.get(sym_u, float(np.clip(med_vol / vol_20, 0.5, 1.5)))
+            vol_mult = float(np.clip(vol_mult, 0.5, 1.5))
             meta_p = round(float(row.get("meta_prob", 1.0)), 3)
             conf_w_val = float(row["conf_width_90"]) if pd.notna(row["conf_width_90"]) else None
             conf_mult = (
@@ -2141,6 +2212,9 @@ def score_latest_swing_universe(
             )
             if min_addv_req > 0 and addv_inr > 0:
                 eff_budget = min(eff_budget, addv_inr * SWING_MAX_ADDV_PARTICIPATION)
+            is_incumbent_hold = bool(
+                sym_u in held_upper and pred_pct >= (top_score_live - SWING_TURNOVER_HYSTERESIS_PCT)
+            )
 
             qty = int(eff_budget / close_px) if close_px > 0 else 0
             actual_notional = qty * close_px if qty > 0 else eff_budget
@@ -2199,6 +2273,10 @@ def score_latest_swing_universe(
                 "sector_relative_20d_pct": factor_prof.get("sector_relative_20d_pct"),
                 "fii_net_cr": factor_prof.get("fii_net_cr"),
                 "dii_net_cr": factor_prof.get("dii_net_cr"),
+                "india_vix": factor_prof.get("india_vix"),
+                "india_vix_regime": factor_prof.get("india_vix_regime", "UNKNOWN"),
+                "turnover_action": "HOLD" if is_incumbent_hold else ("BUY" if (clears_rupee_cost and not risk_veto and not abstain_conformal) else "NO_TRADE"),
+                "sizing_method": "hrp" if hrp_weights_map else "inverse_vol",
                 "rsi14": round(float(row["rsi14"]), 1),
                 "sharpe_20": round(float(row["sharpe_20"]), 2),
                 "sma200_dist_pct": round(float(row["sma200_dist"]), 2),
@@ -2253,6 +2331,9 @@ def score_latest_swing_universe(
             "nifty_above_sma50": bool(float(latest_rows["mkt_above_sma50"].iloc[0]) >= 0.5),
             "capital": float(capital),
             "tranche_slot_pct": round(nominal_slot_pct, 2),
+            "vol_targeted_allocation_pct": vol_targeted_alloc_pct,
+            "sizing_mode": "hrp" if hrp_weights_map else "inverse_vol",
+            "fallback_instrument": "NIFTYBEES" if mkt_up_live else "CASH",
             "ensemble_weights": {"swing_ensemble": w_swing, "deep_pytorch": w_deep},
             "recommendations": recommendations,
             "skipped_unaffordable": skipped_unaffordable,
@@ -2277,20 +2358,13 @@ SWING_PAPER_LEDGER_PATH = DATA_DIR / "swing_paper_ledger.json"
 
 
 def _load_ledger() -> dict:
-    """Load the persistent swing paper ledger from disk."""
-    if SWING_PAPER_LEDGER_PATH.exists():
-        try:
-            return json.loads(SWING_PAPER_LEDGER_PATH.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            pass
-    return {"schema_version": 1, "tranches": []}
+    from intelligence.swing.ledger import load_ledger
+    return load_ledger(SWING_PAPER_LEDGER_PATH)
 
 
 def _save_ledger(ledger: dict) -> None:
-    """Atomically write the ledger to disk."""
-    SWING_PAPER_LEDGER_PATH.write_text(
-        json.dumps(ledger, indent=2, default=str), encoding="utf-8"
-    )
+    from intelligence.swing.ledger import save_ledger
+    save_ledger(SWING_PAPER_LEDGER_PATH, ledger)
 
 
 def record_swing_paper_tranche(
@@ -2298,43 +2372,14 @@ def record_swing_paper_tranche(
     as_of: str,
     capital: float,
 ) -> dict:
-    """
-    Record a new 15-day swing tranche into the persistent paper ledger.
-
-    Parameters
-    ----------
-    recommendations : Top-5 signals from score_latest_swing_universe()["recommendations"].
-    as_of           : ISO date string of the scan (entry date).
-    capital         : Capital at time of scan (for sizing reference).
-
-    Returns the newly appended tranche dict.
-    """
-    ledger = _load_ledger()
-    tranche = {
-        "tranche_id": f"swing_{as_of.replace('-', '')[:8]}_{len(ledger['tranches']):04d}",
-        "entry_date": as_of,
-        "capital_at_entry": float(capital),
-        "status": "open",   # → "resolved" once exit prices are logged
-        "positions": [],
-        "summary": None,
-    }
-    for rec in recommendations[:SWING_MAX_POSITIONS]:
-        tranche["positions"].append({
-            "symbol": rec["symbol"],
-            "sector": rec.get("sector", "UNKNOWN"),
-            "entry_close": rec.get("last_close", 0.0),
-            "predicted_15d_pct": rec.get("predicted_15d_net_pct", 0.0),
-            "suggested_qty": rec.get("suggested_qty", 0),
-            "suggested_budget_inr": rec.get("suggested_budget_inr", 0.0),
-            "exit_close": None,
-            "realized_pct": None,
-            "realized_pnl_inr": None,
-            "result": None,   # "win" | "loss" | "breakeven"
-        })
-    ledger["tranches"].append(tranche)
-    _save_ledger(ledger)
-    logger.info("Recorded swing paper tranche %s (%d positions).", tranche["tranche_id"], len(tranche["positions"]))
-    return tranche
+    from intelligence.swing.ledger import record_swing_paper_tranche_to
+    return record_swing_paper_tranche_to(
+        SWING_PAPER_LEDGER_PATH,
+        recommendations,
+        as_of,
+        capital,
+        max_positions=SWING_MAX_POSITIONS,
+    )
 
 
 def resolve_swing_paper_tranche(
@@ -2342,117 +2387,19 @@ def resolve_swing_paper_tranche(
     exit_prices: dict[str, float],
     realized_pnls: dict[str, float] | None = None,
 ) -> dict:
-    """
-    Mark positions in a tranche as resolved with their exit close prices (and optional actual net P&Ls).
-
-    Parameters
-    ----------
-    tranche_id    : ID of the tranche to resolve (from ledger).
-    exit_prices   : {symbol: exit_close_price} mapping for each held position.
-    realized_pnls : Optional {symbol: realized_pnl_inr} after actual PaperBroker brokerage/DP fees.
-
-    Returns the resolved tranche dict (with summary PnL/WR/PF).
-    """
-    ledger = _load_ledger()
-    tranche = next((t for t in ledger["tranches"] if t["tranche_id"] == tranche_id), None)
-    if tranche is None:
-        raise ValueError(f"Tranche '{tranche_id}' not found in ledger.")
-
-    wins, gross_win, gross_loss = 0, 0.0, 0.0
-    for pos in tranche["positions"]:
-        sym = pos["symbol"]
-        ep_val = exit_prices[sym] if sym in exit_prices else pos.get("exit_close")
-        if ep_val is None:
-            continue
-        ep = float(ep_val)
-        entry = float(pos["entry_close"]) if pos["entry_close"] else 0.0
-        qty = int(pos["suggested_qty"] or 0)
-        budget = float(pos["suggested_budget_inr"] or 0.0)
-        if budget <= 0 and entry > 0 and qty > 0:
-            budget = round(entry * qty, 2)
-        if entry <= 0 or qty <= 0:
-            pos["result"] = "skip"
-            continue
-        if realized_pnls is not None and sym in realized_pnls:
-            pnl = float(realized_pnls[sym])
-            net_pct = (pnl / max(1.0, budget) * 100.0)
-        else:
-            sell_notional = ep * qty
-            cost_info = compute_swing_trade_cost_inr(budget, sell_notional)
-            gross_pnl = (ep - entry) * qty
-            pnl = gross_pnl - float(cost_info["total_cost_inr"])
-            net_pct = pnl / max(1.0, budget) * 100.0
-        pos["exit_close"] = round(ep, 4)
-        pos["realized_pct"] = round(net_pct, 4)
-        pos["realized_pnl_inr"] = round(pnl, 2)
-        if net_pct > 0:
-            wins += 1
-            gross_win += pnl
-            pos["result"] = "win"
-        elif net_pct < 0:
-            gross_loss += abs(pnl)
-            pos["result"] = "loss"
-        else:
-            pos["result"] = "breakeven"
-
-    total_resolved = sum(1 for p in tranche["positions"] if p.get("result") not in (None, "skip"))
-    all_closed = all(p.get("result") is not None for p in tranche["positions"])
-    pf = gross_win / gross_loss if gross_loss > 0 else 0.0
-    wr = wins / total_resolved * 100.0 if total_resolved > 0 else 0.0
-    net_pnl = gross_win - gross_loss
-
-    tranche["status"] = "resolved" if all_closed else "open"
-    tranche["summary"] = {
-        "positions_resolved": total_resolved,
-        "wins": wins,
-        "win_rate_pct": round(wr, 2),
-        "gross_win_inr": round(gross_win, 2),
-        "gross_loss_inr": round(gross_loss, 2),
-        "net_pnl_inr": round(net_pnl, 2),
-        "profit_factor": round(pf, 3),
-    }
-    _save_ledger(ledger)
-    logger.info("Resolved tranche %s: WR=%.1f%% PF=%.2f Net=%.2f", tranche_id, wr, pf, net_pnl)
-    return tranche
+    from intelligence.swing.ledger import resolve_swing_paper_tranche_in
+    return resolve_swing_paper_tranche_in(
+        SWING_PAPER_LEDGER_PATH,
+        tranche_id,
+        exit_prices,
+        cost_fn=compute_swing_trade_cost_inr,
+        realized_pnls=realized_pnls,
+    )
 
 
 def get_swing_paper_ledger_stats() -> dict:
-    """
-    Aggregate lifetime stats across all resolved tranches: WR, PF, net PnL.
-    Returns the full ledger with a top-level aggregated summary.
-    """
-    ledger = _load_ledger()
-    total_trades, wins = 0, 0
-    gross_win, gross_loss = 0.0, 0.0
-    resolved_tranches = 0
-
-    for t in ledger["tranches"]:
-        s = t.get("summary")
-        if not s:
-            continue
-        resolved_tranches += 1
-        total_trades += s.get("positions_resolved", 0)
-        wins += s.get("wins", 0)
-        gross_win += s.get("gross_win_inr", 0.0)
-        gross_loss += s.get("gross_loss_inr", 0.0)
-
-    pf = gross_win / gross_loss if gross_loss > 0 else 0.0
-    wr = wins / total_trades * 100.0 if total_trades > 0 else 0.0
-    net = gross_win - gross_loss
-
-    return {
-        "ledger": ledger,
-        "aggregate": {
-            "open_tranches": sum(1 for t in ledger["tranches"] if t["status"] == "open"),
-            "resolved_tranches": resolved_tranches,
-            "total_positions_resolved": total_trades,
-            "win_rate_pct": round(wr, 2),
-            "profit_factor": round(pf, 3),
-            "net_pnl_inr": round(net, 2),
-            "gross_win_inr": round(gross_win, 2),
-            "gross_loss_inr": round(gross_loss, 2),
-        },
-    }
+    from intelligence.swing.ledger import get_swing_paper_ledger_stats_from
+    return get_swing_paper_ledger_stats_from(SWING_PAPER_LEDGER_PATH)
 
 
 def _has_corporate_action_seam(
@@ -2460,174 +2407,24 @@ def _has_corporate_action_seam(
     incoming: list[dict[str, Any]],
     threshold_ratio: float = 0.15,
 ) -> bool:
-    """Return True if overlapping dates show retroactive split/bonus price adjustment in incoming bars."""
-    ext_closes: dict[str, float] = {}
-    for candle in existing:
-        day_key = str(candle.get("timestamp", ""))[:10]
-        try:
-            c_px = float(candle.get("close", 0.0))
-        except (TypeError, ValueError):
-            c_px = 0.0
-        if day_key and c_px > 0:
-            ext_closes[day_key] = c_px
-    for candle in incoming:
-        day_key = str(candle.get("timestamp", ""))[:10]
-        if day_key not in ext_closes:
-            continue
-        try:
-            inc_px = float(candle.get("close", 0.0))
-        except (TypeError, ValueError):
-            inc_px = 0.0
-        if inc_px > 0 and abs(inc_px / ext_closes[day_key] - 1.0) > threshold_ratio:
-            return True
-    return False
+    from intelligence.swing.data_cache import has_corporate_action_seam
+    return has_corporate_action_seam(existing, incoming, threshold_ratio=threshold_ratio)
 
 
 def _has_recent_split_jump(candles: list[dict[str, Any]], lookback: int = 90) -> bool:
-    """Detect an unadjusted corporate split/bonus discontinuity in trailing cached sessions."""
-    prev_px = 0.0
-    for candle in candles[-max(2, lookback):]:
-        try:
-            px = float(candle.get("close", 0.0))
-        except (TypeError, ValueError):
-            px = 0.0
-        if prev_px > 0 and px > 0:
-            ratio = px / prev_px
-            if ratio <= 0.65 or ratio >= 1.55:
-                return True
-        if px > 0:
-            prev_px = px
-    return False
+    from intelligence.swing.data_cache import has_recent_split_jump
+    return has_recent_split_jump(candles, lookback=lookback)
 
 
 def _merge_candle_series(existing: list[dict[str, Any]], incoming: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Merge OHLCV bars chronologically by trading date, preferring newer bars on overlap."""
-    by_day: dict[str, dict[str, Any]] = {}
-    for candle in existing:
-        day_key = str(candle.get("timestamp", ""))[:10]
-        if day_key:
-            by_day[day_key] = candle
-    for candle in incoming:
-        day_key = str(candle.get("timestamp", ""))[:10]
-        if day_key:
-            by_day[day_key] = candle
-    return [by_day[k] for k in sorted(by_day.keys())]
+    from intelligence.swing.data_cache import merge_candle_series
+    return merge_candle_series(existing, incoming)
 
 
 async def refresh_daily_cache_from_upstox(days_back: int = 60, full_refresh: bool = False) -> dict[str, Any]:
-    """Incrementally refresh daily Upstox V3 candles into DAILY_CACHE_PATH, backfilling full history on split seams."""
-    import asyncio
-    from services.providers.upstox_market_data import (
-        INSTRUMENT_KEYS,
-        get_daily_history_v3,
-        get_market_data_token,
+    from intelligence.swing.data_cache import refresh_daily_cache_from_upstox_to
+    return await refresh_daily_cache_from_upstox_to(
+        DAILY_CACHE_PATH,
+        days_back=days_back,
+        full_refresh=full_refresh,
     )
-
-    if not get_market_data_token():
-        return {"status": "skipped", "reason": "no_token", "updated_symbols": 0, "repaired_split_symbols": []}
-    if not DAILY_CACHE_PATH.is_file():
-        return {"status": "skipped", "reason": "no_base_cache", "updated_symbols": 0, "repaired_split_symbols": []}
-
-    try:
-        cache: dict[str, list[dict[str, Any]]] = json.loads(DAILY_CACHE_PATH.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as exc:
-        return {"status": "error", "reason": str(exc), "updated_symbols": 0, "repaired_split_symbols": []}
-
-    targets = ["NIFTY50"] + [sym for sym in INSTRUMENT_KEYS if sym != "ZOMATO"]
-    fetch_days = 3650 if full_refresh else days_back
-    sem = asyncio.Semaphore(4 if full_refresh else 6)
-    updated_symbols = 0
-    repaired_splits: list[str] = []
-
-    async def _fetch_sym(sym: str, n_days: int) -> tuple[str, list[dict[str, Any]] | None]:
-        async with sem:
-            try:
-                bars = await get_daily_history_v3(sym, days_back=n_days)
-                return sym, bars
-            except Exception:
-                return sym, None
-
-    results = await asyncio.gather(*[_fetch_sym(s, fetch_days) for s in targets])
-    seam_targets: list[str] = []
-    for sym, bars in results:
-        if not bars:
-            continue
-        existing_bars = cache.get(sym, [])
-        if full_refresh:
-            cache[sym] = _merge_candle_series([], bars)
-            updated_symbols += 1
-        elif _has_corporate_action_seam(existing_bars, bars) or _has_recent_split_jump(existing_bars):
-            seam_targets.append(sym)
-        else:
-            cache[sym] = _merge_candle_series(existing_bars, bars)
-            updated_symbols += 1
-
-    if seam_targets:
-        repaired_results = await asyncio.gather(*[_fetch_sym(s, 3650) for s in seam_targets])
-        for sym, full_bars in repaired_results:
-            if full_bars:
-                prev_bars = cache.get(sym, [])
-                if _has_corporate_action_seam(prev_bars, full_bars):
-                    repaired_splits.append(sym)
-                cache[sym] = _merge_candle_series([], full_bars)
-                updated_symbols += 1
-
-    # Aggregate today's live Upstox intraday bars into a 1D candle if V3 daily EOD hasn't settled yet
-    intraday_today_merged = 0
-    if "PYTEST_CURRENT_TEST" not in os.environ:
-        try:
-            from zoneinfo import ZoneInfo
-            from services.providers.upstox_market_data import get_intraday_candles
-
-            today_ist = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
-            need_today = [
-                sym for sym in targets
-                if cache.get(sym) and str(cache[sym][-1].get("timestamp", ""))[:10] < today_ist
-            ]
-            if need_today:
-                async def _fetch_today_bar(sym: str) -> tuple[str, dict[str, Any] | None]:
-                    async with sem:
-                        try:
-                            bars_30m = await get_intraday_candles(sym, interval="30m")
-                            today_bars = [b for b in bars_30m if str(b.get("timestamp", ""))[:10] == today_ist]
-                            if not today_bars:
-                                return sym, None
-                            return sym, {
-                                "timestamp": f"{today_ist}T00:00:00+05:30",
-                                "open": float(today_bars[0]["open"]),
-                                "high": max(float(b["high"]) for b in today_bars),
-                                "low": min(float(b["low"]) for b in today_bars),
-                                "close": float(today_bars[-1]["close"]),
-                                "volume": sum(int(b.get("volume", 0)) for b in today_bars),
-                            }
-                        except Exception:
-                            return sym, None
-
-                intra_bars = await asyncio.gather(*[_fetch_today_bar(s) for s in need_today])
-                for sym, daily_bar in intra_bars:
-                    if daily_bar is not None:
-                        cache[sym] = _merge_candle_series(cache.get(sym, []), [daily_bar])
-                        intraday_today_merged += 1
-                        updated_symbols += 1
-        except Exception:
-            pass
-
-    if updated_symbols > 0:
-        tmp = DAILY_CACHE_PATH.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(cache), encoding="utf-8")
-        tmp.replace(DAILY_CACHE_PATH)
-        if "PYTEST_CURRENT_TEST" not in os.environ:
-            try:
-                from services.parquet_store import save_universe_parquet
-
-                save_universe_parquet(cache, interval="daily")
-            except Exception:
-                pass
-
-    return {
-        "status": "ok" if updated_symbols > 0 else "no_updates",
-        "updated_symbols": updated_symbols,
-        "intraday_today_merged": intraday_today_merged,
-        "repaired_split_symbols": repaired_splits,
-        "total_targets": len(targets),
-    }

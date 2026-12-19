@@ -10,6 +10,7 @@ All timestamps are normalized to Asia/Kolkata (IST), deduplicated, and sorted as
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -292,3 +293,42 @@ def save_versioned_parquet_snapshot(
     }
     (manifest_dir / f"snapshot_{interval}_latest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return manifest
+
+
+def load_validated_daily_universe(
+    *,
+    json_fallback_path: Path | None = None,
+    interval: str = "daily",
+    parquet_root: Path | None = None,
+    auto_snapshot_from_fallback: bool = True,
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
+    """Single validated OHLCV data layer: prefer Parquet snapshot, audit quality, fallback to JSON cache."""
+    import json
+
+    root = parquet_root or PARQUET_ROOT
+    parquet_data = load_universe_parquet(interval=interval, parquet_root=root)
+    if parquet_data:
+        audit_rep = audit_ohlcv_quality(parquet_data)
+        if audit_rep.get("passed"):
+            return parquet_data, {
+                "source": "parquet_snapshot",
+                "symbols": len(parquet_data),
+                "quality_audit": audit_rep,
+            }
+
+    if json_fallback_path is not None and json_fallback_path.is_file():
+        raw = json.loads(json_fallback_path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and raw:
+            audit_rep = audit_ohlcv_quality(raw)
+            if auto_snapshot_from_fallback and "PYTEST_CURRENT_TEST" not in os.environ:
+                try:
+                    save_versioned_parquet_snapshot(raw, interval=interval, parquet_root=root)
+                except Exception:
+                    pass
+            return raw, {
+                "source": "json_fallback_snapshotted" if auto_snapshot_from_fallback else "json_fallback",
+                "symbols": len(raw),
+                "quality_audit": audit_rep,
+            }
+
+    return {}, {"source": "empty", "symbols": 0, "quality_audit": {"passed": False}}

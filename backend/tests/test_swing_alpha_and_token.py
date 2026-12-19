@@ -276,7 +276,7 @@ def test_swing_regime_allocation_is_bounded_and_volatility_aware() -> None:
 
     assert _regime_allocation_pct(0.0, 10.0) == 0.0
     assert _regime_allocation_pct(1.0, 15.0) == 50.0
-    assert _regime_allocation_pct(1.0, 25.0) == 25.0
+    assert _regime_allocation_pct(1.0, 25.0) == 32.0  # continuous vol target: 50 * (16 / 25)
     assert _regime_allocation_pct(1.0, 30.0) == 0.0
 
 

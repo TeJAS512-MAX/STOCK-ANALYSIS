@@ -509,7 +509,7 @@ def test_auto_mode_cycle_allocates_protects_and_exits_swing_positions(open_clien
         "score_latest_swing_universe",
         lambda capital: {
             "status": "ok",
-            "as_of": "2026-11-27",
+            "as_of": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "nifty_above_sma200": True,
             "all_ranked": [
                 {

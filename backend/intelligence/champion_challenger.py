@@ -203,3 +203,39 @@ def evaluate_challenger_promotion(
 def get_champion_challenger_status(state_path: Path | None = None) -> dict[str, Any]:
     """Return non-mutating Champion/Challenger shadow summary."""
     return evaluate_challenger_promotion(auto_promote=False, state_path=state_path)
+
+
+def score_challenger_symbol(
+    symbol: str,
+    *,
+    historical_data: dict[str, list[dict[str, Any]]] | None = None,
+    challenger_path: Path | None = None,
+) -> float | None:
+    """Run real inference using the shadow Challenger artifact on `symbol` (returns None if unavailable)."""
+    target = CHALLENGER_MODEL_PATH if challenger_path is None else challenger_path
+    if not target.is_file():
+        return None
+    try:
+        import joblib
+        from intelligence.swing.features import build_swing_feature_panel
+        from services.parquet_store import load_validated_daily_universe
+        from intelligence.swing_alpha import DAILY_CACHE_PATH
+
+        bundle = joblib.load(target)
+        if not isinstance(bundle, dict) or "model" not in bundle or "feature_cols" not in bundle:
+            return None
+        model = bundle["model"]
+        feat_cols = list(bundle["feature_cols"])
+        data = historical_data
+        if data is None:
+            data, _ = load_validated_daily_universe(json_fallback_path=DAILY_CACHE_PATH, interval="daily")
+        if not data or symbol.upper() not in {k.upper() for k in data}:
+            return None
+        panel = build_swing_feature_panel(data, include_targets=False)
+        sym_rows = panel[panel["symbol"].str.upper() == symbol.upper()].dropna(subset=feat_cols)
+        if sym_rows.empty:
+            return None
+        latest = sym_rows.sort_values("dt").tail(1)
+        return round(float(model.predict(latest[feat_cols])[0]), 3)
+    except Exception:
+        return None

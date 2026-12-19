@@ -67,6 +67,9 @@ def evaluate_system_readiness(
 
     swing_oos_ready = bool(swing_status.get("swing_oos_ready", False))
     deep_quant_ready = bool(deep_status.get("passed_blind_holdout", False))
+    swing_ho_ic = float((swing_status.get("blind_holdout") or {}).get("mean_daily_spearman_ic") or 0.0)
+    deep_ho_ic = float((deep_status.get("blind_holdout") or {}).get("mean_daily_spearman_ic") or 0.0)
+    deep_adds_oos_value = bool(deep_quant_ready and deep_ho_ic > swing_ho_ic)
     stress_passed = bool(stress_status.get("stress_gate_passed", True)) if stress_status else True
     dsr_val = (swing_status.get("summary") or {}).get("deflated_sharpe_ratio")
     dsr_prob = (swing_status.get("summary") or {}).get("dsr_probability")
@@ -87,6 +90,7 @@ def evaluate_system_readiness(
         "trading_access_token_valid": bool(access_tok["present"] and not access_tok["expired"]),
         "swing_15d_oos_validated": swing_oos_ready,
         "deep_quant_blind_holdout_validated": deep_quant_ready,
+        "deep_quant_adds_oos_value": deep_adds_oos_value,
         "deflated_sharpe_non_negative": dsr_passed,
         "monte_carlo_stress_passed": stress_passed,
     }
@@ -94,6 +98,7 @@ def evaluate_system_readiness(
     paper_ready = bool(checks["emergency_kill_switch_clear"] and checks["live_kill_rule_clear"] and swing_oos_ready)
     recommended_strategy = "swing_15d_cnc_delivery" if swing_oos_ready else "paper_only"
 
+    # PyTorch DeepQuant is intentionally advisory: only keep it if it adds OOS value.
     active_check_names = [
         "emergency_kill_switch_clear",
         "live_kill_rule_clear",
@@ -101,7 +106,6 @@ def evaluate_system_readiness(
         "analytics_token_valid",
         "trading_access_token_valid",
         "swing_15d_oos_validated",
-        "deep_quant_blind_holdout_validated",
         "deflated_sharpe_non_negative",
         "monte_carlo_stress_passed",
     ]
@@ -115,6 +119,7 @@ def evaluate_system_readiness(
         "paper_ready": paper_ready,
         "swing_oos_ready": swing_oos_ready,
         "deep_quant_ready": deep_quant_ready,
+        "deep_quant_adds_oos_value": deep_adds_oos_value,
         "intraday_oos_ready": False,
         "recommended_strategy": recommended_strategy,
         "live_capital_ready": live_capital_ready,

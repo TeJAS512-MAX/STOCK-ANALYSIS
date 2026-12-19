@@ -573,3 +573,28 @@ async def evaluate_champion_challenger(auto_promote: bool = False):
     from intelligence.champion_challenger import evaluate_challenger_promotion
 
     return evaluate_challenger_promotion(auto_promote=auto_promote)
+
+
+@router.get("/events", dependencies=[Depends(require_api_access("read:signals"))])
+async def list_replayable_events(event_type: str | None = None, symbol: str | None = None, limit: int = 100):
+    """Replay recorded signal, decision, fill, and exit events from the append-only event log."""
+    from trading.event_log import replay_events
+
+    return {"events": replay_events(event_type=event_type, symbol=symbol, limit=limit)}
+
+
+@router.get("/target-portfolio", dependencies=[Depends(require_api_access("read:signals"))])
+async def get_daily_target_portfolio(capital: float | None = None):
+    """Return target portfolio produced by the decoupled Signal Service (zero order side effects)."""
+    from core.config import get_settings
+    from services.signal_service import generate_daily_target_portfolio
+
+    eff_cap = float(capital) if (capital is not None and capital > 0) else float(get_settings().paper_trading_initial_capital)
+    held: set[str] = set()
+    try:
+        if engine.broker is not None:
+            pos = await engine.broker.get_positions()
+            held = {str(p.get("symbol") or "").upper() for p in pos if p.get("symbol")}
+    except Exception:
+        pass
+    return await asyncio.to_thread(generate_daily_target_portfolio, capital=eff_cap, held_symbols=held, log_event=False)
