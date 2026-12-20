@@ -12,14 +12,9 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
-import uuid
 import os
 
 import httpx
-try:
-    import upstox_client
-except ImportError:
-    upstox_client = None
 try:
     from kiteconnect import KiteConnect
 except ImportError:
@@ -44,17 +39,8 @@ class LiveBroker(BrokerProvider):
         self.api_key = api_key
         upstox_access = os.getenv("UPSTOX_ACCESS_TOKEN")
         self._upstox_access_token = upstox_access
-        self.configuration = upstox_client.Configuration() if upstox_client is not None else None
-        self.portfolio_api = None
-        self.user_api = None
-        self.order_api = None
         if upstox_access:
-            if upstox_client is not None:
-                self.configuration.access_token = upstox_access
-                self.portfolio_api = upstox_client.PortfolioApi(upstox_client.ApiClient(self.configuration))
-                self.user_api = upstox_client.UserApi(upstox_client.ApiClient(self.configuration))
-                self.order_api = upstox_client.OrderApi(upstox_client.ApiClient(self.configuration))
-            logger.warning("LIVE BROKER INITIALIZED [UPSTOX REST/SDK EXECUTION]. TRADES WILL USE REAL CAPITAL.")
+            logger.warning("LIVE BROKER INITIALIZED [UPSTOX REST]. TRADES WILL USE REAL CAPITAL.")
         else:
             logger.error("MISSING UPSTOX_ACCESS_TOKEN in .env. Execution will fail.")
             
@@ -88,6 +74,54 @@ class LiveBroker(BrokerProvider):
             "Accept": "application/json",
         }
 
+    @staticmethod
+    def _order_field(record: Any, name: str, default: Any = None) -> Any:
+        if isinstance(record, dict):
+            return record.get(name, default)
+        return getattr(record, name, default)
+
+    @classmethod
+    def _latest_order_record(cls, data: Any) -> Dict[str, Any]:
+        """Normalize Upstox order-details responses returned as object or list."""
+        if isinstance(data, dict):
+            return data
+        if not isinstance(data, list):
+            return {}
+        records = [item for item in data if isinstance(item, dict) or item is not None]
+        if not records:
+            return {}
+
+        def order_key(item_and_index: tuple[Any, int]) -> tuple[int, float, int]:
+            item, index = item_and_index
+            raw = next(
+                (
+                    cls._order_field(item, key)
+                    for key in ("exchange_timestamp", "order_timestamp", "updated_at", "timestamp")
+                    if cls._order_field(item, key)
+                ),
+                None,
+            )
+            if isinstance(raw, datetime):
+                parsed = raw
+            else:
+                try:
+                    parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00")) if raw else None
+                except (TypeError, ValueError):
+                    parsed = None
+            if parsed is not None:
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                return (1, parsed.timestamp(), index)
+            # If the broker omits timestamps, use the final record in its
+            # response; Upstox appends later order-state records to the list.
+            return (0, 0.0, index)
+
+        latest = max(enumerate(records), key=lambda indexed: order_key((indexed[1], indexed[0])))[1]
+        return latest if isinstance(latest, dict) else {
+            key: cls._order_field(latest, key)
+            for key in ("order_id", "status", "filled_quantity", "average_price", "pending_quantity", "status_message")
+        }
+
     async def get_account(self) -> Dict[str, Any]:
         """Fetch live account margins and balances from Upstox."""
         if not self._upstox_access_token:
@@ -99,19 +133,16 @@ class LiveBroker(BrokerProvider):
                 "status": "ERROR: MISSING_UPSTOX_ACCESS_TOKEN",
             }
         try:
-            if self.user_api is not None:
-                funds_response = await asyncio.to_thread(
-                    self.user_api.get_user_fund_margin, api_version='2.0'
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.get(
+                    "https://api.upstox.com/v2/user/get-funds-and-margin",
+                    headers=self._rest_headers(),
                 )
-                equity = funds_response.data.get('equity', {})
-            else:
-                async with httpx.AsyncClient(timeout=8.0) as client:
-                    resp = await client.get(
-                        "https://api.upstox.com/v2/user/get-funds-and-margin",
-                        headers=self._rest_headers(),
-                    )
-                    resp.raise_for_status()
-                    equity = resp.json().get("data", {}).get("equity", {})
+                resp.raise_for_status()
+                payload = resp.json()
+                if str(payload.get("status", "success")).lower() != "success":
+                    raise RuntimeError(f"Upstox funds response status: {payload.get('status')}")
+                equity = payload.get("data", {}).get("equity", {})
             return {
                 "cash": equity.get('available_margin', 0.0),
                 "total_equity": equity.get('net_margin', 0.0),
@@ -134,19 +165,16 @@ class LiveBroker(BrokerProvider):
         if not self._upstox_access_token:
             raise RuntimeError("Missing UPSTOX_ACCESS_TOKEN; positions cannot be verified")
         positions = []
-        if self.portfolio_api is not None:
-            api_response = await asyncio.to_thread(
-                self.portfolio_api.get_positions, api_version='2.0'
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.get(
+                "https://api.upstox.com/v2/portfolio/short-term-positions",
+                headers=self._rest_headers(),
             )
-            raw_positions = getattr(api_response, "data", []) or []
-        else:
-            async with httpx.AsyncClient(timeout=8.0) as client:
-                resp = await client.get(
-                    "https://api.upstox.com/v2/portfolio/short-term-positions",
-                    headers=self._rest_headers(),
-                )
-                resp.raise_for_status()
-                raw_positions = resp.json().get("data", []) or []
+            resp.raise_for_status()
+            payload = resp.json()
+            if str(payload.get("status", "success")).lower() != "success":
+                raise RuntimeError(f"Upstox positions response status: {payload.get('status')}")
+            raw_positions = payload.get("data", []) or []
 
         for pos in raw_positions:
             get_f = pos.get if isinstance(pos, dict) else (lambda k, d=None: getattr(pos, k, d))
@@ -177,7 +205,10 @@ class LiveBroker(BrokerProvider):
                 headers=self._rest_headers(),
             )
             resp.raise_for_status()
-            raw_holdings = resp.json().get("data", []) or []
+            payload = resp.json()
+            if str(payload.get("status", "success")).lower() != "success":
+                raise RuntimeError(f"Upstox holdings response status: {payload.get('status')}")
+            raw_holdings = payload.get("data", []) or []
 
         holdings: List[Dict[str, Any]] = []
         for holding in raw_holdings:
@@ -269,47 +300,39 @@ class LiveBroker(BrokerProvider):
         audit("LIVE_ORDER_INITIATED", ticker=ticker, direction=direction, quantity=quantity, product=upstox_product)
         
         try:
-            place_method = None
-            if self.order_api is not None:
-                place_method = getattr(self.order_api, "place_order", None) or getattr(self.order_api, "place_order1", None)
-            if callable(place_method) and upstox_client is not None:
-                body = upstox_client.PlaceOrderRequest(
-                    quantity=int(quantity),
-                    product=upstox_product,
-                    validity='DAY',
-                    price=price if price and order_type_upstox == 'LIMIT' else 0.0,
-                    instrument_token=ticker,
-                    order_type=order_type_upstox,
-                    transaction_type=transaction_type,
-                    disclosed_quantity=0,
-                    trigger_price=stop_price or 0,
-                    is_amo=False
+            payload = {
+                "quantity": int(quantity),
+                "product": upstox_product,
+                "validity": "DAY",
+                "price": price if price and order_type_upstox == "LIMIT" else 0.0,
+                "instrument_token": ticker,
+                "order_type": order_type_upstox,
+                "transaction_type": transaction_type,
+                "disclosed_quantity": 0,
+                "trigger_price": stop_price or 0,
+                "is_amo": False,
+            }
+            if tag:
+                payload["tag"] = str(tag)
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.post(
+                    "https://api.upstox.com/v2/order/place",
+                    headers={**self._rest_headers(), "Content-Type": "application/json"},
+                    json=payload,
                 )
-                api_response = await asyncio.to_thread(
-                    place_method, body, api_version='2.0'
-                )
-                order_id = api_response.data.order_id if api_response.data else str(uuid.uuid4())
-            else:
-                payload = {
-                    "quantity": int(quantity),
-                    "product": upstox_product,
-                    "validity": "DAY",
-                    "price": price if price and order_type_upstox == "LIMIT" else 0.0,
-                    "instrument_token": ticker,
-                    "order_type": order_type_upstox,
-                    "transaction_type": transaction_type,
-                    "disclosed_quantity": 0,
-                    "trigger_price": stop_price or 0,
-                    "is_amo": False,
+                resp.raise_for_status()
+                response_payload = resp.json()
+            if str(response_payload.get("status", "success")).lower() != "success":
+                return {
+                    "status": "REJECTED",
+                    "reason": str(response_payload.get("errors") or response_payload.get("message") or "Upstox rejected order request"),
+                    "is_paper": False,
                 }
-                async with httpx.AsyncClient(timeout=8.0) as client:
-                    resp = await client.post(
-                        "https://api.upstox.com/v2/order/place",
-                        headers={**self._rest_headers(), "Content-Type": "application/json"},
-                        json=payload,
-                    )
-                    resp.raise_for_status()
-                    order_id = resp.json().get("data", {}).get("order_id") or str(uuid.uuid4())
+            order_data = self._latest_order_record(response_payload.get("data"))
+            order_id = order_data.get("order_id")
+            if not order_id:
+                logger.error("Upstox acknowledged order submission without an order_id; marking state unknown")
+                return {"status": "SUBMISSION_UNKNOWN", "reason": "Upstox response omitted order_id", "is_paper": False}
 
             logger.warning(f"LIVE UPSTOX ORDER PLACED: {direction} {quantity} {ticker} -> ID: {order_id}")
             return {
@@ -329,21 +352,13 @@ class LiveBroker(BrokerProvider):
         if not self._upstox_access_token or not get_settings().live_trading_enabled:
             return False
         try:
-            cancel_method = None
-            if self.order_api is not None:
-                cancel_method = getattr(self.order_api, "cancel_order", None) or getattr(self.order_api, "cancel_order1", None)
-            if callable(cancel_method):
-                await asyncio.to_thread(
-                    cancel_method, order_id=broker_order_id, api_version='2.0'
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.delete(
+                    "https://api.upstox.com/v2/order/cancel",
+                    headers=self._rest_headers(),
+                    params={"order_id": broker_order_id},
                 )
-            else:
-                async with httpx.AsyncClient(timeout=8.0) as client:
-                    resp = await client.delete(
-                        "https://api.upstox.com/v2/order/cancel",
-                        headers=self._rest_headers(),
-                        params={"order_id": broker_order_id},
-                    )
-                    resp.raise_for_status()
+                resp.raise_for_status()
             audit("LIVE_ORDER_CANCELLED", order_id=broker_order_id)
             return True
         except Exception as e:
@@ -354,20 +369,6 @@ class LiveBroker(BrokerProvider):
         if not self._upstox_access_token:
             return {"order_id": broker_order_id, "status": "UNAVAILABLE"}
         try:
-            status_method = getattr(self.order_api, "get_order_status", None) if self.order_api is not None else None
-            if callable(status_method):
-                resp = await asyncio.to_thread(
-                    status_method, order_id=broker_order_id
-                )
-                data = resp.data
-                return {
-                    "order_id": broker_order_id,
-                    "status": getattr(data, "status", "UNKNOWN"),
-                    "filled_quantity": getattr(data, "filled_quantity", 0),
-                    "average_price": getattr(data, "average_price", 0.0),
-                    "pending_quantity": getattr(data, "pending_quantity", 0),
-                    "status_message": getattr(data, "status_message", ""),
-                }
             async with httpx.AsyncClient(timeout=8.0) as client:
                 resp = await client.get(
                     "https://api.upstox.com/v2/order/details",
@@ -375,14 +376,14 @@ class LiveBroker(BrokerProvider):
                     params={"order_id": broker_order_id},
                 )
                 resp.raise_for_status()
-                data = resp.json().get("data", {})
+                data = self._latest_order_record(resp.json().get("data"))
                 return {
                     "order_id": broker_order_id,
-                    "status": data.get("status", "UNKNOWN"),
-                    "filled_quantity": data.get("filled_quantity", 0),
-                    "average_price": data.get("average_price", 0.0),
-                    "pending_quantity": data.get("pending_quantity", 0),
-                    "status_message": data.get("status_message", ""),
+                    "status": self._order_field(data, "status", "UNKNOWN"),
+                    "filled_quantity": self._order_field(data, "filled_quantity", 0),
+                    "average_price": self._order_field(data, "average_price", 0.0),
+                    "pending_quantity": self._order_field(data, "pending_quantity", 0),
+                    "status_message": self._order_field(data, "status_message", ""),
                 }
         except Exception as e:
             logger.error(f"Failed to fetch order status for {broker_order_id}: {e}")
@@ -391,17 +392,16 @@ class LiveBroker(BrokerProvider):
     async def get_orders(self) -> List[Dict[str, Any]]:
         if not self._upstox_access_token:
             raise RuntimeError("Missing UPSTOX_ACCESS_TOKEN; order book cannot be verified")
-        if self.order_api is not None:
-            resp = await asyncio.to_thread(self.order_api.get_order_book, api_version='2.0')
-            raw_orders = getattr(resp, "data", []) or []
-        else:
-            async with httpx.AsyncClient(timeout=8.0) as client:
-                resp = await client.get(
-                    "https://api.upstox.com/v2/order/retrieve-all",
-                    headers=self._rest_headers(),
-                )
-                resp.raise_for_status()
-                raw_orders = resp.json().get("data", []) or []
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.get(
+                "https://api.upstox.com/v2/order/retrieve-all",
+                headers=self._rest_headers(),
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+        if str(payload.get("status", "success")).lower() != "success":
+            raise RuntimeError(f"Upstox order-book response status: {payload.get('status')}")
+        raw_orders = payload.get("data", []) or []
         orders = []
         for o in raw_orders:
             get_f = o.get if isinstance(o, dict) else (lambda k, d=None: getattr(o, k, d))

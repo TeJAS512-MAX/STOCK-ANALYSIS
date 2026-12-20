@@ -191,7 +191,7 @@ async def test_cnc_cost_hurdle_guard_skips_uneconomic_micro_ticket(monkeypatch, 
     monkeypatch.setattr(
         swing_alpha,
         "score_latest_swing_universe",
-        lambda capital: {
+        lambda capital, total_allocation_pct=None: {
             "status": "ok",
             "as_of": "2026-12-01",
             "nifty_above_sma200": True,

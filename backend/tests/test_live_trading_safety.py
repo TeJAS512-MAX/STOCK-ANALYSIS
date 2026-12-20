@@ -205,8 +205,8 @@ async def test_live_broker_refuses_orders_and_cancels_when_live_disabled(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_live_broker_httpx_rest_fallback_works_without_upstox_sdk(monkeypatch) -> None:
-    """Verify pure httpx REST execution paths work when upstox_client SDK is absent."""
+async def test_live_broker_uses_httpx_rest_endpoints(monkeypatch) -> None:
+    """Verify order status parsing uses the documented REST response shape."""
     from types import SimpleNamespace
     from trading import live_broker as lb_mod
 
@@ -252,7 +252,26 @@ async def test_live_broker_httpx_rest_fallback_works_without_upstox_sdk(monkeypa
                     }
                 )
             if url.endswith("/order/details"):
-                return _FakeResponse({"data": {"status": "complete", "filled_quantity": 2, "average_price": 2500.0}})
+                return _FakeResponse(
+                    {
+                        "data": [
+                            {
+                                "order_id": "UPX-901",
+                                "status": "open",
+                                "filled_quantity": 0,
+                                "average_price": 0.0,
+                                "exchange_timestamp": "2026-11-28 09:30:00",
+                            },
+                            {
+                                "order_id": "UPX-901",
+                                "status": "complete",
+                                "filled_quantity": 2,
+                                "average_price": 2500.0,
+                                "exchange_timestamp": "2026-11-28 09:31:00",
+                            },
+                        ]
+                    }
+                )
             if url.endswith("/order/retrieve-all"):
                 return _FakeResponse(
                     {
@@ -281,7 +300,6 @@ async def test_live_broker_httpx_rest_fallback_works_without_upstox_sdk(monkeypa
             return _FakeResponse({"status": "success"})
 
     monkeypatch.setenv("UPSTOX_ACCESS_TOKEN", "dummy-rest-token")
-    monkeypatch.setattr(lb_mod, "upstox_client", None)
     safe_live_cfg = SimpleNamespace(live_trading_enabled=True, emergency_kill_switch_active=False)
     monkeypatch.setattr(lb_mod, "get_settings", lambda: safe_live_cfg)
     monkeypatch.setattr(lb_mod, "settings", safe_live_cfg)
@@ -318,6 +336,51 @@ async def test_live_broker_httpx_rest_fallback_works_without_upstox_sdk(monkeypa
 
     assert await broker.cancel_order("UPX-901") is True
     assert [method for method, _, _ in calls] == ["GET", "GET", "POST", "GET", "GET", "DELETE"]
+
+
+@pytest.mark.asyncio
+async def test_live_broker_missing_order_id_is_unknown_not_fabricated(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from trading import live_broker as lb_mod
+
+    class _Response:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"status": "success", "data": {}}
+
+    class _AsyncClient:
+        def __init__(self, timeout: float = 8.0) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb) -> None:
+            return None
+
+        async def post(self, url: str, headers=None, json=None):
+            assert url.endswith("/order/place")
+            return _Response()
+
+    monkeypatch.setenv("UPSTOX_ACCESS_TOKEN", "dummy-rest-token")
+    safe_live_cfg = SimpleNamespace(live_trading_enabled=True, emergency_kill_switch_active=False)
+    monkeypatch.setattr(lb_mod, "get_settings", lambda: safe_live_cfg)
+    monkeypatch.setattr(lb_mod, "settings", safe_live_cfg)
+    monkeypatch.setattr(lb_mod.httpx, "AsyncClient", _AsyncClient)
+
+    broker = lb_mod.LiveBroker(api_key="k", api_secret="s", redirect_uri="https://127.0.0.1")
+    result = await broker.place_order(
+        ticker="NSE_EQ|INE002A01018",
+        direction="BUY",
+        quantity=1,
+        order_type="MARKET",
+        price=2500.0,
+    )
+
+    assert result["status"] == "SUBMISSION_UNKNOWN"
+    assert "order_id" not in result
 
 
 @pytest.mark.asyncio
