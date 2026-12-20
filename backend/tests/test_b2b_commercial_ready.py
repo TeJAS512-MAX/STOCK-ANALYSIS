@@ -818,6 +818,7 @@ def test_closed_trade_learning_and_performance_endpoints(open_client):
 
 def test_signals_ask_post_and_get_returns_exact_levels(open_client, monkeypatch):
     from intelligence import decision_engine as de_mod, event_radar as er_mod, readiness as r_mod, swing_alpha as sa_mod
+    from intelligence import deep_quant_net as dq_mod
     from services.providers import upstox_market_data as umd
 
     monkeypatch.setattr(er_mod.event_radar, "events_db", [])
@@ -853,6 +854,9 @@ def test_signals_ask_post_and_get_returns_exact_levels(open_client, monkeypatch)
     monkeypatch.setattr(umd, "get_live_quote", fake_quote)
     monkeypatch.setattr(umd, "compute_features", fake_features)
     monkeypatch.setattr(sa_mod, "score_latest_swing_universe", lambda capital=50_000.0: ranked_payload)
+    # The route contract is independent of optional Torch inference. Avoid
+    # loading/running the full universe model twice in this deterministic API test.
+    monkeypatch.setattr(dq_mod, "predict_deep_swing_for_universe", lambda: {})
     monkeypatch.setattr(r_mod, "get_readiness_snapshot", lambda: {"swing_oos_ready": True, "intraday_oos_ready": False})
     monkeypatch.setattr(de_mod, "_optional_gemini_qa_answer", lambda q, ctx: None)
 

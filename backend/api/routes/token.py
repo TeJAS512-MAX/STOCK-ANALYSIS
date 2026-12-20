@@ -99,6 +99,19 @@ async def token_status():
     is_set = bool(token and len(token) > 50)
     access_status = _jwt_expiry_status(token) if is_set else {"present": False, "expired": True, "expires_at": None}
     token_valid = bool(is_set and not access_status["expired"])
+    valid_remaining_hours = _remaining_duration(access_status["expires_at"], 3600.0)
+    if not is_set:
+        expiry_alert = {"level": "critical", "message": "Upstox access token is missing."}
+    elif access_status["expired"]:
+        expiry_alert = {"level": "critical", "message": "Upstox access token is expired; live orders are blocked."}
+    elif valid_remaining_hours is None:
+        expiry_alert = {"level": "warning", "message": "Token expiry is unknown; verify it in Upstox before live trading."}
+    elif valid_remaining_hours <= 0.25:
+        expiry_alert = {"level": "critical", "message": "Token expires within 15 minutes; new live orders are blocked."}
+    elif valid_remaining_hours <= 24.0:
+        expiry_alert = {"level": "warning", "message": "Token expires within 24 hours; refresh it before the next live session."}
+    else:
+        expiry_alert = {"level": "ok", "message": "Token expiry is outside the alert window."}
 
     analytics_token = os.environ.get("UPSTOX_ANALYTICS_TOKEN", "").strip()
     analytics_token_set = len(analytics_token) > 50
@@ -131,6 +144,7 @@ async def token_status():
         "market_data_token_set": analytics_token_set or is_set,
         "market_data_token_valid": analytics_valid or token_valid,
         "valid_remaining_hours": _remaining_duration(access_status["expires_at"], 3600.0),
+        "token_expiry_alert": expiry_alert,
         "valid_remaining_days": _remaining_duration(access_status["expires_at"], 86400.0),
         "analytics_valid_remaining_hours": _remaining_duration(analytics_status["expires_at"], 3600.0),
         "analytics_valid_remaining_days": _remaining_duration(analytics_status["expires_at"], 86400.0),

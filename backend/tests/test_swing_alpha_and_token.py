@@ -227,6 +227,8 @@ async def test_live_broker_supports_cnc_delivery_product(monkeypatch) -> None:
     monkeypatch.setattr(lb_mod, "get_settings", lambda: safe_cfg)
     monkeypatch.setattr(lb_mod, "settings", safe_cfg)
     monkeypatch.setattr(lb_mod.httpx, "AsyncClient", _Client)
+    from trading.live_state import get_live_safety_store
+    get_live_safety_store().set_cash_baseline(42000.0, operator="test", reason="verified test account baseline")
 
     broker = lb_mod.LiveBroker("k", "s", "https://127.0.0.1")
     res = await broker.place_order("NSE_EQ|INE009A01021", "BUY", 1, "MARKET", price=1500.0, product="D")

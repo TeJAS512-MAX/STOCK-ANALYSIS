@@ -68,6 +68,8 @@ async def metrics() -> dict:
 @router.get("/health/detail", summary="Detailed system status")
 async def health_detail() -> dict:
     """Full system status including safety flags."""
+    from trading.live_state import emergency_kill_switch_is_active
+
     uptime_seconds = time.time() - _start_time
     return {
         "status": "ok",
@@ -77,7 +79,9 @@ async def health_detail() -> dict:
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "safety_flags": {
             "live_trading_enabled": settings.live_trading_enabled,
-            "emergency_kill_switch_active": settings.emergency_kill_switch_active,
+            "emergency_kill_switch_active": bool(
+                settings.emergency_kill_switch_active or emergency_kill_switch_is_active()
+            ),
             "paper_trading_initial_capital": settings.paper_trading_initial_capital,
             "currency": settings.paper_trading_currency,
         },

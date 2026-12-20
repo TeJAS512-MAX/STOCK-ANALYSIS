@@ -1,6 +1,9 @@
 """Regression tests for list-shaped Upstox order-details responses."""
 from __future__ import annotations
 
+import base64
+import json
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
@@ -97,3 +100,53 @@ async def test_get_order_status_reads_latest_list_record(monkeypatch):
     assert result["status"] == "complete"
     assert result["filled_quantity"] == 5
     assert result["average_price"] == pytest.approx(100.8)
+
+
+@pytest.mark.asyncio
+async def test_live_order_is_blocked_and_alerted_when_access_token_is_expiring(monkeypatch):
+    from trading import live_broker as lb_mod
+
+    payload = {
+        "exp": int((datetime.now(timezone.utc) + timedelta(minutes=5)).timestamp()),
+    }
+    encoded = base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).decode("ascii").rstrip("=")
+    safe_settings = SimpleNamespace(live_trading_enabled=True, emergency_kill_switch_active=False)
+    monkeypatch.setattr(lb_mod, "get_settings", lambda: safe_settings)
+    monkeypatch.setattr(lb_mod, "settings", safe_settings)
+
+    broker = LiveBroker.__new__(LiveBroker)
+    broker._upstox_access_token = f"header.{encoded}.signature"
+
+    result = await broker.place_order(
+        ticker="NSE_EQ|INE002A01018",
+        direction="BUY",
+        quantity=1,
+        order_type="LIMIT",
+        price=100.0,
+    )
+
+    assert result["status"] == "REJECTED"
+    assert result["reason"] == "UPSTOX_ACCESS_TOKEN_EXPIRING_SOON"
+
+
+@pytest.mark.asyncio
+async def test_live_order_is_blocked_until_cash_ledger_is_initialized(monkeypatch):
+    from trading import live_broker as lb_mod
+
+    safe_settings = SimpleNamespace(live_trading_enabled=True, emergency_kill_switch_active=False)
+    monkeypatch.setattr(lb_mod, "get_settings", lambda: safe_settings)
+    monkeypatch.setattr(lb_mod, "settings", safe_settings)
+
+    broker = LiveBroker.__new__(LiveBroker)
+    broker._upstox_access_token = "test-token-with-unknown-expiry"
+
+    result = await broker.place_order(
+        ticker="NSE_EQ|INE002A01018",
+        direction="BUY",
+        quantity=1,
+        order_type="LIMIT",
+        price=100.0,
+    )
+
+    assert result["status"] == "REJECTED"
+    assert result["reason"] == "LIVE_CASH_LEDGER_NOT_INITIALIZED"

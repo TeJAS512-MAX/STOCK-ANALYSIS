@@ -304,6 +304,8 @@ async def test_live_broker_uses_httpx_rest_endpoints(monkeypatch) -> None:
     monkeypatch.setattr(lb_mod, "get_settings", lambda: safe_live_cfg)
     monkeypatch.setattr(lb_mod, "settings", safe_live_cfg)
     monkeypatch.setattr(lb_mod.httpx, "AsyncClient", _FakeAsyncClient)
+    from trading.live_state import get_live_safety_store
+    get_live_safety_store().set_cash_baseline(42000.0, operator="test", reason="verified test account baseline")
 
     broker = lb_mod.LiveBroker(api_key="k", api_secret="s", redirect_uri="https://127.0.0.1")
 
@@ -369,6 +371,8 @@ async def test_live_broker_missing_order_id_is_unknown_not_fabricated(monkeypatc
     monkeypatch.setattr(lb_mod, "get_settings", lambda: safe_live_cfg)
     monkeypatch.setattr(lb_mod, "settings", safe_live_cfg)
     monkeypatch.setattr(lb_mod.httpx, "AsyncClient", _AsyncClient)
+    from trading.live_state import get_live_safety_store
+    get_live_safety_store().set_cash_baseline(42000.0, operator="test", reason="verified test account baseline")
 
     broker = lb_mod.LiveBroker(api_key="k", api_secret="s", redirect_uri="https://127.0.0.1")
     result = await broker.place_order(

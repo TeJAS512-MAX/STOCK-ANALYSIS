@@ -36,6 +36,7 @@ from core.exceptions import (
     StaleDataError,
 )
 from core.logging_config import audit, get_logger
+from trading.live_state import emergency_kill_switch_is_active, get_live_safety_store
 
 logger = get_logger(__name__)
 settings = get_settings()
@@ -155,7 +156,7 @@ class RiskManager:
         metrics: Dict[str, float] = {}
 
         # ── CHECK 1: Emergency kill switch ───────────────
-        if settings.emergency_kill_switch_active:
+        if settings.emergency_kill_switch_active or emergency_kill_switch_is_active():
             audit("RISK_KILL_SWITCH_BLOCKED", ticker=ticker)
             raise EmergencyKillSwitchActiveError()
 
@@ -327,10 +328,17 @@ class RiskManager:
             reason=reason,
             triggered_by=triggered_by,
         )
-        # In production this would update a Redis flag / database flag
-        # that persists across restarts and requires manual reset
-        # For now we update the settings object
         object.__setattr__(settings, "emergency_kill_switch_active", True)
+        try:
+            get_live_safety_store().set_kill_switch(
+                True,
+                reason=reason,
+                changed_by=triggered_by,
+            )
+        except Exception as exc:
+            # The in-process flag still blocks orders; emit CRITICAL because a
+            # restart would otherwise lose the durable latch.
+            logger.critical("Emergency kill switch persistence failed", error=str(exc))
 
     # ── Helpers ────────────────────────────────────────────
 
@@ -433,7 +441,7 @@ class RiskManager:
             "consecutive_loss_paused": self.consecutive_losses >= int(self._num_setting("max_consecutive_losses", 3.0)),
             "kill_rule_triggered": self.kill_rule_triggered,
             "kill_rule_reason": self.kill_rule_reason,
-            "emergency_kill_switch": settings.emergency_kill_switch_active,
+            "emergency_kill_switch": bool(settings.emergency_kill_switch_active or emergency_kill_switch_is_active()),
             "live_trading_enabled": settings.live_trading_enabled,
             "limits": {
                 "max_position_size_pct": settings.max_position_size_pct,

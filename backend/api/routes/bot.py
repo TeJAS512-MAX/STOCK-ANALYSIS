@@ -34,6 +34,17 @@ class RunCycleRequest(BaseModel):
     auto_strategy: Optional[Literal["swing_cnc", "hybrid", "intraday"]] = None
 
 
+class LiveCashLedgerSeedRequest(BaseModel):
+    confirmed: bool = False
+    reason: str = Field(min_length=8, max_length=500)
+    rebase: bool = False
+
+
+class EmergencyKillSwitchResetRequest(BaseModel):
+    confirmed: bool = False
+    reason: str = Field(min_length=8, max_length=500)
+
+
 class ManualPaperOrderRequest(BaseModel):
     symbol: str
     # Accept both "direction"/"BUY"/"SELL" and legacy "side"/"buy"/"sell" from frontend
@@ -584,6 +595,128 @@ async def get_kill_rule_status():
     """Return automated live-vs-backtest Kill Rule monitor state."""
     perf = engine.get_performance_metrics()
     return perf.get("kill_rule") or {"triggered": False, "status": "MONITORING"}
+
+
+@router.get("/live-safety", dependencies=[Depends(require_api_access("admin"))])
+async def get_live_safety_state():
+    """Inspect persisted live safety state without exposing broker credentials."""
+    from core.config import get_settings
+    from trading.execution_agent import execution_agent
+    from trading.live_state import emergency_kill_switch_is_active, get_live_safety_store
+
+    store = get_live_safety_store()
+    pending = execution_agent.get_unresolved_executions()
+    return {
+        "live_trading_enabled": bool(get_settings().live_trading_enabled),
+        "emergency_kill_switch_active": bool(
+            get_settings().emergency_kill_switch_active or emergency_kill_switch_is_active()
+        ),
+        "emergency_kill_switch": store.get_kill_switch(),
+        "cash_ledger": store.get_cash_ledger(),
+        "pending_execution_count": len(pending),
+        "pending_execution_ids": [order.get("execution_id") for order in pending],
+    }
+
+
+@router.post("/live-cash-ledger/seed", summary="Seed or manually rebase the durable live cash ledger")
+async def seed_live_cash_ledger(
+    payload: LiveCashLedgerSeedRequest,
+    principal: dict = Depends(require_api_access("admin")),
+):
+    """Read broker funds and record an operator-confirmed cash baseline; never places orders."""
+    from fastapi import HTTPException
+    from core.config import get_settings
+    from trading.execution_agent import execution_agent
+    from trading.live_broker import LiveBroker
+    from trading.live_state import LiveStateError, get_live_safety_store
+
+    if not payload.confirmed:
+        raise HTTPException(status_code=400, detail="Set confirmed=true after checking the Upstox account funds.")
+
+    try:
+        pending = execution_agent.get_unresolved_executions()
+    except Exception as exc:
+        raise HTTPException(status_code=409, detail=f"Cannot verify persisted orders: {exc}")
+    if pending:
+        raise HTTPException(status_code=409, detail="Resolve all persisted pending orders before seeding or rebasing cash.")
+
+    broker = engine.broker
+    if broker is None or bool(getattr(broker, "is_paper", False)):
+        broker = LiveBroker(
+            api_key=os.environ.get("UPSTOX_API_KEY", ""),
+            api_secret=os.environ.get("UPSTOX_API_SECRET", ""),
+            redirect_uri=os.environ.get("UPSTOX_REDIRECT_URI", "https://127.0.0.1"),
+        )
+    try:
+        account = await broker.get_account()
+        if account.get("status") != "UPSTOX_CONNECTED":
+            raise HTTPException(status_code=502, detail=f"Upstox funds could not be verified: {account.get('status')}")
+        open_orders = await broker.get_orders()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Upstox read-only account verification failed: {exc}")
+
+    terminal = {"COMPLETE", "COMPLETED", "FILLED", "TRADED", "REJECTED", "CANCELLED", "CANCELED", "EXPIRED"}
+    if any(str(order.get("status") or "").strip().upper().replace(" ", "_") not in terminal for order in open_orders):
+        raise HTTPException(status_code=409, detail="Upstox has open orders; resolve them before seeding/rebasing cash.")
+
+    try:
+        ledger = get_live_safety_store().set_cash_baseline(
+            float(account["cash"]),
+            operator=str(principal.get("sub") or "admin"),
+            reason=payload.reason,
+            rebase=payload.rebase,
+        )
+    except LiveStateError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail=f"Upstox cash value was invalid: {exc}")
+
+    return {
+        "status": "seeded" if not payload.rebase else "rebased",
+        "live_trading_enabled": bool(get_settings().live_trading_enabled),
+        "ledger": ledger,
+        "message": "Cash baseline saved. Live trading remains subject to all readiness and reconciliation gates.",
+    }
+
+
+@router.post("/emergency-kill-switch/reset", summary="Manually reset the persisted emergency kill switch")
+async def reset_emergency_kill_switch(
+    payload: EmergencyKillSwitchResetRequest,
+    principal: dict = Depends(require_api_access("admin")),
+):
+    from fastapi import HTTPException
+    from pathlib import Path
+    from core.config import get_settings
+    from trading.live_state import get_live_safety_store
+
+    if not payload.confirmed:
+        raise HTTPException(status_code=400, detail="Set confirmed=true after reviewing the kill-switch trigger.")
+    settings = get_settings()
+    configured_active = os.environ.get("EMERGENCY_KILL_SWITCH_ACTIVE", "").strip().lower() in {"1", "true", "yes", "on"}
+    env_path = Path(__file__).resolve().parent.parent.parent.parent / ".env"
+    if env_path.is_file():
+        try:
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                key, sep, value = line.partition("=")
+                if sep and key.strip().upper() == "EMERGENCY_KILL_SWITCH_ACTIVE":
+                    configured_active = configured_active or value.strip().strip("\"'").lower() in {"1", "true", "yes", "on"}
+                    break
+        except OSError as exc:
+            raise HTTPException(status_code=503, detail=f"Could not check configured kill switch: {exc}")
+    if configured_active:
+        raise HTTPException(status_code=409, detail="EMERGENCY_KILL_SWITCH_ACTIVE is set in the process environment; clear it manually first.")
+    try:
+        state = get_live_safety_store().set_kill_switch(
+            False,
+            reason=payload.reason,
+            changed_by=str(principal.get("sub") or "admin"),
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Could not persist manual kill-switch reset: {exc}")
+    object.__setattr__(settings, "emergency_kill_switch_active", False)
+    return {"status": "reset", "emergency_kill_switch": state}
 
 
 @router.post("/kill-rule/reset", dependencies=[Depends(require_api_access("paper_trade"))])

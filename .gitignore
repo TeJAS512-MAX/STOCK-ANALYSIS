@@ -103,6 +103,7 @@ backend/data/*.html
 backend/data/*.txt
 backend/data/*.csv
 backend/data/*.md
+backend/data/live_safety.sqlite3*
 backend/data/mlruns/
 backend/data/parquet/
 ai_learning_memory.json

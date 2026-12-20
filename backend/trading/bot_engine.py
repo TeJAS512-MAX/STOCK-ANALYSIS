@@ -542,6 +542,12 @@ class AITradingEngine:
             "mismatches": [],
             "funds": {"status": "unverified"},
         }
+        try:
+            pending_recovery = await execution_agent.reconcile_pending_orders(broker)
+            result["pending_order_recovery"] = pending_recovery
+        except Exception as exc:
+            result["pending_order_recovery"] = {"status": "error", "reason": str(exc)}
+            result["mismatches"].append(f"Persisted pending orders could not be recovered: {exc}")
         snapshot_fn = getattr(broker, "get_reconciliation_snapshot", None)
         if not callable(snapshot_fn):
             result["mismatches"].append("Broker has no strict reconciliation snapshot API")
@@ -563,16 +569,26 @@ class AITradingEngine:
         except (KeyError, TypeError, ValueError):
             available_funds = net_margin = float("nan")
             funds_ok = False
+        cash_comparison: Dict[str, Any] = {"status": "invalid"}
+        if funds_ok:
+            try:
+                from trading.live_state import get_live_safety_store
+
+                cash_comparison = get_live_safety_store().compare_cash(available_funds)
+            except Exception as exc:
+                cash_comparison = {"status": "error", "reason": str(exc)}
         result["funds"] = {
-            "status": "uncompared" if funds_ok else "invalid",
+            "status": "uncompared" if cash_comparison.get("status") == "uninitialized" else cash_comparison.get("status"),
             "available_margin": available_funds if math.isfinite(available_funds) else None,
             "net_margin": net_margin if math.isfinite(net_margin) else None,
-            "internal_cash_comparison": "unavailable_no_persisted_cash_ledger",
+            "internal_cash_comparison": cash_comparison,
         }
         if not funds_ok:
             result["mismatches"].append("Broker funds response was invalid or negative")
-        else:
-            result["mismatches"].append("Broker funds cannot be compared: no persisted internal cash ledger exists")
+        elif cash_comparison.get("status") != "matched":
+            result["mismatches"].append(
+                "Broker funds differ from the persisted cash ledger or the ledger has not been initialized"
+            )
 
         expected: Dict[str, float] = {}
         try:
@@ -626,6 +642,8 @@ class AITradingEngine:
         internal_pending_ids: set[str] = set()
         unresolved_internal = []
         for execution in execution_agent.orders.values():
+            if str(execution.get("status") or "").upper() == "SUBMISSION_IN_PROGRESS" and not execution.get("child_orders"):
+                unresolved_internal.append(execution.get("execution_id"))
             for child in execution.get("child_orders", []):
                 if child.get("terminal"):
                     continue

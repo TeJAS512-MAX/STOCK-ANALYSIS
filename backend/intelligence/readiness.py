@@ -68,6 +68,12 @@ def evaluate_system_readiness(
 
     analytics_tok = _jwt_expiry_status(os.getenv("UPSTOX_ANALYTICS_TOKEN"))
     access_tok = _jwt_expiry_status(os.getenv("UPSTOX_ACCESS_TOKEN"))
+    try:
+        from trading.live_state import emergency_kill_switch_is_active
+
+        persisted_kill_switch_active = emergency_kill_switch_is_active()
+    except Exception:
+        persisted_kill_switch_active = True
 
     swing_oos_ready = bool(swing_status.get("swing_oos_ready", False))
     deep_quant_ready = bool(deep_status.get("passed_blind_holdout", False))
@@ -98,7 +104,7 @@ def evaluate_system_readiness(
         pass
 
     checks = {
-        "emergency_kill_switch_clear": not settings.emergency_kill_switch_active,
+        "emergency_kill_switch_clear": not settings.emergency_kill_switch_active and not persisted_kill_switch_active,
         "live_kill_rule_clear": live_kill_clear,
         "live_broker_transport_ready": live_transport_ready,
         "analytics_token_valid": bool(analytics_tok["present"] and not analytics_tok["expired"]),

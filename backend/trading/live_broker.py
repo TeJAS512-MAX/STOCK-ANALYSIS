@@ -10,7 +10,11 @@ WARNING: THIS MODULE PLACES ACTUAL ORDERS ON THE STOCK EXCHANGE.
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import json
 from datetime import datetime, timezone
+import threading
 from typing import Any, Dict, List, Optional
 import os
 
@@ -23,9 +27,56 @@ except ImportError:
 from core.config import get_settings
 from core.logging_config import audit, get_logger
 from services.interfaces import BrokerProvider
+from trading.live_state import emergency_kill_switch_is_active, get_live_safety_store
 
 logger = get_logger(__name__)
 settings = get_settings()
+_TOKEN_ALERTS: set[tuple[str, str]] = set()
+_TOKEN_ALERT_LOCK = threading.Lock()
+
+
+def _token_expiry_status(token: str | None) -> Dict[str, Any]:
+    """Decode JWT exp without treating token contents as trusted identity data."""
+    raw = str(token or "").strip()
+    if not raw:
+        return {"present": False, "expired": True, "expires_at": None, "remaining_seconds": None}
+    parts = raw.split(".")
+    if len(parts) != 3:
+        return {"present": True, "expired": False, "expires_at": None, "remaining_seconds": None}
+    try:
+        payload_b64 = parts[1] + "=" * (-len(parts[1]) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(payload_b64.encode("ascii")).decode("utf-8"))
+        exp = payload.get("exp")
+        if exp is None:
+            return {"present": True, "expired": False, "expires_at": None, "remaining_seconds": None}
+        expiry = datetime.fromtimestamp(float(exp), tz=timezone.utc)
+        remaining = (expiry - datetime.now(timezone.utc)).total_seconds()
+        return {
+            "present": True,
+            "expired": remaining <= 0,
+            "expires_at": expiry.isoformat(),
+            "remaining_seconds": remaining,
+        }
+    except (ValueError, TypeError, OverflowError, json.JSONDecodeError):
+        return {"present": True, "expired": False, "expires_at": None, "remaining_seconds": None}
+
+
+def _emit_token_alert(token: str, category: str, message: str, *, level: int) -> None:
+    """Log one actionable alert per token/category without logging the credential."""
+    fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()[:12]
+    key = (fingerprint, category)
+    with _TOKEN_ALERT_LOCK:
+        if key in _TOKEN_ALERTS:
+            return
+        _TOKEN_ALERTS.add(key)
+    logger.log(level, message)
+    audit("UPSTOX_TOKEN_EXPIRY_ALERT", category=category, token_fingerprint=fingerprint, message=message)
+    try:
+        from trading.bot_engine import engine
+
+        engine.add_log("ERROR" if level >= 40 else "WARN", message)
+    except Exception:
+        pass
 
 class LiveBroker(BrokerProvider):
     """
@@ -73,6 +124,38 @@ class LiveBroker(BrokerProvider):
             "Authorization": f"Bearer {self._upstox_access_token or ''}",
             "Accept": "application/json",
         }
+
+    def get_access_token_status(self) -> Dict[str, Any]:
+        """Return expiry metadata and emit near-expiry/unknown-expiry alerts."""
+        token = self._upstox_access_token or ""
+        status = _token_expiry_status(token)
+        remaining = status.get("remaining_seconds")
+        if not status["present"]:
+            _emit_token_alert(token or "missing", "missing", "Upstox access token is missing; live orders are blocked.", level=40)
+        elif status["expired"]:
+            _emit_token_alert(token, "expired", "Upstox access token is expired; live orders are blocked until refreshed.", level=40)
+        elif remaining is None:
+            _emit_token_alert(
+                token,
+                "expiry_unknown",
+                "Upstox access token expiry could not be decoded; verify it in the token status panel.",
+                level=30,
+            )
+        elif remaining <= 15 * 60:
+            _emit_token_alert(
+                token,
+                "expiring_soon",
+                "Upstox access token expires within 15 minutes; new live orders are blocked to avoid an ambiguous submit.",
+                level=40,
+            )
+        elif remaining <= 24 * 60 * 60:
+            _emit_token_alert(
+                token,
+                "expiring_24h",
+                "Upstox access token expires within 24 hours; refresh it before the next live session.",
+                level=30,
+            )
+        return status
 
     @staticmethod
     def _order_field(record: Any, name: str, default: Any = None) -> Any:
@@ -289,9 +372,25 @@ class LiveBroker(BrokerProvider):
         if live_settings.emergency_kill_switch_active or settings.emergency_kill_switch_active:
             logger.error("KILL SWITCH ACTIVE. Order blocked.")
             return {"status": "REJECTED", "reason": "KILL_SWITCH", "is_paper": False}
+        if emergency_kill_switch_is_active():
+            logger.error("PERSISTED KILL SWITCH ACTIVE. Order blocked.")
+            return {"status": "REJECTED", "reason": "KILL_SWITCH", "is_paper": False}
+        token_status = self.get_access_token_status()
         if not self._upstox_access_token:
             logger.error("Upstox access token missing.")
             return {"status": "REJECTED", "reason": "BROKER_NOT_INITIALIZED", "is_paper": False}
+        if token_status.get("expired"):
+            return {"status": "REJECTED", "reason": "UPSTOX_ACCESS_TOKEN_EXPIRED", "is_paper": False}
+        if token_status.get("remaining_seconds") is not None and token_status["remaining_seconds"] <= 15 * 60:
+            return {"status": "REJECTED", "reason": "UPSTOX_ACCESS_TOKEN_EXPIRING_SOON", "is_paper": False}
+        try:
+            cash_ledger = get_live_safety_store().get_cash_ledger()
+        except Exception as exc:
+            logger.critical("Live order blocked because durable cash ledger state is unreadable: %s", exc)
+            return {"status": "REJECTED", "reason": "LIVE_CASH_LEDGER_UNAVAILABLE", "is_paper": False}
+        if not cash_ledger.get("initialized"):
+            logger.error("Live order blocked because cash ledger has not been seeded from broker funds.")
+            return {"status": "REJECTED", "reason": "LIVE_CASH_LEDGER_NOT_INITIALIZED", "is_paper": False}
 
         transaction_type = 'BUY' if direction == "BUY" else 'SELL'
         order_type_upstox = 'MARKET' if order_type == "MARKET" else 'LIMIT'
