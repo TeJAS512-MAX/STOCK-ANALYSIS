@@ -31,6 +31,7 @@ async def test_get_live_quotes_batch_in_test_and_prod_modes(monkeypatch):
     assert set(test_res.keys()) == {"TCS", "INFY"}
 
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr("core.universe.is_nse_equity_session_open", lambda _dt: True)
     monkeypatch.setenv("UPSTOX_ANALYTICS_TOKEN", "analytics.token.sig")
     monkeypatch.setenv("UPSTOX_ACCESS_TOKEN", "revoked_live_token")
     umd._LIVE_QUOTE_CACHE.clear()
@@ -362,6 +363,7 @@ async def test_signals_dynamic_scan_overlay_and_1d_fallback(monkeypatch):
 
     # Exercise list_signals + list_swing_signals dynamic scan & live overlay paths
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr("core.universe.is_nse_equity_session_open", lambda _dt: True)
     monkeypatch.setenv("UPSTOX_ANALYTICS_TOKEN", "analytics.token.sig")
     sig_mod._SIGNALS_CACHE.update({"ts": 0.0, "payload": None})
     sig_mod._SWING_CACHE.clear()

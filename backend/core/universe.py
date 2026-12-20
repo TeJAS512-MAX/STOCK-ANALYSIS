@@ -7,9 +7,40 @@ source of truth without cross-layer imports.
 
 from __future__ import annotations
 
-from typing import Dict
+from datetime import datetime
+from typing import Any, Dict
+from zoneinfo import ZoneInfo
 
 from backtesting.historical_constituents import PIT_SYMBOL_SECTORS
+
+IST_ZONE = ZoneInfo("Asia/Kolkata")
+
+# Superseded legacy NSE ticker -> active replacement ticker
+SUPERSEDED_TICKER_ALIASES: Dict[str, str] = {
+    "ZOMATO": "ETERNAL",
+}
+
+
+def drop_superseded_aliases(data: dict[str, Any]) -> dict[str, Any]:
+    """Drop superseded ticker keys (e.g. ZOMATO) when the active replacement (ETERNAL) exists."""
+    present = {str(k).upper() for k in data}
+    return {
+        k: v
+        for k, v in data.items()
+        if not (
+            str(k).upper() in SUPERSEDED_TICKER_ALIASES
+            and SUPERSEDED_TICKER_ALIASES[str(k).upper()] in present
+        )
+    }
+
+
+def is_nse_equity_session_open(now_dt: datetime) -> bool:
+    """Return True during NSE equity CNC session (Mon-Fri, 09:15-15:30 IST)."""
+    ist = now_dt.astimezone(IST_ZONE)
+    if ist.weekday() >= 5:
+        return False
+    hm = ist.hour * 60 + ist.minute
+    return (9 * 60 + 15) <= hm < (15 * 60 + 30)
 
 # Canonical active NSE equity -> sector classification
 NSE_SYMBOL_SECTORS: Dict[str, str] = {

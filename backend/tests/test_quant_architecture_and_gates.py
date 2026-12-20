@@ -616,3 +616,201 @@ def test_readiness_fails_closed_when_dsr_or_stress_evidence_is_missing(monkeypat
     assert report["checks"]["monte_carlo_stress_passed"] is False
     assert report["paper_ready"] is False
     assert report["live_capital_ready"] is False
+
+
+def test_superseded_zomato_alias_dropped_when_eternal_present():
+    """ZOMATO must be dropped from audits/caches whenever ETERNAL is present, and kept otherwise."""
+    from core.universe import drop_superseded_aliases
+
+    stale_zomato = [
+        {"timestamp": "2026-11-26T00:00:00+05:30", "open": 250.0, "high": 252.0, "low": 248.0, "close": 251.0, "volume": 1000},
+        {"timestamp": "2026-11-27T00:00:00+05:30", "open": 251.0, "high": 253.0, "low": 249.0, "close": 252.0, "volume": 1000},
+    ]
+    fresh_eternal = [
+        {"timestamp": "2026-12-17T00:00:00+05:30", "open": 408.0, "high": 412.0, "low": 406.0, "close": 410.0, "volume": 5000},
+        {"timestamp": "2026-12-18T00:00:00+05:30", "open": 410.0, "high": 414.0, "low": 407.0, "close": 410.25, "volume": 5000},
+    ]
+    cleaned = drop_superseded_aliases({"ZOMATO": stale_zomato, "ETERNAL": fresh_eternal})
+    assert "ETERNAL" in cleaned and "ZOMATO" not in cleaned
+    assert "ZOMATO" in drop_superseded_aliases({"ZOMATO": stale_zomato})
+
+    rep = audit_ohlcv_quality({"ZOMATO": stale_zomato, "ETERNAL": fresh_eternal})
+    assert rep["symbols_checked"] == 1
+    assert rep["stale_symbols_count"] == 0
+
+
+def test_order_book_imbalance_neutral_on_onesided_or_closed_market(monkeypatch):
+    """One-sided books and closed-market ticks must yield neutral imbalance and skip live feature updates."""
+    from intelligence.feature_store import live_feature_store, order_book_imbalance
+    from services.ingestion import LiveFeed
+    from services.providers.upstox_market_data import _normalize_upstox_quote
+
+    assert order_book_imbalance(0.0, 20844.0) == 0.0
+    assert order_book_imbalance(507.0, 0.0) == 0.0
+    assert order_book_imbalance(0.0, 0.0) == 0.0
+    assert order_book_imbalance(300.0, 100.0) == 0.5
+
+    # Closed-market Sunday tick in non-mock live mode skips FeatureStore and zeroes imbalance
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(
+        "core.universe.is_nse_equity_session_open",
+        lambda _dt: False,
+    )
+    q_norm = _normalize_upstox_quote(
+        "RELIANCE",
+        "NSE_EQ|INE002A01018",
+        {
+            "last_price": 1246.0,
+            "ohlc": {"open": 1247.9, "high": 1261.0, "low": 1239.2, "close": 1246.0},
+            "depth": {"buy": [{"price": 1245.5, "quantity": 500}], "sell": [{"price": 1246.0, "quantity": 100}]},
+            "volume": 1000,
+        },
+    )
+    assert q_norm["order_book_imbalance"] == 0.0
+
+    called = {"count": 0}
+    monkeypatch.setattr(live_feature_store, "update", lambda _t: called.__setitem__("count", called["count"] + 1) or {})
+    feed = LiveFeed(mock=False)
+    out = feed.on_tick({
+        "symbol": "RELIANCE",
+        "timestamp": "2026-12-20T11:41:10+00:00",
+        "ltp": 1246.0,
+        "bid_qty": 500.0,
+        "ask_qty": 100.0,
+        "order_book_imbalance": 0.66,
+    })
+    assert out["order_book_imbalance"] == 0.0
+    assert called["count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_quote_route_reports_unregistered_supported_sector_symbol():
+    """Unregistered sector symbol (TATAMOTORS) gives clear unsupported message; unknown symbol keeps legacy 404."""
+    from fastapi import HTTPException
+    from api.routes.signals import get_symbol_live_quote
+
+    with pytest.raises(HTTPException) as exc1:
+        await get_symbol_live_quote("TATAMOTORS")
+    assert exc1.value.status_code == 404
+    assert "not supported for live Upstox quotes" in str(exc1.value.detail)
+
+    with pytest.raises(HTTPException) as exc2:
+        await get_symbol_live_quote("BOGUSXYZ99")
+    assert exc2.value.status_code == 404
+    assert "Unknown NSE symbol: BOGUSXYZ99" in str(exc2.value.detail)
+
+
+@pytest.mark.asyncio
+async def test_target_portfolio_and_data_quality_caching_and_invalidation(monkeypatch, tmp_path):
+    """Caches target-portfolio by (capital, held) with invalidation, and data-quality by file mtime."""
+    from api.routes import bot as bot_routes
+    from api.routes import signals as sig_routes
+    from trading import bot_engine as be_mod
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+
+    # 1. target-portfolio cache + held_symbols separation + invalidation
+    calls = {"tp": 0}
+    def _fake_tp(**kw):
+        calls["tp"] += 1
+        return {
+            "status": "ok",
+            "capital_inr": kw["capital"],
+            "held": sorted(kw["held_symbols"] or ()),
+            "call_no": calls["tp"],
+        }
+
+    class _FakeBroker:
+        def __init__(self, syms):
+            self._syms = syms
+
+        async def get_positions(self):
+            return [{"symbol": s} for s in self._syms]
+
+    orig_broker = be_mod.engine.broker
+    bot_routes.invalidate_target_portfolio_cache()
+    monkeypatch.setattr("services.signal_service.generate_daily_target_portfolio", _fake_tp)
+    try:
+        be_mod.engine.broker = _FakeBroker(["RELIANCE"])
+        r1 = await bot_routes.get_daily_target_portfolio(capital=50_000.0)
+        r2 = await bot_routes.get_daily_target_portfolio(capital=50_000.0)
+        assert r1["call_no"] == 1 and r2["call_no"] == 1
+
+        # Different held symbols produces distinct cache key
+        be_mod.engine.broker = _FakeBroker(["TCS"])
+        r3 = await bot_routes.get_daily_target_portfolio(capital=50_000.0)
+        assert r3["call_no"] == 2 and r3["held"] == ["TCS"]
+
+        # Invalidation forces fresh computation
+        bot_routes.invalidate_target_portfolio_cache()
+        r4 = await bot_routes.get_daily_target_portfolio(capital=50_000.0)
+        assert r4["call_no"] == 3
+    finally:
+        be_mod.engine.broker = orig_broker
+        bot_routes.invalidate_target_portfolio_cache()
+
+    # 2. data-quality cache keyed by file mtime/size
+    fake_cache = tmp_path / "daily.json"
+    fake_cache.write_text(json.dumps({
+        "RELIANCE": [
+            {"timestamp": "2026-12-18T00:00:00+05:30", "open": 1240.0, "high": 1250.0, "low": 1235.0, "close": 1246.0, "volume": 1000}
+        ]
+    }), encoding="utf-8")
+    monkeypatch.setattr("intelligence.swing_alpha.DAILY_CACHE_PATH", fake_cache)
+    sig_routes._DATA_QUALITY_CACHE.update({"sig": None, "payload": None, "refreshing": False})
+    dq_calls = {"n": 0}
+    orig_compute = sig_routes._compute_data_quality_audit
+
+    async def _wrapped_compute(path):
+        dq_calls["n"] += 1
+        return await orig_compute(path)
+
+    monkeypatch.setattr(sig_routes, "_compute_data_quality_audit", _wrapped_compute)
+    d1 = await sig_routes.get_data_quality_audit()
+    d2 = await sig_routes.get_data_quality_audit()
+    assert d1["passed"] is True and d2["passed"] is True
+    assert dq_calls["n"] == 1
+    sig_routes._DATA_QUALITY_CACHE.update({"sig": None, "payload": None, "refreshing": False})
+
+
+@pytest.mark.asyncio
+async def test_swing_route_overlays_live_quotes_on_skipped_rows(monkeypatch):
+    """list_swing_signals must overlay live_ltp/live_change_pct onto skipped_* buckets as well."""
+    from api.routes import signals as sig_routes
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setenv("UPSTOX_ANALYTICS_TOKEN", "analytics.token.sig")
+    sig_routes._SWING_CACHE.clear()
+
+    monkeypatch.setattr(
+        "intelligence.swing_alpha.score_latest_swing_universe",
+        lambda **kw: {
+            "status": "ok",
+            "stale_days": 0,
+            "all_ranked": [{"symbol": "TATASTEEL", "last_close": 160.0}],
+            "recommendations": [],
+            "skipped_cost_hurdle": [{"symbol": "TATASTEEL", "last_close": 160.0}],
+            "skipped_unaffordable": [{"symbol": "BAJAJ-AUTO", "last_close": 10000.0}],
+            "skipped_risk_veto": [{"symbol": "GAIL", "last_close": 188.0}],
+            "skipped_liquidity": [],
+        },
+    )
+    monkeypatch.setattr("intelligence.swing_alpha.get_swing_status", lambda: {"swing_oos_ready": False})
+    monkeypatch.setattr("services.providers.upstox_market_data.get_market_data_token", lambda: "tok")
+
+    async def _fake_batch(syms):
+        return {
+            "TATASTEEL": {"ltp": 163.2, "close": 160.0, "timestamp": "2026-12-18T10:00:00+00:00"},
+            "BAJAJ-AUTO": {"ltp": 10351.0, "close": 10000.0, "timestamp": "2026-12-18T10:00:00+00:00"},
+            "GAIL": {"ltp": 190.0, "close": 188.0, "timestamp": "2026-12-18T10:00:00+00:00"},
+        }
+
+    monkeypatch.setattr("services.providers.upstox_market_data.get_live_quotes_batch", _fake_batch)
+    try:
+        res = await sig_routes.list_swing_signals(capital=50_000.0)
+        assert res["skipped_cost_hurdle"][0]["live_ltp"] == 163.2
+        assert res["skipped_cost_hurdle"][0]["live_change_pct"] == 2.0
+        assert res["skipped_unaffordable"][0]["live_ltp"] == 10351.0
+        assert res["skipped_risk_veto"][0]["live_ltp"] == 190.0
+    finally:
+        sig_routes._SWING_CACHE.clear()

@@ -132,7 +132,11 @@ async def refresh_daily_cache_from_upstox_to(
             }
 
     try:
-        cache: dict[str, list[dict[str, Any]]] = json.loads(daily_cache_path.read_text(encoding="utf-8"))
+        from core.universe import drop_superseded_aliases
+
+        cache: dict[str, list[dict[str, Any]]] = drop_superseded_aliases(
+            json.loads(daily_cache_path.read_text(encoding="utf-8"))
+        )
     except (json.JSONDecodeError, OSError) as exc:
         return {"status": "error", "reason": str(exc), "updated_symbols": 0, "repaired_split_symbols": []}
 

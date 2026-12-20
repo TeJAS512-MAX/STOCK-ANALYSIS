@@ -24,6 +24,8 @@ _SIGNALS_TTL_SECONDS = 5.0
 _SWING_TTL_SECONDS = 8.0
 _BG_DAILY_REFRESH_LOCK = asyncio.Lock()
 _BG_DAILY_REFRESH_TS = 0.0
+_DATA_QUALITY_LOCK = asyncio.Lock()
+_DATA_QUALITY_CACHE: dict[str, object] = {"sig": None, "payload": None, "refreshing": False}
 
 # Instruments the AI watches — must match upstox_market_data.INSTRUMENT_KEYS
 WATCHLIST = ['RELIANCE', 'INFY', 'TCS', 'SBIN', 'ETERNAL', 'ITC', 'ICICIBANK', 'WIPRO']
@@ -281,6 +283,10 @@ async def list_swing_signals(capital: Annotated[float | None, Query(gt=0.0, le=1
         scored = await asyncio.to_thread(score_latest_swing_universe, capital=effective_capital)
         ranked = [dict(row) for row in (scored.get("all_ranked") or [])]
         recs = [dict(row) for row in (scored.get("recommendations") or [])]
+        skipped_cost = [dict(row) for row in (scored.get("skipped_cost_hurdle") or [])]
+        skipped_unaff = [dict(row) for row in (scored.get("skipped_unaffordable") or [])]
+        skipped_risk = [dict(row) for row in (scored.get("skipped_risk_veto") or [])]
+        skipped_liq = [dict(row) for row in (scored.get("skipped_liquidity") or [])]
         live_synced_at: str | None = None
 
         if use_cache and ranked and get_market_data_token():
@@ -296,17 +302,31 @@ async def list_swing_signals(capital: Annotated[float | None, Query(gt=0.0, le=1
                             if res.get("updated_symbols", 0) > 0:
                                 _SWING_CACHE.clear()
                                 _SIGNALS_CACHE.update({"ts": 0.0, "payload": None})
+                                _DATA_QUALITY_CACHE.update({"sig": None, "payload": None})
+                                try:
+                                    from api.routes.bot import invalidate_target_portfolio_cache
+
+                                    invalidate_target_portfolio_cache()
+                                except Exception:
+                                    pass
                         except Exception:
                             pass
 
                 asyncio.create_task(_bg_daily_sync())
 
             try:
-                ranked_syms = [str(r.get("symbol") or "").upper() for r in ranked if r.get("symbol")]
+                all_overlay_rows = [*ranked, *recs, *skipped_cost, *skipped_unaff, *skipped_risk, *skipped_liq]
+                ranked_syms = list(
+                    dict.fromkeys(str(r.get("symbol") or "").upper() for r in all_overlay_rows if r.get("symbol"))
+                )
                 quote_map = await asyncio.wait_for(get_live_quotes_batch(ranked_syms), timeout=4.0)
                 if quote_map:
                     updated_ranked = _overlay_live_quotes_on_swing(ranked, quote_map, effective_capital, recalc_qty=False)
                     _overlay_live_quotes_on_swing(recs, quote_map, effective_capital, recalc_qty=True)
+                    _overlay_live_quotes_on_swing(skipped_cost, quote_map, effective_capital, recalc_qty=False)
+                    _overlay_live_quotes_on_swing(skipped_unaff, quote_map, effective_capital, recalc_qty=False)
+                    _overlay_live_quotes_on_swing(skipped_risk, quote_map, effective_capital, recalc_qty=False)
+                    _overlay_live_quotes_on_swing(skipped_liq, quote_map, effective_capital, recalc_qty=False)
                     if updated_ranked:
                         live_synced_at = datetime.now(ZoneInfo("Asia/Kolkata")).isoformat()
             except Exception:
@@ -316,6 +336,10 @@ async def list_swing_signals(capital: Annotated[float | None, Query(gt=0.0, le=1
             **scored,
             "all_ranked": ranked,
             "recommendations": recs,
+            "skipped_cost_hurdle": skipped_cost,
+            "skipped_unaffordable": skipped_unaff,
+            "skipped_risk_veto": skipped_risk,
+            "skipped_liquidity": skipped_liq,
             "data_source": "Upstox Real-Time NSE + Swing Alpha" if live_synced_at else scored.get("data_source"),
             "quotes_synced_at": live_synced_at,
             "universe_symbols": sorted(INSTRUMENT_KEYS.keys()),
@@ -335,6 +359,11 @@ async def get_symbol_live_quote(symbol: str):
 
     sym = symbol.strip().upper()
     if sym not in INSTRUMENT_KEYS:
+        if sym in SYMBOL_SECTORS:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Symbol '{sym}' is not supported for live Upstox quotes (not registered in INSTRUMENT_KEYS).",
+            )
         raise HTTPException(status_code=404, detail=f"Unknown NSE symbol: {sym}")
 
     try:
@@ -483,17 +512,54 @@ async def get_symbol_indian_factors(symbol: str, refresh: bool = False):
     return await asyncio.to_thread(get_symbol_factor_profile, symbol.strip().upper(), allow_network=refresh)
 
 
+async def _compute_data_quality_audit(cache_path) -> dict:
+    import json
+    from services.parquet_store import audit_ohlcv_quality
+
+    cached = await asyncio.to_thread(lambda: json.loads(cache_path.read_text(encoding="utf-8")))
+    return await asyncio.to_thread(audit_ohlcv_quality, cached)
+
+
 @router.get("/data-quality", summary="Run OHLCV data-quality audit (splits/bonuses, stale candles, session gaps)", dependencies=[Depends(require_api_access("read:signals"))])
 async def get_data_quality_audit():
-    """Audit cached daily NSE OHLCV history for unadjusted splits, stale symbols, and missing sessions."""
-    import json
+    """Audit cached daily NSE OHLCV history (cached by file mtime + background refresh)."""
     from intelligence.swing_alpha import DAILY_CACHE_PATH
-    from services.parquet_store import audit_ohlcv_quality
 
     if not DAILY_CACHE_PATH.is_file():
         return {"passed": False, "reason": "daily_cache_missing"}
-    cached = await asyncio.to_thread(lambda: json.loads(DAILY_CACHE_PATH.read_text(encoding="utf-8")))
-    return await asyncio.to_thread(audit_ohlcv_quality, cached)
+
+    st = DAILY_CACHE_PATH.stat()
+    sig = (str(DAILY_CACHE_PATH), st.st_mtime_ns, st.st_size)
+    use_cache = "PYTEST_CURRENT_TEST" not in os.environ
+
+    if use_cache:
+        cached_payload = _DATA_QUALITY_CACHE.get("payload")
+        if cached_payload is not None and _DATA_QUALITY_CACHE.get("sig") == sig:
+            return cached_payload
+        if cached_payload is not None and not _DATA_QUALITY_CACHE.get("refreshing"):
+            _DATA_QUALITY_CACHE["refreshing"] = True
+
+            async def _bg_refresh_dq(target_sig: tuple) -> None:
+                try:
+                    fresh = await _compute_data_quality_audit(DAILY_CACHE_PATH)
+                    _DATA_QUALITY_CACHE["sig"] = target_sig
+                    _DATA_QUALITY_CACHE["payload"] = fresh
+                except Exception:
+                    logger.exception("Background data-quality audit refresh failed")
+                finally:
+                    _DATA_QUALITY_CACHE["refreshing"] = False
+
+            asyncio.create_task(_bg_refresh_dq(sig))
+            return cached_payload
+
+    async with _DATA_QUALITY_LOCK:
+        if use_cache and _DATA_QUALITY_CACHE.get("payload") is not None and _DATA_QUALITY_CACHE.get("sig") == sig:
+            return _DATA_QUALITY_CACHE["payload"]
+        fresh = await _compute_data_quality_audit(DAILY_CACHE_PATH)
+        if use_cache:
+            _DATA_QUALITY_CACHE["sig"] = sig
+            _DATA_QUALITY_CACHE["payload"] = fresh
+        return fresh
 
 
 @router.get("/{thesis_id}", summary="Get trade thesis detail", dependencies=[Depends(require_api_access("read:signals"))])

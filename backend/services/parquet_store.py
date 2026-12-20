@@ -173,7 +173,9 @@ def audit_ohlcv_quality(
 ) -> dict[str, Any]:
     """Pre-flight audit for splits/bonus jumps, stale candles, OHLC anomalies, and missing NSE sessions."""
     from datetime import date
+    from core.universe import drop_superseded_aliases
 
+    candles_by_symbol = drop_superseded_aliases(candles_by_symbol)
     flagged_splits: list[dict[str, Any]] = []
     stale_symbols: list[dict[str, Any]] = []
     ohlc_violations: list[dict[str, Any]] = []
@@ -274,7 +276,9 @@ def save_versioned_parquet_snapshot(
     import hashlib
     import json
     from datetime import datetime, timezone
+    from core.universe import drop_superseded_aliases
 
+    candles_by_symbol = drop_superseded_aliases(candles_by_symbol)
     audit_rep = audit_ohlcv_quality(candles_by_symbol)
     written = save_universe_parquet(candles_by_symbol, interval=interval, parquet_root=parquet_root)
     snap_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -304,10 +308,12 @@ def load_validated_daily_universe(
 ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
     """Single validated OHLCV data layer: prefer Parquet snapshot, audit quality, fallback to JSON cache."""
     import json
+    from core.universe import drop_superseded_aliases
 
     root = parquet_root or PARQUET_ROOT
     parquet_data = load_universe_parquet(interval=interval, parquet_root=root)
     if parquet_data:
+        parquet_data = drop_superseded_aliases(parquet_data)
         audit_rep = audit_ohlcv_quality(parquet_data)
         if audit_rep.get("passed"):
             return parquet_data, {
@@ -319,6 +325,7 @@ def load_validated_daily_universe(
     if json_fallback_path is not None and json_fallback_path.is_file():
         raw = json.loads(json_fallback_path.read_text(encoding="utf-8"))
         if isinstance(raw, dict) and raw:
+            raw = drop_superseded_aliases(raw)
             audit_rep = audit_ohlcv_quality(raw)
             if auto_snapshot_from_fallback and "PYTEST_CURRENT_TEST" not in os.environ:
                 try:
