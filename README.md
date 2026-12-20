@@ -147,6 +147,8 @@ git clone <repo>
 cd market-intelligence-ai
 cp .env.example .env
 # Edit .env — fill in your API keys
+# Set REDIS_PASSWORD to a unique 64-character hexadecimal secret before Docker Compose.
+# For a remote deployment, set NEXT_PUBLIC_API_URL and NEXT_PUBLIC_WS_URL to your HTTPS/WSS proxy origin.
 ```
 
 ### 2. Start all services
@@ -163,6 +165,15 @@ docker compose -f infrastructure/docker-compose.yml up -d
 
 On Windows, `start.bat` starts the unified FastAPI backend on port 8000 and the unified Next.js dashboard on port 3000.
 Before running it, close any existing app using ports 3000 or 8000.
+
+The Compose stack is configured for a production build: Uvicorn runs without `--reload`,
+Next.js uses its production image target, and both application ports bind to loopback for
+a host reverse proxy. MongoDB remains available to local tools such as Compass on
+`127.0.0.1:27020`; Redis is only reachable on the Compose network. Compose intentionally
+refuses to start until `REDIS_PASSWORD` is non-empty. Use a unique 64-character hexadecimal
+secret so the Redis URL values remain valid without URL-escaping. The live-safety SQLite
+database is stored in a named Docker volume so pending orders and the kill switch survive
+container replacement.
 
 ---
 

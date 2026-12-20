@@ -13,7 +13,7 @@ from fastapi import APIRouter, Query
 router = APIRouter()
 EVENTS_PATH = Path(__file__).parents[2] / "data" / "events_db.json"
 _NEWS_REFRESH_LOCK = asyncio.Lock()
-_LAST_NEWS_REFRESH_MONOTONIC = 0.0
+_LAST_NEWS_REFRESH_MONOTONIC = float("-inf")
 _NEWS_STALE_SECONDS = 900.0
 
 

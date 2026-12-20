@@ -280,7 +280,12 @@ def get_live_safety_store() -> LiveSafetyStore:
         key = "test:" + hashlib.sha1(pytest_name.encode("utf-8")).hexdigest()
         path = Path(tempfile.gettempdir()) / f"apex_live_safety_{os.getpid()}_{key[5:]}.sqlite3"
     else:
-        path = Path(__file__).resolve().parent.parent / "data" / "live_safety.sqlite3"
+        configured_path = os.environ.get("LIVE_SAFETY_DB_PATH", "").strip()
+        path = (
+            Path(configured_path).expanduser()
+            if configured_path
+            else Path(__file__).resolve().parent.parent / "data" / "live_safety.sqlite3"
+        )
         key = "runtime:" + str(path)
     with _STORES_LOCK:
         if key not in _STORES:

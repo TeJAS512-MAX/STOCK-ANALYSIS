@@ -19,10 +19,11 @@ COPY . .
 
 # ── Logs directory ────────────────────────────────────────────
 RUN mkdir -p /var/log/market-intelligence
+RUN mkdir -p /var/lib/market-intelligence
 
 # ── Non-root user ────────────────────────────────────────────
 RUN adduser --disabled-password --gecos "" appuser && \
-    chown -R appuser:appuser /app /var/log/market-intelligence
+    chown -R appuser:appuser /app /var/log/market-intelligence /var/lib/market-intelligence
 USER appuser
 
 EXPOSE 8000

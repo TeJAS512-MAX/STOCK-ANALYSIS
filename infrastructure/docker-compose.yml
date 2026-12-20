@@ -13,7 +13,8 @@ services:
     restart: unless-stopped
     command: ["mongod", "--port", "27020", "--bind_ip_all"]
     ports:
-      - "27020:27020"
+      # Keep Compass available on this host without exposing MongoDB publicly.
+      - "127.0.0.1:27020:27020"
     volumes:
       - mongo_data:/data/db
     healthcheck:
@@ -27,13 +28,20 @@ services:
     image: redis:7-alpine
     container_name: mi_redis
     restart: unless-stopped
-    command: redis-server --requirepass ${REDIS_PASSWORD:-} --maxmemory 512mb --maxmemory-policy allkeys-lru
-    ports:
-      - "6379:6379"
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set a non-empty REDIS_PASSWORD in .env}
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD:?Set a non-empty REDIS_PASSWORD in .env}
+      - --maxmemory
+      - 512mb
+      - --maxmemory-policy
+      - allkeys-lru
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -50,12 +58,16 @@ services:
     environment:
       MONGODB_URL: mongodb://mongo:27020/
       REDIS_HOST: redis
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set a non-empty REDIS_PASSWORD in .env}@redis:6379/0
+      CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:?Set a non-empty REDIS_PASSWORD in .env}@redis:6379/1
+      CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:?Set a non-empty REDIS_PASSWORD in .env}@redis:6379/2
+      LIVE_SAFETY_DB_PATH: /var/lib/market-intelligence/live_safety.sqlite3
       DEBUG: "false"
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
-      - ../backend:/app
       - backend_logs:/var/log/market-intelligence
+      - backend_safety_data:/var/lib/market-intelligence
     depends_on:
       mongo:
         condition: service_healthy
@@ -67,33 +79,32 @@ services:
       timeout: 10s
       retries: 3
       start_period: 40s
-    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --workers 1
 
   # ── Next.js Frontend (Market Dashboard + SME Finance Hub) ──
   frontend:
     build:
       context: ../frontend
       dockerfile: Dockerfile
-      target: development
+      target: production
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://127.0.0.1:8000}
+        NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:-ws://127.0.0.1:8000}
     container_name: mi_frontend
     restart: unless-stopped
     environment:
-      NEXT_PUBLIC_API_URL: http://127.0.0.1:8000
-      NEXT_PUBLIC_WS_URL: ws://127.0.0.1:8000
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://127.0.0.1:8000}
+      NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:-ws://127.0.0.1:8000}
     ports:
-      - "3000:3000"
-    volumes:
-      - ../frontend:/app
-      - /app/node_modules
-      - /app/.next
+      - "127.0.0.1:3000:3000"
     depends_on:
       - backend
-    command: npm run dev
 
 volumes:
   mongo_data:
   redis_data:
   backend_logs:
+  backend_safety_data:
 
 networks:
   default:

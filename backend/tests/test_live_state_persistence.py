@@ -42,6 +42,20 @@ def test_live_state_store_persists_kill_switch_orders_and_cash(tmp_path):
     assert duplicate["expected_cash_inr"] == pytest.approx(9798.5)
 
 
+def test_runtime_store_uses_configured_persistent_path(tmp_path, monkeypatch):
+    from trading import live_state
+
+    path = tmp_path / "mounted-volume" / "live-safety.sqlite3"
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setenv("LIVE_SAFETY_DB_PATH", str(path))
+
+    store = live_state.get_live_safety_store()
+    store.set_kill_switch(True, reason="container persistence test", changed_by="test")
+
+    assert store.path == path
+    assert path.is_file()
+
+
 @pytest.mark.asyncio
 async def test_execution_agent_persists_unknown_submission_before_restart(tmp_path):
     store = LiveSafetyStore(tmp_path / "live-safety.sqlite3")

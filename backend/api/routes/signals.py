@@ -23,7 +23,7 @@ _SWING_CACHE: dict[float, tuple[float, dict]] = {}
 _SIGNALS_TTL_SECONDS = 5.0
 _SWING_TTL_SECONDS = 8.0
 _BG_DAILY_REFRESH_LOCK = asyncio.Lock()
-_BG_DAILY_REFRESH_TS = 0.0
+_BG_DAILY_REFRESH_TS = float("-inf")
 _DATA_QUALITY_LOCK = asyncio.Lock()
 _DATA_QUALITY_CACHE: dict[str, object] = {"sig": None, "payload": None, "refreshing": False}
 

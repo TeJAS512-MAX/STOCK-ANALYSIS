@@ -129,7 +129,7 @@ async def test_news_staleness_filters_simulated_and_refreshes(monkeypatch, tmp_p
 
     monkeypatch.setattr(rss_mod, "ingest_public_news", _fake_ingest)
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    monkeypatch.setattr(news_route, "_LAST_NEWS_REFRESH_MONOTONIC", 0.0)
+    monkeypatch.setattr(news_route, "_LAST_NEWS_REFRESH_MONOTONIC", float("-inf"))
 
     payload = await news_route.list_news(limit=5)
     assert refreshed["called"] is True
@@ -395,7 +395,7 @@ async def test_signals_dynamic_scan_overlay_and_1d_fallback(monkeypatch):
             return {"updated_symbols": 1}
 
         monkeypatch.setattr(sa_mod, "refresh_daily_cache_from_upstox", _fake_bg_refresh)
-        monkeypatch.setattr(sig_mod, "_BG_DAILY_REFRESH_TS", 0.0)
+        monkeypatch.setattr(sig_mod, "_BG_DAILY_REFRESH_TS", float("-inf"))
         from intelligence import deep_quant_net as dq_mod
         monkeypatch.setattr(dq_mod, "predict_deep_swing_for_universe", lambda **kw: {"DABUR": {"deep_pred_15d_pct": 1.2}})
         monkeypatch.setattr(
@@ -504,7 +504,7 @@ async def test_main_live_stream_ws_and_edge_branches(monkeypatch, tmp_path):
     monkeypatch.setattr(news_mod, "EVENTS_PATH", bad_ev)
     assert news_mod._read_real_events() == []
     assert news_mod._events_are_stale([{"headline": "No ts"}]) is True
-    monkeypatch.setattr(news_mod, "_LAST_NEWS_REFRESH_MONOTONIC", 0.0)
+    monkeypatch.setattr(news_mod, "_LAST_NEWS_REFRESH_MONOTONIC", float("-inf"))
     async def _err_news():
         raise RuntimeError("rss down")
     monkeypatch.setattr("intelligence.rss_ingester.ingest_public_news", _err_news)
@@ -523,7 +523,7 @@ async def test_main_live_stream_ws_and_edge_branches(monkeypatch, tmp_path):
         from intelligence import swing_alpha as sa_mod
         monkeypatch.setattr(sa_mod, "score_latest_swing_universe", lambda **kw: {"status": "ok", "stale_days": 1, "all_ranked": [{"symbol": "TCS", "rank": 1, "last_close": 3500.0}], "recommendations": []})
         monkeypatch.setattr(sa_mod, "refresh_daily_cache_from_upstox", lambda **kw: (_ for _ in ()).throw(RuntimeError("sync fail")))
-        monkeypatch.setattr(sig_mod, "_BG_DAILY_REFRESH_TS", 0.0)
+        monkeypatch.setattr(sig_mod, "_BG_DAILY_REFRESH_TS", float("-inf"))
         monkeypatch.setattr(umd, "get_live_quotes_batch", lambda syms: _async_val({}))
         sw_err = await sig_mod.list_swing_signals()
         await asyncio.sleep(0.02)

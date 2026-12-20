@@ -170,9 +170,11 @@ class AITradingEngine:
         self.auto_strategy: AutoStrategyMode = "swing_cnc"
         self.cycle_count = 0
         self.last_cycle_at: Optional[str] = None
-        self._last_cache_refresh: float = 0.0
-        self._last_news_sync: float = 0.0
-        self._last_offhours_log: float = 0.0
+        # Monotonic clocks start near zero after boot. A negative-infinity
+        # sentinel guarantees the first refresh/log runs immediately.
+        self._last_cache_refresh: float = float("-inf")
+        self._last_news_sync: float = float("-inf")
+        self._last_offhours_log: float = float("-inf")
         self._latest_quote_ts: Dict[str, Any] = {}
         self._last_reconciliation: Dict[str, Any] | None = None
         self.enforce_cnc_cost_hurdle: bool = "PYTEST_CURRENT_TEST" not in os.environ
