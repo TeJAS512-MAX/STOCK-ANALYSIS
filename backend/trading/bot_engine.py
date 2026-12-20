@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 import zoneinfo
 
+from core.experiment_config import SwingExperimentConfig, is_swing_entry_gap_acceptable
 from core.universe import NSE_SYMBOL_SECTORS, SYMBOL_SECTORS
 from intelligence.decision_engine import evaluate_ensemble_consensus
 from risk.risk_manager import RiskManager
@@ -13,11 +14,12 @@ from services.providers.upstox_market_data import get_live_quote
 
 AutoStrategyMode = Literal["swing_cnc", "hybrid", "intraday"]
 BOT_RUNTIME_STATE_PATH = Path(__file__).parent.parent / "data" / "bot_runtime_state.json"
-SWING_PROTECTIVE_STOP_PCT = -8.0
-SWING_TRAILING_ACTIVATION_PCT = 6.0
-SWING_TRAILING_LOCK_PCT = 0.5
-SWING_ENTRY_MAX_GAP_PCT = 2.0
-SWING_ENTRY_MIN_GAP_PCT = -4.0
+_SWING_RUNTIME_CFG = SwingExperimentConfig()
+SWING_PROTECTIVE_STOP_PCT = -_SWING_RUNTIME_CFG.hard_stop_pct
+SWING_TRAILING_ACTIVATION_PCT = _SWING_RUNTIME_CFG.trail_arm_pct
+SWING_TRAILING_LOCK_PCT = _SWING_RUNTIME_CFG.trail_lock_pct
+SWING_ENTRY_MAX_GAP_PCT = _SWING_RUNTIME_CFG.entry_max_gap_pct
+SWING_ENTRY_MIN_GAP_PCT = _SWING_RUNTIME_CFG.entry_min_gap_pct
 SWING_MAX_SPREAD_PCT = 0.8
 MAX_SWING_ENTRY_GAP_PCT = SWING_ENTRY_MAX_GAP_PCT
 SWING_TRAILING_ARM_PCT = SWING_TRAILING_ACTIVATION_PCT
@@ -126,7 +128,7 @@ def _update_swing_trailing_stop(
     entry_price: float,
     current_price: float,
 ) -> bool:
-    """Persist the peak and activate a breakeven-plus stop after a +6% run-up."""
+    """Persist the peak and activate the configured lock after the configured run-up."""
     if entry_price <= 0 or current_price <= 0:
         return False
     highest_price = round(
@@ -150,10 +152,12 @@ def _update_swing_trailing_stop(
 
 
 def _is_swing_entry_gap_acceptable(current_price: float, reference_close: float) -> bool:
-    if current_price <= 0 or reference_close <= 0:
-        return False
-    gap_pct = (current_price / reference_close - 1.0) * 100.0
-    return (SWING_ENTRY_MIN_GAP_PCT - 1e-9) <= gap_pct <= (SWING_ENTRY_MAX_GAP_PCT + 1e-9)
+    return is_swing_entry_gap_acceptable(
+        current_price,
+        reference_close,
+        min_gap_pct=SWING_ENTRY_MIN_GAP_PCT,
+        max_gap_pct=SWING_ENTRY_MAX_GAP_PCT,
+    )
 
 
 class AITradingEngine:
@@ -666,10 +670,20 @@ class AITradingEngine:
             "skipped_reason": None,
         }
 
-        if not readiness.get("swing_oos_ready"):
+        is_paper_broker = bool(getattr(broker, "is_paper", False))
+        swing_oos_ready = bool(readiness.get("swing_oos_ready"))
+        if not swing_oos_ready and not is_paper_broker:
             summary["skipped_reason"] = "swing_oos_not_ready"
             self.add_log("WARN", "[SWING AI] OOS validation gate blocked — holding cash.")
             return summary
+        if not swing_oos_ready:
+            summary["validation_mode"] = "forward_paper_only"
+            self.add_log(
+                "WARN",
+                "[SWING AI] Historical OOS gate is not passed; collecting forward evidence in PaperBroker only.",
+            )
+        else:
+            summary["validation_mode"] = "oos_validated"
 
         kr_now = self.risk_manager.evaluate_kill_rule(
             self._closed_trades,
@@ -891,7 +905,7 @@ class AITradingEngine:
                 return summary
 
         # ── Step B: Stress Gate + Score Universe & Allocate Scheduled Tranche ─────
-        if "PYTEST_CURRENT_TEST" not in os.environ:
+        if "PYTEST_CURRENT_TEST" not in os.environ and not is_paper_broker:
             try:
                 stress_rep_p = Path(__file__).parent.parent / "data" / "monte_carlo_stress_report.json"
                 if stress_rep_p.is_file():
@@ -903,7 +917,11 @@ class AITradingEngine:
             except Exception:
                 pass
 
-        scored = await asyncio.to_thread(score_latest_swing_universe, capital=equity)
+        scored = await asyncio.to_thread(
+            score_latest_swing_universe,
+            capital=equity,
+            total_allocation_pct=SWING_TOTAL_ALLOCATION_PCT,
+        )
         if scored.get("status") != "ok":
             summary["skipped_reason"] = f"score_status={scored.get('status')}"
             self.add_log("WARN", f"[SWING AI] Scoring unavailable ({scored.get('status')}).")
@@ -913,9 +931,13 @@ class AITradingEngine:
         equity = float(account.get("total_equity") or equity)
         cash = float(account.get("cash") or cash)
         deployed_pct = (float(account.get("total_market_value") or 0.0) / equity * 100.0) if equity > 0 else 0.0
-        if deployed_pct >= SWING_TOTAL_ALLOCATION_PCT:
-            summary["skipped_reason"] = f"capital_cap_reached ({deployed_pct:.1f}% >= {SWING_TOTAL_ALLOCATION_PCT}%)"
-            self.add_log("INFO", f"[SWING AI] Deployed exposure {deployed_pct:.1f}% reached {SWING_TOTAL_ALLOCATION_PCT}% cap.")
+        allocation_cap_value = scored.get("effective_total_allocation_pct")
+        allocation_cap_pct = float(
+            SWING_TOTAL_ALLOCATION_PCT if allocation_cap_value is None else allocation_cap_value
+        )
+        if deployed_pct >= allocation_cap_pct:
+            summary["skipped_reason"] = f"capital_cap_reached ({deployed_pct:.1f}% >= {allocation_cap_pct:.1f}%)"
+            self.add_log("INFO", f"[SWING AI] Deployed exposure {deployed_pct:.1f}% reached {allocation_cap_pct:.1f}% cap.")
             return summary
 
         current_positions = await broker.get_positions()

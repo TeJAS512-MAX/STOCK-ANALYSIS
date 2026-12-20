@@ -66,9 +66,9 @@ def test_symbol_sectors_covers_all_instrument_keys():
 
 # ── 2. Swing AI Schema & Feature Columns ─────────────────────────────────────
 
-def test_swing_schema_version_is_5():
+def test_swing_schema_version_is_7():
     from intelligence.swing_alpha import SWING_SCHEMA_VERSION
-    assert SWING_SCHEMA_VERSION == 5, f"Expected SWING_SCHEMA_VERSION=5, got {SWING_SCHEMA_VERSION}"
+    assert SWING_SCHEMA_VERSION == 7, f"Expected SWING_SCHEMA_VERSION=7, got {SWING_SCHEMA_VERSION}"
 
 
 def test_swing_feature_columns_no_collinear_excess():
@@ -663,31 +663,38 @@ def test_bot_engine_opening_gap_guard_and_trailing_stop_logic():
     from trading.bot_engine import (
         _is_swing_entry_gap_acceptable,
         _update_swing_trailing_stop,
+        SWING_PROTECTIVE_STOP_PCT,
         SWING_TRAILING_ACTIVATION_PCT,
         SWING_TRAILING_LOCK_PCT,
         SWING_ENTRY_MAX_GAP_PCT,
+        SWING_ENTRY_MIN_GAP_PCT,
     )
+    from core.experiment_config import SwingExperimentConfig
 
-    assert SWING_ENTRY_MAX_GAP_PCT == 2.0
-    assert SWING_TRAILING_LOCK_PCT == 0.5
-    assert SWING_TRAILING_ACTIVATION_PCT == 6.0
+    cfg = SwingExperimentConfig()
+    assert SWING_ENTRY_MIN_GAP_PCT == cfg.entry_min_gap_pct == -4.0
+    assert SWING_ENTRY_MAX_GAP_PCT == cfg.entry_max_gap_pct == 2.0
+    assert SWING_PROTECTIVE_STOP_PCT == -cfg.hard_stop_pct == -7.5
+    assert SWING_TRAILING_LOCK_PCT == cfg.trail_lock_pct == 2.2
+    assert SWING_TRAILING_ACTIVATION_PCT == cfg.trail_arm_pct == 5.5
 
-    # Gap guard: [-4.0%, +2.0%] is acceptable; > +2.0% or < -4.0% is rejected
+    # Gap guard is directional: [-4.0%, +2.0%] is accepted at its boundaries.
     assert _is_swing_entry_gap_acceptable(1020.0, 1000.0) is True  # +2.0%
     assert _is_swing_entry_gap_acceptable(1021.0, 1000.0) is False  # +2.1%
+    assert _is_swing_entry_gap_acceptable(960.0, 1000.0) is True  # -4.0%
     assert _is_swing_entry_gap_acceptable(955.0, 1000.0) is False  # -4.5%
 
-    # Trailing stop: below +6% activation -> trailing not active
+    # The runtime uses the same activation and locked gain as the backtest.
     pos = {"entry_close": 1000.0, "highest_price": 1000.0, "trailing_stop_active": False}
-    _update_swing_trailing_stop(pos, entry_price=1000.0, current_price=1040.0)
+    _update_swing_trailing_stop(pos, entry_price=1000.0, current_price=1054.0)
     assert pos["trailing_stop_active"] is False
 
-    # Price hits +7% (> +6%) -> trailing activates and locks +0.5% breakeven-plus floor
-    _update_swing_trailing_stop(pos, entry_price=1000.0, current_price=1070.0)
+    # Price hits +5.5% -> trailing activates and locks the configured +2.2% floor.
+    _update_swing_trailing_stop(pos, entry_price=1000.0, current_price=1055.0)
     assert pos["trailing_stop_active"] is True
-    assert pos["highest_price"] == 1070.0
+    assert pos["highest_price"] == 1055.0
     expected_stop = round(1000.0 * (1.0 + SWING_TRAILING_LOCK_PCT / 100.0), 4)
-    assert pos["trailing_stop_price"] == expected_stop == 1005.0
+    assert pos["trailing_stop_price"] == expected_stop == 1022.0
 
 
 @pytest.mark.asyncio
@@ -698,7 +705,7 @@ async def test_swing_cycle_skips_gapped_and_vetoed_candidates_and_backfills(monk
 
     monkeypatch.setattr(swing_alpha, "SWING_PAPER_LEDGER_PATH", tmp_path / "swing_ledger.json")
     import intelligence.readiness as readiness_mod
-    monkeypatch.setattr(readiness_mod, "get_readiness_snapshot", lambda: {"swing_oos_ready": True, "intraday_oos_ready": False})
+    monkeypatch.setattr(readiness_mod, "get_readiness_snapshot", lambda: {"swing_oos_ready": False, "intraday_oos_ready": False})
 
     fake_events = [
         {"event_id": "v1", "symbol": "TCS", "headline": "SEBI issues investigation notice on accounting", "is_simulated": False, "published_at": "2026-11-28T00:00:00+00:00"}
@@ -710,7 +717,13 @@ async def test_swing_cycle_skips_gapped_and_vetoed_candidates_and_backfills(monk
         {"symbol": "TCS", "rank": 2, "sector": "IT", "direction": "LONG", "core_eligible": True, "last_close": 1000.0, "suggested_budget_inr": 3000.0, "predicted_15d_net_pct": 1.9, "sma200_dist_pct": 1.2, "sharpe_20": 0.8, "rsi14": 53.0},
         {"symbol": "RELIANCE", "rank": 6, "sector": "ENERGY_POWER", "direction": "LONG", "core_eligible": True, "last_close": 1000.0, "suggested_budget_inr": 3000.0, "predicted_15d_net_pct": 1.2, "sma200_dist_pct": 1.0, "sharpe_20": 0.6, "rsi14": 50.0},
     ]
-    monkeypatch.setattr(swing_alpha, "score_latest_swing_universe", lambda capital: {"status": "ok", "as_of": "2026-11-28", "nifty_above_sma200": True, "all_ranked": ranked_recs})
+    score_calls = []
+
+    def fake_score_latest_swing_universe(capital, total_allocation_pct):
+        score_calls.append((capital, total_allocation_pct))
+        return {"status": "ok", "as_of": "2026-11-28", "nifty_above_sma200": True, "all_ranked": ranked_recs}
+
+    monkeypatch.setattr(swing_alpha, "score_latest_swing_universe", fake_score_latest_swing_universe)
 
     async def fake_quote(sym: str):
         # INFY gapped +3.0% (must skip), RELIANCE flat 0% (must fill slot)
@@ -728,6 +741,15 @@ async def test_swing_cycle_skips_gapped_and_vetoed_candidates_and_backfills(monk
     assert "RELIANCE" in entered_syms
     assert "TCS" in summary["skipped_veto"]
     assert any(g["symbol"] == "INFY" for g in summary["skipped_gap"])
+    assert summary["validation_mode"] == "forward_paper_only"
+    assert score_calls and score_calls[0][1] == swing_alpha.SWING_TOTAL_ALLOCATION_PCT
+
+    from types import SimpleNamespace
+
+    live_block = await bot_engine.AITradingEngine()._run_swing_cycle(
+        SimpleNamespace(is_paper=False), {}, {}
+    )
+    assert live_block["skipped_reason"] == "swing_oos_not_ready"
 
 
 def test_event_radar_purge_noise_and_rss_macro_feeds():

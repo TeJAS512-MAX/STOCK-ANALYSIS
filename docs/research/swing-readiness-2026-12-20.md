@@ -25,9 +25,11 @@
 
 On the full OOS stress sample, only 22.86% of simulated horizons were profitable and median terminal return was −1.97%. The blind-holdout stress sample also failed (26.76% profitable horizons; median −1.59%). These results are research evidence, not a forecast of future returns.
 
-## Existing paper plan mechanics
+## Execution-parity follow-up
 
-The code can calculate a suggested budget and share quantity when all entry gates pass. It marks a candidate `BUY`/`LONG` only after model-edge, estimated round-trip cost, liquidity, uncertainty, and risk checks. Existing position management exits at the 15-session horizon, at the −8% protective stop, or after the +6% trailing arm falls to its +0.5% lock. These configured rules were **not** validated by this run; they do not make the strategy profitable.
+The refreshed run above remains negative and is not evidence of profitability. A code audit found that the runtime bot had different stops and opening-gap rules from the research simulator. The follow-up now puts both paths on the versioned experiment settings: a −7.5% protective stop, a +5.5% trailing arm with a +2.2% lock, and a directional opening-gap range of −4% to +2%. The simulator and runtime share the same gap predicate, and the runtime position-sizing and regime-throttle behavior follows the model configuration and the research allocation.
+
+The change increments the model/experiment schema. Any report trained under the old execution assumptions is now `stale_validation` and cannot authorize live orders. When the OOS gate fails, the autonomous cycle is allowed to gather prospective evidence only through the simulated `PaperBroker`; non-paper brokers remain blocked. This forward-paper mode is for evaluation, not a claim that the strategy is profitable or ready for capital.
 
 Because validation failed, the current correct output is **paper-only / no endorsed stock picks**. Do not interpret a ranked candidate or calculated quantity as permission to invest.
 

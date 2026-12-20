@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from core.experiment_config import SwingExperimentConfig
+from core.experiment_config import SwingExperimentConfig, is_swing_entry_gap_acceptable
 from intelligence.swing.features import normalize_daily_candles as _normalize_daily_candles
 from intelligence.swing.simulator import compute_hrp_weights
 
@@ -24,8 +24,9 @@ SWING_MAX_POSITION_PCT = _CFG.max_position_pct
 SWING_HARD_STOP_PCT = _CFG.hard_stop_pct
 SWING_TRAILING_ARM_PCT = _CFG.trail_arm_pct
 SWING_TRAILING_LOCK_PCT = _CFG.trail_lock_pct
+SWING_ENTRY_MIN_GAP_PCT = _CFG.entry_min_gap_pct
+SWING_ENTRY_MAX_GAP_PCT = _CFG.entry_max_gap_pct
 SWING_SLIPPAGE_BPS = 5.0
-SWING_ENTRY_MAX_GAP_PCT = 6.0
 SWING_MIN_ADDV_INR = 50_000_000.0
 SWING_MAX_ADDV_PARTICIPATION = 0.01
 
@@ -161,6 +162,7 @@ def _simulate_swing_portfolio_chronological(
     trail_arm_pct: float = SWING_TRAILING_ARM_PCT,
     trail_lock_pct: float = SWING_TRAILING_LOCK_PCT,
     slippage_bps: float = SWING_SLIPPAGE_BPS,
+    min_entry_gap_pct: float = SWING_ENTRY_MIN_GAP_PCT,
     max_entry_gap_pct: float = SWING_ENTRY_MAX_GAP_PCT,
     stcg_tax_rate_pct: float = 20.0,
     enforce_rupee_cost_hurdle: bool = True,
@@ -361,8 +363,12 @@ def _simulate_swing_portfolio_chronological(
                     continue
                 sig_close = float(order["sig_close"])
                 if not equal_weight_benchmark and sig_close > 0:
-                    gap_abs = abs(open_px / sig_close - 1.0) * 100.0
-                    if gap_abs > max_entry_gap_pct:
+                    if not is_swing_entry_gap_acceptable(
+                        open_px,
+                        sig_close,
+                        min_gap_pct=min_entry_gap_pct,
+                        max_gap_pct=max_entry_gap_pct,
+                    ):
                         skipped_gap += 1
                         continue
                 exec_buy = open_px * (1.0 + slip_frac)

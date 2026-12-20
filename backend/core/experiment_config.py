@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -20,7 +21,7 @@ EXPERIMENT_LOG_PATH = DATA_DIR / "experiments_log.jsonl"
 class SwingExperimentConfig:
     """Single versioned config controlling research training, labels, risk, and execution."""
 
-    schema_version: int = 6
+    schema_version: int = 7
     horizon_sessions: int = 15
     rebalance_step: int = 5
     max_positions: int = 10
@@ -34,12 +35,14 @@ class SwingExperimentConfig:
     hard_stop_pct: float = 7.5
     trail_arm_pct: float = 5.5
     trail_lock_pct: float = 2.2
+    entry_min_gap_pct: float = -4.0
+    entry_max_gap_pct: float = 2.0
     triple_barrier_tp_pct: float = 8.0
     triple_barrier_sl_pct: float = 7.5
     target_ann_vol_pct: float = 16.0
-    regime_throttling: bool = True
-    sizing_mode: Literal["hrp", "inverse_vol", "equal"] = "hrp"
-    fallback_mode: Literal["nifty_etf", "cash"] = "nifty_etf"
+    regime_throttling: bool = False
+    sizing_mode: Literal["hrp", "inverse_vol", "equal"] = "equal"
+    fallback_mode: Literal["nifty_etf", "cash"] = "cash"
     conformal_abstain_width_pct: float = 22.0
     meta_label_min_prob: float = 0.50
     earnings_blackout_sessions: int = 3
@@ -49,6 +52,35 @@ class SwingExperimentConfig:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def is_swing_entry_gap_acceptable(
+    current_price: float,
+    reference_close: float,
+    *,
+    min_gap_pct: float,
+    max_gap_pct: float,
+) -> bool:
+    """Apply one finite, directional opening-gap rule in research and runtime."""
+    try:
+        current = float(current_price)
+        reference = float(reference_close)
+        min_gap = float(min_gap_pct)
+        max_gap = float(max_gap_pct)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if (
+        not math.isfinite(current)
+        or not math.isfinite(reference)
+        or not math.isfinite(min_gap)
+        or not math.isfinite(max_gap)
+        or current <= 0.0
+        or reference <= 0.0
+        or min_gap > max_gap
+    ):
+        return False
+    gap_pct = (current / reference - 1.0) * 100.0
+    return (min_gap - 1e-9) <= gap_pct <= (max_gap + 1e-9)
 
 
 def log_experiment_run(

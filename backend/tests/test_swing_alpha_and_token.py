@@ -86,6 +86,7 @@ def test_swing_alpha_trains_evaluates_and_respects_sector_cap(monkeypatch, tmp_p
     assert report["strategy_rules"]["product"] == "D"
     assert sa.SWING_MODEL_PATH.is_file()
     assert sa.SWING_REPORT_PATH.is_file()
+    assert sa.get_swing_status()["validation_current"] is True
 
     scored = sa.score_latest_swing_universe(hist, capital=50_000.0)
     assert scored["status"] == "ok"
@@ -184,7 +185,11 @@ async def test_swing_signals_and_paper_scan_endpoints(monkeypatch, client) -> No
         ],
         "all_ranked": [],
     }
-    monkeypatch.setattr(sa, "score_latest_swing_universe", lambda capital=50_000.0: dict(fake_scored))
+    monkeypatch.setattr(
+        sa,
+        "score_latest_swing_universe",
+        lambda capital=50_000.0, **_kwargs: dict(fake_scored),
+    )
     monkeypatch.setattr(bot_mod.engine, "broker", PaperBroker(initial_capital=50_000.0))
 
     sig_resp = await client.get("/api/v1/signals/swing")
@@ -317,26 +322,68 @@ def test_excess_return_training_uses_one_combined_cross_section() -> None:
     assert report["model_configuration"]["inverse_volatility"] is True
 
 
-def test_swing_trailing_stop_locks_small_profit_after_six_percent_runup() -> None:
+def test_swing_trailing_stop_uses_shared_execution_config() -> None:
     from trading.bot_engine import (
         _is_swing_entry_gap_acceptable,
         _update_swing_trailing_stop,
+        SWING_TRAILING_ACTIVATION_PCT,
         SWING_TRAILING_LOCK_PCT,
         SWING_ENTRY_MAX_GAP_PCT,
     )
+    from core.experiment_config import SwingExperimentConfig
 
+    cfg = SwingExperimentConfig()
+    assert SWING_TRAILING_ACTIVATION_PCT == cfg.trail_arm_pct
+    assert SWING_TRAILING_LOCK_PCT == cfg.trail_lock_pct
+    assert SWING_ENTRY_MAX_GAP_PCT == cfg.entry_max_gap_pct
     position: dict = {}
-    assert _update_swing_trailing_stop(position, 100.0, 105.0) is True
+    assert _update_swing_trailing_stop(position, 100.0, 105.4) is True
     assert position["trailing_stop_active"] is False
-    assert _update_swing_trailing_stop(position, 100.0, 106.0) is True
+    assert _update_swing_trailing_stop(position, 100.0, 105.5) is True
     assert position["trailing_stop_active"] is True
     expected_stop = round(100.0 * (1.0 + SWING_TRAILING_LOCK_PCT / 100.0), 4)
     assert position["trailing_stop_price"] == expected_stop
     assert _update_swing_trailing_stop(position, 100.0, 103.0) is False
-    assert position["highest_price"] == 106.0
-    assert _is_swing_entry_gap_acceptable(100.0 * (1.0 + SWING_ENTRY_MAX_GAP_PCT / 100.0), 100.0) is True
-    assert _is_swing_entry_gap_acceptable(100.0 * (1.0 + (SWING_ENTRY_MAX_GAP_PCT + 0.1) / 100.0), 100.0) is False
-    assert _is_swing_entry_gap_acceptable(0.0, 100.0) is False
+    assert position["highest_price"] == 105.5
+    assert position["trailing_stop_price"] == 102.2
+
+
+def test_swing_research_and_runtime_share_directional_entry_gap_rules() -> None:
+    from core.experiment_config import SwingExperimentConfig
+    from intelligence.swing.backtest import SWING_ENTRY_MAX_GAP_PCT, SWING_ENTRY_MIN_GAP_PCT
+    from trading.bot_engine import _is_swing_entry_gap_acceptable
+
+    cfg = SwingExperimentConfig()
+    assert (SWING_ENTRY_MIN_GAP_PCT, SWING_ENTRY_MAX_GAP_PCT) == (
+        cfg.entry_min_gap_pct,
+        cfg.entry_max_gap_pct,
+    )
+    assert _is_swing_entry_gap_acceptable(102.0, 100.0)
+    assert _is_swing_entry_gap_acceptable(96.0, 100.0)
+    assert not _is_swing_entry_gap_acceptable(106.0, 100.0)
+    assert not _is_swing_entry_gap_acceptable(94.0, 100.0)
+    assert not _is_swing_entry_gap_acceptable(float("nan"), 100.0)
+
+
+def test_swing_status_rejects_validation_from_old_execution_schema(monkeypatch, tmp_path: Path) -> None:
+    from core.experiment_config import SwingExperimentConfig
+    from intelligence import swing_alpha as sa
+
+    monkeypatch.setattr(sa, "SWING_MODEL_PATH", tmp_path / "candidate.joblib")
+    monkeypatch.setattr(sa, "SWING_REPORT_PATH", tmp_path / "report.json")
+    sa.SWING_MODEL_PATH.write_bytes(b"research-only-placeholder")
+    old_report = {
+        "schema_version": sa.SWING_SCHEMA_VERSION - 1,
+        "swing_oos_ready": True,
+        "experiment_config": SwingExperimentConfig().to_dict(),
+    }
+    sa.SWING_REPORT_PATH.write_text(json.dumps(old_report), encoding="utf-8")
+
+    status = sa.get_swing_status()
+
+    assert status["state"] == "stale_validation"
+    assert status["validation_current"] is False
+    assert status["swing_oos_ready"] is False
 
 
 @pytest.mark.asyncio

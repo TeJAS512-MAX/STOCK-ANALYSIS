@@ -200,7 +200,11 @@ async def run_swing_paper_scan(execute: bool = False, record: bool = False):
     """Score top-5 15d CNC delivery picks, optionally place paper orders using live
     Upstox market prices, and optionally record the tranche into the persistent ledger."""
     from core.config import get_settings
-    from intelligence.swing_alpha import record_swing_paper_tranche, score_latest_swing_universe
+    from intelligence.swing_alpha import (
+        SWING_TOTAL_ALLOCATION_PCT,
+        record_swing_paper_tranche,
+        score_latest_swing_universe,
+    )
     from services.providers.upstox_market_data import get_live_quote
     from trading.paper_broker import PaperBroker, default_paper_state_path
 
@@ -220,7 +224,10 @@ async def run_swing_paper_scan(execute: bool = False, record: bool = False):
 
     acct = await engine.broker.get_account()
     equity = float(acct.get("total_equity") or settings.paper_trading_initial_capital)
-    scored = score_latest_swing_universe(capital=equity)
+    scored = score_latest_swing_universe(
+        capital=equity,
+        total_allocation_pct=SWING_TOTAL_ALLOCATION_PCT,
+    )
     placed: list[dict] = []
 
     if execute and scored.get("status") == "ok":

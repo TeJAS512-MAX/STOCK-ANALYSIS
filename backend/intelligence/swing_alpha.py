@@ -1,4 +1,4 @@
-"""Long-only 15-trading-day NSE delivery swing alpha engine (purged multi-fold + blind holdout validated)."""
+"""Long-only NSE delivery swing research and paper-candidate engine with fail-closed validation gates."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ from core.experiment_config import SwingExperimentConfig
 
 DEFAULT_SWING_CFG = SwingExperimentConfig()
 
-SWING_SCHEMA_VERSION = 5
+SWING_SCHEMA_VERSION = 7
 SWING_HORIZON_SESSIONS = DEFAULT_SWING_CFG.horizon_sessions
 SWING_HORIZON_CANDIDATES: tuple[int, ...] = (5, 10, 15, 20)
 SWING_REBALANCE_STEP = DEFAULT_SWING_CFG.rebalance_step  # Weekly staggered tranches
@@ -65,8 +65,9 @@ SWING_MAX_POSITION_PCT = DEFAULT_SWING_CFG.max_position_pct
 SWING_HARD_STOP_PCT = DEFAULT_SWING_CFG.hard_stop_pct
 SWING_TRAILING_ARM_PCT = DEFAULT_SWING_CFG.trail_arm_pct
 SWING_TRAILING_LOCK_PCT = DEFAULT_SWING_CFG.trail_lock_pct
+SWING_ENTRY_MIN_GAP_PCT = DEFAULT_SWING_CFG.entry_min_gap_pct
+SWING_ENTRY_MAX_GAP_PCT = DEFAULT_SWING_CFG.entry_max_gap_pct
 SWING_TURNOVER_HYSTERESIS_PCT = DEFAULT_SWING_CFG.turnover_hysteresis_pct
-SWING_ENTRY_MAX_GAP_PCT = 6.0
 SWING_SLIPPAGE_BPS = 5.0
 SWING_MIN_ADDV_INR = 50_000_000.0  # Rs.5 Cr 20d ADDV liquidity floor on NSE equities
 SWING_MAX_ADDV_PARTICIPATION = 0.01  # Max 1% of 20d daily turnover per order
@@ -526,7 +527,7 @@ def train_and_evaluate_swing_alpha(
     evaluate_capitals: bool = True,
     auto_tune: bool = True,
     pit_constituent_filter: bool | None = None,
-    sizing_mode: str = "hrp",
+    sizing_mode: str = "equal",
     turnover_hysteresis_pct: float = 0.75,
     fallback_mode: str = "cash",
     run_cpcv: bool = True,
@@ -557,6 +558,13 @@ def train_and_evaluate_swing_alpha(
     cfg = get_settings()
     stcg_rate_pct = float(getattr(cfg, "stcg_tax_rate_pct", 20.0))
     horizon = max(1, int(horizon_sessions))
+    effective_sizing_mode = (
+        "equal"
+        if not inverse_volatility
+        else sizing_mode
+        if sizing_mode in {"hrp", "inverse_vol"}
+        else "inverse_vol"
+    )
     purge_sessions = max(SWING_PURGE_SESSIONS, horizon + 2)
     fwd_col = f"fwd_{horizon}d" if horizon != 15 else "fwd_15d"
     target_column = fwd_col if target_mode == "absolute_return" else (
@@ -878,7 +886,7 @@ def train_and_evaluate_swing_alpha(
                 "sharpe_ratio": holdout_res["sharpe_ratio"],
                 "max_drawdown_pct": holdout_res["daily_mtm_max_drawdown_pct"],
                 "mean_daily_ic": holdout_res["mean_daily_spearman_ic"],
-                "sizing_mode": sizing_mode if inverse_volatility else "equal",
+                "sizing_mode": effective_sizing_mode,
             },
             "simple_baseline_12_1_quality": base_res,
             "pure_cs_z_ridge": cs_z_res,
@@ -1099,11 +1107,12 @@ def train_and_evaluate_swing_alpha(
     exp_cfg = SwingExperimentConfig(
         schema_version=SWING_SCHEMA_VERSION,
         horizon_sessions=horizon,
+        total_allocation_pct=float(total_allocation_pct),
         ridge_alpha_default=float(selected_alpha),
         entry_edge_buffer_pct=float(selected_buffer),
         turnover_hysteresis_pct=float(turnover_hysteresis_pct),
         regime_throttling=bool(regime_throttling),
-        sizing_mode=sizing_mode if sizing_mode in ("hrp", "inverse_vol", "equal") else "hrp",
+        sizing_mode=effective_sizing_mode,
         fallback_mode=fallback_mode if fallback_mode in ("nifty_etf", "cash") else "cash",
         holdout_start_date=holdout_start_date,
         stcg_tax_rate_pct=stcg_rate_pct,
@@ -1135,7 +1144,7 @@ def train_and_evaluate_swing_alpha(
             "model_family": model_family,
             "regime_throttling": regime_throttling,
             "inverse_volatility": inverse_volatility,
-            "sizing_mode": sizing_mode if inverse_volatility else "equal",
+            "sizing_mode": effective_sizing_mode,
             "turnover_hysteresis_pct": float(turnover_hysteresis_pct),
             "fallback_mode": fallback_mode,
             "total_allocation_pct": float(total_allocation_pct),
@@ -1159,12 +1168,14 @@ def train_and_evaluate_swing_alpha(
             "hard_stop_pct": SWING_HARD_STOP_PCT,
             "trailing_arm_pct": SWING_TRAILING_ARM_PCT,
             "trailing_lock_pct": SWING_TRAILING_LOCK_PCT,
+            "entry_min_gap_pct": SWING_ENTRY_MIN_GAP_PCT,
+            "entry_max_gap_pct": SWING_ENTRY_MAX_GAP_PCT,
             "execution_fill": "next_session_open_plus_5bps",
             "cost_model": "rupee_cnc_delivery_brokerage_dp_23_60_statutory_and_20pct_stcg",
             "delivery_round_trip_cost_pct": SWING_DELIVERY_RT_COST_PCT,
             "regime_throttling": regime_throttling,
             "inverse_volatility_sizing": inverse_volatility,
-            "sizing_mode": sizing_mode if inverse_volatility else "equal",
+            "sizing_mode": effective_sizing_mode,
             "product": "D",
         },
         "swing_oos_ready": bool(all(gates.values())),
@@ -1233,9 +1244,45 @@ def get_swing_status() -> dict[str, Any]:
         return {"state": "not_trained", "swing_oos_ready": False}
     try:
         report = json.loads(SWING_REPORT_PATH.read_text(encoding="utf-8"))
+        current_cfg = DEFAULT_SWING_CFG
+        report_cfg = report.get("experiment_config") or {}
+        execution_fields = (
+            "horizon_sessions",
+            "rebalance_step",
+            "max_positions",
+            "max_per_sector",
+            "max_position_pct",
+            "total_allocation_pct",
+            "hard_stop_pct",
+            "trail_arm_pct",
+            "trail_lock_pct",
+            "entry_min_gap_pct",
+            "entry_max_gap_pct",
+            "sizing_mode",
+            "holdout_start_date",
+            "stcg_tax_rate_pct",
+        )
+        config_matches_runtime = all(
+            report_cfg.get(field) == getattr(current_cfg, field)
+            for field in execution_fields
+        )
+        schema_matches_runtime = (
+            report.get("schema_version") == SWING_SCHEMA_VERSION
+            and report_cfg.get("schema_version") == current_cfg.schema_version
+        )
+        validation_current = schema_matches_runtime and config_matches_runtime
+        validated_ready = bool(report.get("swing_oos_ready")) and validation_current
         return {
-            "state": "validated_oos" if report.get("swing_oos_ready") else "research_only",
-            "swing_oos_ready": bool(report.get("swing_oos_ready", False)),
+            "state": (
+                "validated_oos"
+                if validated_ready
+                else "research_only"
+                if validation_current
+                else "stale_validation"
+            ),
+            "swing_oos_ready": validated_ready,
+            "validation_current": validation_current,
+            "validation_stale_reason": None if validation_current else "schema_or_strategy_config_changed",
             "schema_version": report.get("schema_version"),
             "architecture": report.get("architecture"),
             "holdout_policy": report.get("holdout_policy"),
@@ -1463,6 +1510,11 @@ def score_latest_swing_universe(
                 continue
             spark_map[s_up] = [round(float(c["close"]), 2) for c in candles[-15:]]
 
+        # Use the allocation and sizing policy named by the validated model bundle.
+        strategy_sizing_mode = str(model_cfg.get("sizing_mode") or "equal").lower()
+        if strategy_sizing_mode not in {"hrp", "inverse_vol", "equal"}:
+            strategy_sizing_mode = "equal"
+
         # Inverse-volatility median anchor for live relative weighting
         med_vol = float(latest_rows["vol_20"].median()) if len(latest_rows) else 1.5
         med_vol = max(med_vol, 0.5)
@@ -1476,6 +1528,17 @@ def score_latest_swing_universe(
             1.0 if mkt_up_live else 0.0,
             mkt_vol_live,
             max_allocation_pct=float(total_allocation_pct),
+        )
+        if bool(model_cfg.get("regime_throttling", False)):
+            nominal_slot_pct = min(
+                float(vol_targeted_alloc_pct) / max(1, SWING_MAX_POSITIONS),
+                SWING_MAX_POSITION_PCT,
+            )
+            base_budget = float(capital) * (nominal_slot_pct / 100.0)
+        effective_total_allocation_pct = (
+            float(vol_targeted_alloc_pct)
+            if bool(model_cfg.get("regime_throttling", False))
+            else float(total_allocation_pct)
         )
         hrp_weights_map: dict[str, float] = {}
         try:
@@ -1502,7 +1565,12 @@ def score_latest_swing_universe(
             sector = str(row["sector"])
             vol_20 = max(float(row["vol_20"]), 0.5)
             addv_inr = float(row.get("addv_20_inr", 0.0) or 0.0)
-            vol_mult = hrp_weights_map.get(sym_u, float(np.clip(med_vol / vol_20, 0.5, 1.5)))
+            if strategy_sizing_mode == "hrp":
+                vol_mult = hrp_weights_map.get(sym_u, 1.0)
+            elif strategy_sizing_mode == "inverse_vol":
+                vol_mult = float(np.clip(med_vol / vol_20, 0.5, 1.5))
+            else:
+                vol_mult = 1.0
             vol_mult = float(np.clip(vol_mult, 0.5, 1.5))
             meta_p = round(float(row.get("meta_prob", 1.0)), 3)
             conf_w_val = float(row["conf_width_90"]) if pd.notna(row["conf_width_90"]) else None
@@ -1637,8 +1705,9 @@ def score_latest_swing_universe(
             "nifty_above_sma50": bool(float(latest_rows["mkt_above_sma50"].iloc[0]) >= 0.5),
             "capital": float(capital),
             "tranche_slot_pct": round(nominal_slot_pct, 2),
+            "effective_total_allocation_pct": round(effective_total_allocation_pct, 2),
             "vol_targeted_allocation_pct": vol_targeted_alloc_pct,
-            "sizing_mode": "hrp" if hrp_weights_map else "inverse_vol",
+            "sizing_mode": strategy_sizing_mode,
             "fallback_instrument": "NIFTYBEES" if mkt_up_live else "CASH",
             "ensemble_weights": {"swing_ensemble": w_swing, "deep_pytorch": w_deep},
             "recommendations": recommendations,
