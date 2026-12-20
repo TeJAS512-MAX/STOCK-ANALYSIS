@@ -583,3 +583,36 @@ def test_signal_service_decoupled_and_readiness_pytorch_optional(monkeypatch, tm
     rd = evaluate_system_readiness(save_report=False)
     assert "deep_quant_blind_holdout_validated" not in rd["blocking_reasons"]
     assert rd["deep_quant_adds_oos_value"] is False
+
+
+def test_readiness_fails_closed_when_dsr_or_stress_evidence_is_missing(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from intelligence import readiness
+
+    monkeypatch.setattr(
+        readiness,
+        "get_settings",
+        lambda: SimpleNamespace(
+            emergency_kill_switch_active=False,
+            live_trading_enabled=False,
+        ),
+    )
+    monkeypatch.setattr(
+        readiness,
+        "get_swing_status",
+        lambda: {"swing_oos_ready": True, "summary": {}},
+    )
+    monkeypatch.setattr(
+        readiness,
+        "get_deep_quant_status",
+        lambda: {"passed_blind_holdout": False},
+    )
+    monkeypatch.setattr(readiness, "DATA_DIR", tmp_path)
+
+    report = readiness.evaluate_system_readiness(save_report=False)
+
+    assert report["checks"]["deflated_sharpe_non_negative"] is False
+    assert report["checks"]["monte_carlo_stress_passed"] is False
+    assert report["paper_ready"] is False
+    assert report["live_capital_ready"] is False

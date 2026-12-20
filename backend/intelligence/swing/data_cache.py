@@ -88,7 +88,48 @@ async def refresh_daily_cache_from_upstox_to(
     if not get_market_data_token():
         return {"status": "skipped", "reason": "no_token", "updated_symbols": 0, "repaired_split_symbols": []}
     if not daily_cache_path.is_file():
-        return {"status": "skipped", "reason": "no_base_cache", "updated_symbols": 0, "repaired_split_symbols": []}
+        # A source checkout does not contain the ignored private candle cache.
+        # Bootstrap from the maximum supported daily history instead of leaving
+        # an otherwise configured training job permanently unable to start.
+        try:
+            from backtesting.upstox_stock_history import (
+                MAX_DAILY_HISTORY_DAYS,
+                fetch_upstox_daily_data,
+            )
+
+            history, fetch_report = await fetch_upstox_daily_data(
+                days_back=MAX_DAILY_HISTORY_DAYS,
+                persist_cache=False,
+            )
+            if not history:
+                return {
+                    "status": "error",
+                    "reason": "history_bootstrap_empty",
+                    "updated_symbols": 0,
+                    "repaired_split_symbols": [],
+                }
+            daily_cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = daily_cache_path.with_suffix(daily_cache_path.suffix + ".tmp")
+            tmp.write_text(json.dumps(history), encoding="utf-8")
+            tmp.replace(daily_cache_path)
+            return {
+                "status": "ok",
+                "bootstrap_full_history": True,
+                "requested_history_days": MAX_DAILY_HISTORY_DAYS,
+                "updated_symbols": len(history),
+                "total_targets": len(INSTRUMENT_KEYS) + 1,
+                "fetched_symbols": fetch_report.get("fetched_symbols", []),
+                "failed_symbols": fetch_report.get("failed_symbols", {}),
+                "repaired_split_symbols": [],
+            }
+        except Exception as exc:
+            return {
+                "status": "error",
+                "reason": "history_bootstrap_failed",
+                "error": f"{type(exc).__name__}: {exc}",
+                "updated_symbols": 0,
+                "repaired_split_symbols": [],
+            }
 
     try:
         cache: dict[str, list[dict[str, Any]]] = json.loads(daily_cache_path.read_text(encoding="utf-8"))

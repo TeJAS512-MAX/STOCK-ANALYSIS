@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import os
 import tempfile
 from datetime import datetime, timezone
@@ -59,7 +60,10 @@ def evaluate_system_readiness(
     swing_status = get_swing_status()
     deep_status = get_deep_quant_status()
     stress_rep_path = DATA_DIR / "monte_carlo_stress_report.json"
-    stress_status = json.loads(stress_rep_path.read_text(encoding="utf-8")) if stress_rep_path.is_file() else {}
+    try:
+        stress_status = json.loads(stress_rep_path.read_text(encoding="utf-8")) if stress_rep_path.is_file() else {}
+    except (OSError, json.JSONDecodeError):
+        stress_status = {}
     live_transport_ready = True
 
     analytics_tok = _jwt_expiry_status(os.getenv("UPSTOX_ANALYTICS_TOKEN"))
@@ -70,10 +74,21 @@ def evaluate_system_readiness(
     swing_ho_ic = float((swing_status.get("blind_holdout") or {}).get("mean_daily_spearman_ic") or 0.0)
     deep_ho_ic = float((deep_status.get("blind_holdout") or {}).get("mean_daily_spearman_ic") or 0.0)
     deep_adds_oos_value = bool(deep_quant_ready and deep_ho_ic > swing_ho_ic)
-    stress_passed = bool(stress_status.get("stress_gate_passed", True)) if stress_status else True
+    stress_passed = bool(stress_status.get("stress_gate_passed", False))
     dsr_val = (swing_status.get("summary") or {}).get("deflated_sharpe_ratio")
     dsr_prob = (swing_status.get("summary") or {}).get("dsr_probability")
-    dsr_passed = (dsr_val is None) or (float(dsr_val) >= 0.0 and (dsr_prob is None or float(dsr_prob) >= 0.50))
+    try:
+        dsr_score = float(dsr_val)
+        dsr_probability = float(dsr_prob)
+        dsr_passed = (
+            math.isfinite(dsr_score)
+            and math.isfinite(dsr_probability)
+            and dsr_score >= 0.0
+            and dsr_probability >= 0.50
+        )
+    except (TypeError, ValueError):
+        # Missing or malformed performance evidence must never count as a pass.
+        dsr_passed = False
     live_kill_clear = True
     try:
         from trading.bot_engine import engine as _eng_rd
@@ -95,8 +110,13 @@ def evaluate_system_readiness(
         "monte_carlo_stress_passed": stress_passed,
     }
 
-    paper_ready = bool(checks["emergency_kill_switch_clear"] and checks["live_kill_rule_clear"] and swing_oos_ready)
-    recommended_strategy = "swing_15d_cnc_delivery" if swing_oos_ready else "paper_only"
+    paper_ready = bool(
+        checks["emergency_kill_switch_clear"]
+        and checks["live_kill_rule_clear"]
+        and swing_oos_ready
+        and stress_passed
+    )
+    recommended_strategy = "swing_15d_cnc_delivery" if paper_ready else "paper_only"
 
     # PyTorch DeepQuant is intentionally advisory: only keep it if it adds OOS value.
     active_check_names = [

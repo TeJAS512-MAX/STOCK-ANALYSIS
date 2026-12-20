@@ -100,6 +100,30 @@ async def test_shadow_history_does_not_replace_long_training_cache(monkeypatch, 
 
 
 @pytest.mark.asyncio
+async def test_daily_cache_bootstraps_full_history_when_checkout_has_no_cache(monkeypatch, tmp_path):
+    from intelligence.swing import data_cache
+
+    monkeypatch.setenv("UPSTOX_ANALYTICS_TOKEN", "test-analytics-token")
+    cache_file = tmp_path / "historical_candles_upstox_daily.json"
+    fetched = {"TEST": _candles(900), "NIFTY50": _candles(900)}
+    calls = []
+
+    async def fake_fetch(*, days_back, persist_cache):
+        calls.append((days_back, persist_cache))
+        return fetched, {"fetched_symbols": ["TEST"], "failed_symbols": {}}
+
+    monkeypatch.setattr(history, "fetch_upstox_daily_data", fake_fetch)
+
+    result = await data_cache.refresh_daily_cache_from_upstox_to(cache_file, days_back=60)
+
+    assert result["status"] == "ok"
+    assert result["bootstrap_full_history"] is True
+    assert result["updated_symbols"] == 2
+    assert calls == [(history.MAX_DAILY_HISTORY_DAYS, False)]
+    assert json.loads(cache_file.read_text()) == fetched
+
+
+@pytest.mark.asyncio
 async def test_training_fails_without_upstox_token(monkeypatch):
     monkeypatch.delenv("UPSTOX_ACCESS_TOKEN", raising=False)
     monkeypatch.delenv("UPSTOX_ANALYTICS_TOKEN", raising=False)
