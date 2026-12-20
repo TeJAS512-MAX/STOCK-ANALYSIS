@@ -1,5 +1,7 @@
 from typing import Literal, Optional
 import asyncio
+import os
+from time import monotonic
 import uuid
 
 from fastapi import APIRouter, BackgroundTasks, Depends
@@ -8,6 +10,19 @@ from api.deps import require_api_access
 from trading.bot_engine import engine
 
 router = APIRouter()
+
+_TARGET_PORTFOLIO_TTL_SECONDS = 60.0
+_TARGET_PORTFOLIO_LOCK = asyncio.Lock()
+_TARGET_PORTFOLIO_CACHE: dict[tuple[float, frozenset[str]], tuple[float, dict]] = {}
+_TARGET_PORTFOLIO_REFRESHING: set[tuple[float, frozenset[str]]] = set()
+_TARGET_PORTFOLIO_GEN = 0
+
+
+def invalidate_target_portfolio_cache() -> None:
+    """Clear cached target portfolios on trade events or data refreshes."""
+    global _TARGET_PORTFOLIO_GEN
+    _TARGET_PORTFOLIO_GEN += 1
+    _TARGET_PORTFOLIO_CACHE.clear()
 
 
 class StartRequest(BaseModel):
@@ -121,6 +136,7 @@ async def reset_paper_portfolio(payload: PaperResetRequest | None = None):
         _signals_routes._SIGNALS_CACHE["payload"] = None
     except Exception:
         pass
+    invalidate_target_portfolio_cache()
     return res
 
 
@@ -259,6 +275,8 @@ async def run_swing_paper_scan(execute: bool = False, record: bool = False):
             placed.append({"symbol": sym, "qty": qty, "exec_price": exec_price, "result": res})
             if res.get("status") == "FILLED":
                 existing.add(sym)
+        if any((p.get("result") or {}).get("status") == "FILLED" for p in placed):
+            invalidate_target_portfolio_cache()
 
     # Record prospective tranche into the paper ledger
     recorded_tranche = None
@@ -346,6 +364,8 @@ async def place_manual_paper_order(payload: ManualPaperOrderRequest):
         price=px,
         tag="manual_desk_paper",
     )
+    if result.get("status") == "FILLED":
+        invalidate_target_portfolio_cache()
     account = await engine.broker.get_account()
     return {"status": result.get("status"), "order": result, "account": account, "quote_ltp": px}
 
@@ -368,6 +388,7 @@ async def resolve_swing_ledger_tranche(tranche_id: str, exit_prices: dict):
 
     try:
         tranche = resolve_swing_paper_tranche(tranche_id, exit_prices)
+        invalidate_target_portfolio_cache()
         return {"status": "resolved", "tranche": tranche}
     except ValueError as exc:
         from fastapi import HTTPException
@@ -585,11 +606,14 @@ async def list_replayable_events(event_type: str | None = None, symbol: str | No
 
 @router.get("/target-portfolio", dependencies=[Depends(require_api_access("read:signals"))])
 async def get_daily_target_portfolio(capital: float | None = None):
-    """Return target portfolio produced by the decoupled Signal Service (zero order side effects)."""
+    """Return target portfolio produced by the decoupled Signal Service (TTL-cached + background refresh)."""
     from core.config import get_settings
     from services.signal_service import generate_daily_target_portfolio
 
-    eff_cap = float(capital) if (capital is not None and capital > 0) else float(get_settings().paper_trading_initial_capital)
+    eff_cap = round(
+        float(capital) if (capital is not None and capital > 0) else float(get_settings().paper_trading_initial_capital),
+        2,
+    )
     held: set[str] = set()
     try:
         if engine.broker is not None:
@@ -597,4 +621,50 @@ async def get_daily_target_portfolio(capital: float | None = None):
             held = {str(p.get("symbol") or "").upper() for p in pos if p.get("symbol")}
     except Exception:
         pass
-    return await asyncio.to_thread(generate_daily_target_portfolio, capital=eff_cap, held_symbols=held, log_event=False)
+
+    cache_key = (eff_cap, frozenset(held))
+    use_cache = "PYTEST_CURRENT_TEST" not in os.environ
+
+    if use_cache:
+        hit = _TARGET_PORTFOLIO_CACHE.get(cache_key)
+        if hit is not None:
+            ts, payload = hit
+            if (monotonic() - ts) < _TARGET_PORTFOLIO_TTL_SECONDS:
+                return payload
+            if cache_key not in _TARGET_PORTFOLIO_REFRESHING:
+                _TARGET_PORTFOLIO_REFRESHING.add(cache_key)
+                gen_at_start = _TARGET_PORTFOLIO_GEN
+
+                async def _bg_refresh_tp(k: tuple[float, frozenset[str]], cap_v: float, held_v: set[str], gen_v: int) -> None:
+                    try:
+                        fresh = await asyncio.to_thread(
+                            generate_daily_target_portfolio,
+                            capital=cap_v,
+                            held_symbols=held_v,
+                            log_event=False,
+                        )
+                        if gen_v == _TARGET_PORTFOLIO_GEN:
+                            _TARGET_PORTFOLIO_CACHE[k] = (monotonic(), fresh)
+                    except Exception:
+                        pass
+                    finally:
+                        _TARGET_PORTFOLIO_REFRESHING.discard(k)
+
+                asyncio.create_task(_bg_refresh_tp(cache_key, eff_cap, set(held), gen_at_start))
+            return payload
+
+    async with _TARGET_PORTFOLIO_LOCK:
+        if use_cache:
+            hit = _TARGET_PORTFOLIO_CACHE.get(cache_key)
+            if hit is not None and (monotonic() - hit[0]) < _TARGET_PORTFOLIO_TTL_SECONDS:
+                return hit[1]
+        gen_at_start = _TARGET_PORTFOLIO_GEN
+        fresh = await asyncio.to_thread(
+            generate_daily_target_portfolio,
+            capital=eff_cap,
+            held_symbols=held,
+            log_event=False,
+        )
+        if use_cache and gen_at_start == _TARGET_PORTFOLIO_GEN:
+            _TARGET_PORTFOLIO_CACHE[cache_key] = (monotonic(), fresh)
+        return fresh

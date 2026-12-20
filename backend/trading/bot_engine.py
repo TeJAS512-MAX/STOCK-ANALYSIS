@@ -60,11 +60,9 @@ def _is_nse_intraday_open(now_dt: datetime) -> bool:
 
 def _is_nse_swing_session_open(now_dt: datetime) -> bool:
     """Return True during NSE equity CNC delivery session (Mon-Fri, 09:15-15:30 IST)."""
-    ist = now_dt.astimezone(IST_ZONE)
-    if ist.weekday() >= 5:
-        return False
-    hm = ist.hour * 60 + ist.minute
-    return (9 * 60 + 15) <= hm < (15 * 60 + 30)
+    from core.universe import is_nse_equity_session_open
+
+    return is_nse_equity_session_open(now_dt)
 
 
 def _is_quote_from_today_ist(quote_ts: Any, now_dt: datetime) -> bool:

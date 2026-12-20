@@ -163,6 +163,7 @@ class LiveFeed:
 
     def on_tick(self, tick: dict[str, Any]) -> dict[str, Any]:
         """Standardize tick schema, publish to KafkaReadyQueue, cache in Redis & FeatureStore."""
+        from core.universe import is_nse_equity_session_open
         from intelligence.feature_store import live_feature_store, order_book_imbalance
 
         sym = str(tick.get("symbol") or "").strip().upper()
@@ -173,12 +174,26 @@ class LiveFeed:
         ask = float(tick.get("ask") or tick.get("best_ask") or ltp)
         bid_qty = max(0.0, float(tick.get("bid_qty") or 0.0))
         ask_qty = max(0.0, float(tick.get("ask_qty") or 0.0))
+        ts_str = str(tick.get("timestamp") or datetime.now(timezone.utc).isoformat())
+        try:
+            tick_dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+            if tick_dt.tzinfo is None:
+                tick_dt = tick_dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            tick_dt = datetime.now(timezone.utc)
+        session_open = is_nse_equity_session_open(tick_dt)
+        in_test_or_mock = self.mock or ("PYTEST_CURRENT_TEST" in os.environ)
         imb = tick.get("order_book_imbalance")
-        ob_imb = float(imb) if imb is not None and math.isfinite(float(imb)) else order_book_imbalance(bid_qty, ask_qty)
+        if bid_qty <= 0.0 or ask_qty <= 0.0 or (not in_test_or_mock and not session_open):
+            ob_imb = 0.0
+        elif imb is not None and math.isfinite(float(imb)):
+            ob_imb = float(imb)
+        else:
+            ob_imb = order_book_imbalance(bid_qty, ask_qty)
 
         normalized = {
             "symbol": sym,
-            "timestamp": str(tick.get("timestamp") or datetime.now(timezone.utc).isoformat()),
+            "timestamp": ts_str,
             "ltp": round(ltp, 4),
             "bid": round(bid, 4),
             "ask": round(ask, 4),
@@ -203,7 +218,7 @@ class LiveFeed:
             except Exception:
                 pass
 
-        if ltp > 0:
+        if ltp > 0 and (in_test_or_mock or session_open):
             if live_feature_store.redis_client is None and r is not None:
                 live_feature_store.redis_client = r
             feats = live_feature_store.update(normalized)

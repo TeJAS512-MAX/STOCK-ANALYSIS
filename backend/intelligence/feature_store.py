@@ -103,9 +103,11 @@ def volume_ratio(df: pd.DataFrame, period: int = 20) -> pd.Series:
 
 
 def order_book_imbalance(bid_qty: float, ask_qty: float) -> float:
-    """Compute bounded [-1, 1] order-book pressure (bid - ask) / (bid + ask)."""
+    """Compute bounded [-1, 1] order-book pressure; neutral (0.0) when either side is empty."""
     b = max(0.0, float(bid_qty or 0.0))
     a = max(0.0, float(ask_qty or 0.0))
+    if b <= 0.0 or a <= 0.0:
+        return 0.0
     total = b + a
     if total <= 0.0 or not math.isfinite(total):
         return 0.0

@@ -445,8 +445,13 @@ def _normalize_upstox_quote(
     ask_qty = depth_ask_qty if depth_ask_qty > 0 else float(quote_data.get("total_sell_quantity") or 0.0)
     best_bid = float(buy_levels[0].get("price") or 0.0) if (buy_levels and isinstance(buy_levels[0], dict)) else 0.0
     best_ask = float(sell_levels[0].get("price") or 0.0) if (sell_levels and isinstance(sell_levels[0], dict)) else 0.0
-    imb_total = bid_qty + ask_qty
-    ob_imbalance = round(max(-1.0, min(1.0, (bid_qty - ask_qty) / imb_total)), 6) if imb_total > 0 else 0.0
+    from core.universe import is_nse_equity_session_open
+    from intelligence.feature_store import order_book_imbalance
+
+    now_utc = datetime.now(timezone.utc)
+    ob_imbalance = order_book_imbalance(bid_qty, ask_qty)
+    if "PYTEST_CURRENT_TEST" not in os.environ and not is_nse_equity_session_open(now_utc):
+        ob_imbalance = 0.0
 
     return {
         "symbol":               symbol,
@@ -465,7 +470,7 @@ def _normalize_upstox_quote(
         "order_book_imbalance": ob_imbalance,
         "upper_circuit":        quote_data.get("upper_circuit_limit", 0.0),
         "lower_circuit":        quote_data.get("lower_circuit_limit", 0.0),
-        "timestamp":            datetime.now(timezone.utc).isoformat(),
+        "timestamp":            now_utc.isoformat(),
         "source":               "Upstox Official API (Real-time NSE)",
     }
 

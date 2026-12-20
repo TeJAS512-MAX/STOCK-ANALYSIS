@@ -1307,6 +1307,7 @@ def score_latest_swing_universe(
             DAILY_CACHE_PATH.stat().st_mtime_ns,
             round(float(capital), 2),
             round(float(total_allocation_pct), 2),
+            frozenset(str(s).upper() for s in (held_symbols or ())),
             learner_ts,
             len(deep_map),
         )
