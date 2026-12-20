@@ -108,7 +108,7 @@ async def test_full_end_to_end_multi_agent_communication_and_profit(tmp_path, mo
             "options_score": 0.65,
         }
 
-    def _fake_swing(capital: float = 100_000.0):
+    def _fake_swing(capital: float = 100_000.0, total_allocation_pct: float | None = None, **_kw):
         rec = {
             "symbol": "TITAN",
             "rank": 1,
@@ -263,7 +263,7 @@ async def test_e2e_news_hard_veto_blocks_swing_entry(tmp_path, monkeypatch) -> N
     async def _fopt():
         return {"status": "ok", "india_vix": 15.5, "vix_regime": "NORMAL", "pcr": 0.95, "options_score": 0.0}
 
-    def _fswing(capital: float = 100_000.0):
+    def _fswing(capital: float = 100_000.0, total_allocation_pct: float | None = None, **_kw):
         rec = {
             "symbol": "INFY", "rank": 1, "sector": "IT", "core_eligible": True, "direction": "LONG",
             "last_close": 1600.0, "predicted_15d_net_pct": 3.2, "predicted_15d_gross_pct": 3.52,

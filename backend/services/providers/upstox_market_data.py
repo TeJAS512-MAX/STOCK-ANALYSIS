@@ -502,7 +502,7 @@ def _normalize_upstox_quote(
         "timestamp":            last_trade_at or quote_updated_at,
         "last_trade_at":        last_trade_at,
         "quote_updated_at":     quote_updated_at,
-        "received_at":          datetime.now(timezone.utc).isoformat(),
+        "received_at":          now_utc.isoformat(),
         "source":               "Upstox Official Market Quote API",
     }
 

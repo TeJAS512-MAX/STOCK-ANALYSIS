@@ -82,12 +82,16 @@ def resolve_swing_paper_tranche_in(
 
     for pos in tranche["positions"]:
         sym = pos["symbol"]
-        ep_val = exit_prices[sym] if sym in exit_prices else pos.get("exit_close")
+        if sym not in exit_prices:
+            continue
+        ep_val = exit_prices[sym]
         if ep_val is None:
             continue
         ep = float(ep_val)
         entry = float(pos["entry_close"]) if pos["entry_close"] else 0.0
         remaining_qty = int(pos.get("suggested_qty") or 0)
+        if remaining_qty <= 0 and pos.get("result") in ("win", "loss", "breakeven"):
+            continue
         closed_qty = int(pos.get("closed_qty") or 0)
         initial_qty = int(pos.get("initial_qty") or (remaining_qty + closed_qty))
         requested_close = (exit_quantities or {}).get(sym, remaining_qty)

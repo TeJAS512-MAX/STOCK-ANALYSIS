@@ -856,6 +856,13 @@ class AITradingEngine:
         async def submit_swing_order(*, ticker: str, side: str, quantity: int, price: float, order_type: str, tag: str) -> Dict[str, Any]:
             """Normalize paper fills or use the broker-confirming lifecycle for live orders."""
             if is_paper_broker:
+                import services.ingestion as _ingestion_mod
+
+                _ingestion_mod.kafka_queue.publish(
+                    "orders",
+                    ticker.upper(),
+                    {"symbol": ticker.upper(), "side": side, "status": "PLACED", "qty": quantity, "tag": tag},
+                )
                 raw = await broker.place_order(
                     ticker=ticker,
                     direction=side,
@@ -868,12 +875,26 @@ class AITradingEngine:
                 status = str(raw.get("status") or "REJECTED").upper()
                 filled_qty = int(raw.get("filled_qty", raw.get("filled_quantity", raw.get("quantity", quantity if status in {"FILLED", "COMPLETE"} else 0))) or 0)
                 fill_price = float(raw.get("avg_fill_price", raw.get("average_price", raw.get("fill_price", 0.0))) or 0.0)
+                notional = float(raw.get("notional") or (fill_price * filled_qty))
+                _ingestion_mod.kafka_queue.publish(
+                    "orders",
+                    ticker.upper(),
+                    {
+                        "symbol": ticker.upper(),
+                        "side": side,
+                        "status": status,
+                        "filled_qty": filled_qty,
+                        "avg_fill_price": fill_price,
+                        "notional": notional,
+                        "tag": tag,
+                    },
+                )
                 return {
                     **raw,
                     "status": status,
                     "filled_qty": filled_qty,
                     "fill_price": fill_price,
-                    "notional": float(raw.get("notional") or (fill_price * filled_qty)),
+                    "notional": notional,
                 }
 
             from trading.execution_agent import execution_agent

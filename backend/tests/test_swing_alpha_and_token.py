@@ -223,7 +223,6 @@ async def test_live_broker_supports_cnc_delivery_product(monkeypatch) -> None:
             return _Resp()
 
     monkeypatch.setenv("UPSTOX_ACCESS_TOKEN", "dummy-rest-token")
-    monkeypatch.setattr(lb_mod, "upstox_client", None)
     safe_cfg = SimpleNamespace(live_trading_enabled=True, emergency_kill_switch_active=False)
     monkeypatch.setattr(lb_mod, "get_settings", lambda: safe_cfg)
     monkeypatch.setattr(lb_mod, "settings", safe_cfg)

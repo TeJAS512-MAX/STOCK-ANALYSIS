@@ -197,7 +197,7 @@ class LiveFeed:
             "symbol": sym,
             "timestamp": ts_str,
             "last_trade_at": tick.get("last_trade_at") or (
-                tick.get("timestamp") if self.mock else None
+                ts_str if self.mock else None
             ),
             "quote_updated_at": tick.get("quote_updated_at"),
             "received_at": tick.get("received_at") or datetime.now(timezone.utc).isoformat(),

@@ -523,7 +523,7 @@ def test_auto_mode_cycle_allocates_protects_and_exits_swing_positions(open_clien
     monkeypatch.setattr(
         swing_alpha,
         "score_latest_swing_universe",
-        lambda capital: {
+        lambda capital, total_allocation_pct=None, **_kw: {
             "status": "ok",
             "as_of": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "nifty_above_sma200": True,
@@ -746,9 +746,20 @@ async def test_swing_cycle_skips_gapped_and_vetoed_candidates_and_backfills(monk
 
     from types import SimpleNamespace
 
-    live_block = await bot_engine.AITradingEngine()._run_swing_cycle(
+    # Live broker without strict reconciliation snapshot must fail closed immediately
+    unreconciled_live = await bot_engine.AITradingEngine()._run_swing_cycle(
         SimpleNamespace(is_paper=False), {}, {}
     )
+    assert unreconciled_live["skipped_reason"] == "live_account_reconciliation_mismatch"
+
+    # Once reconciliation matches, OOS gate must still block live execution
+    live_eng = bot_engine.AITradingEngine()
+
+    async def _matched_reconcile(_broker):
+        return {"status": "matched", "mismatches": []}
+
+    live_eng._reconcile_live_account = _matched_reconcile
+    live_block = await live_eng._run_swing_cycle(SimpleNamespace(is_paper=False), {}, {})
     assert live_block["skipped_reason"] == "swing_oos_not_ready"
 
 
