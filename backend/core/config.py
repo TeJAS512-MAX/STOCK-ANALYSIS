@@ -42,7 +42,7 @@ class Settings(BaseSettings):
 
     # ── Database ─────────────────────────────────────────────
     mongodb_url: str = Field(
-        default="mongodb://localhost:27017/"
+        default="mongodb://localhost:27020/"
     )
     mongodb_db_name: str = "market_intelligence"
 

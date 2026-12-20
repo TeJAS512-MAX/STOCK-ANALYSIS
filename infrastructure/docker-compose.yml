@@ -11,12 +11,13 @@ services:
     image: mongo:7
     container_name: mi_mongo
     restart: unless-stopped
+    command: ["mongod", "--port", "27020", "--bind_ip_all"]
     ports:
-      - "27017:27017"
+      - "27020:27020"
     volumes:
       - mongo_data:/data/db
     healthcheck:
-      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      test: ["CMD", "mongosh", "--port", "27020", "--eval", "db.adminCommand('ping')"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -47,7 +48,7 @@ services:
     env_file:
       - ../.env
     environment:
-      MONGODB_URL: mongodb://mongo:27017/
+      MONGODB_URL: mongodb://mongo:27020/
       REDIS_HOST: redis
       DEBUG: "false"
     ports:
