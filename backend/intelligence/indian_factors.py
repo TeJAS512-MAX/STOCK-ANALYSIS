@@ -601,7 +601,9 @@ def get_symbol_factor_profile(
 
     risk_veto = bool(micro.get("risk_veto", False) or cal.get("earnings_blackout", False))
     risk_reasons = list(micro.get("risk_reasons") or [])
-    if cal.get("earnings_blackout"):
+    if cal.get("corp_action_blackout"):
+        risk_reasons.append(f"Upcoming ex-dividend / corporate action on {cal.get('ex_dividend_date')} (gap risk blackout)")
+    elif cal.get("earnings_blackout"):
         risk_reasons.append(f"Upcoming results within {cal.get('sessions_to_next_earnings')} trading day(s) (gap risk blackout)")
 
     return {
