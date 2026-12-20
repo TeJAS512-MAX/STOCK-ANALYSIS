@@ -803,6 +803,7 @@ export function StrategyLabView() {
   const { data: readiness } = useSWR(`${API_BASE}/api/v1/bot/readiness`, fetcher, { refreshInterval: 15000 })
   const { data: killRule } = useSWR(`${API_BASE}/api/v1/bot/kill-rule`, fetcher, { refreshInterval: 10000 })
   const { data: cc } = useSWR(`${API_BASE}/api/v1/bot/champion-challenger`, fetcher, { refreshInterval: 20000 })
+  const { data: targetPort } = useSWR(`${API_BASE}/api/v1/bot/target-portfolio`, fetcher, { refreshInterval: 20000 })
   const swing = readiness?.swing_15d_model || {}
   const rules = swing?.strategy_rules || {}
   const gatesObj = swing?.gates ? Object.values(swing.gates) : []
@@ -864,6 +865,20 @@ export function StrategyLabView() {
           </div>
         </div>
       </div>
+
+      {targetPort && (
+        <div className="card p-5 font-mono text-xs space-y-2">
+          <h4 className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
+            Decoupled Signal Service — Daily Target Portfolio ({targetPort.as_of?.slice(0, 10) || '--'})
+          </h4>
+          <div className="text-text-muted">
+            Source: {targetPort.data_source || '--'} · Vol-Targeted Cap: {targetPort.vol_targeted_allocation_pct ?? '--'}% · Sizing: {targetPort.sizing_mode || 'hrp'} · Fallback: {targetPort.fallback_instrument || 'CASH'}
+          </div>
+          <div className="text-text-primary">
+            Targets: {targetPort.target_count ?? 0} · Invested Target ₹{Number(targetPort.invested_target_inr ?? 0).toLocaleString('en-IN')} · Idle Fallback ₹{Number(targetPort.idle_fallback_inr ?? 0).toLocaleString('en-IN')} · Skipped Cost/Risk: {targetPort.skipped_cost_hurdle ?? 0}/{targetPort.skipped_risk_veto ?? 0}
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -891,8 +906,8 @@ export function ModelLabView() {
           <div className="text-fin-pos">Mean Spearman IC: {swing?.summary?.mean_daily_spearman_ic ?? '--'} · DSR: {swing?.summary?.deflated_sharpe_ratio ?? '--'} (MinCap ₹{swing?.summary?.minimum_viable_capital_inr?.toLocaleString('en-IN') ?? '--'})</div>
         </div>
         <div className="glow-card glow-card-blue rounded-2xl p-4 font-mono text-xs space-y-1.5">
-          <div className="text-text-primary font-bold">PyTorch TemporalAlphaPatchNet &amp; Meta-Labeler</div>
-          <div className="text-text-muted">Holdout Status: {deepq?.state || readiness?.deep_quant_status?.state || 'ready'}</div>
+          <div className="text-text-primary font-bold">PyTorch TemporalAlphaPatchNet &amp; Meta-Labeler (Advisory)</div>
+          <div className="text-text-muted">Holdout: {deepq?.state || readiness?.deep_quant_status?.state || 'ready'} · Adds OOS Value: {readiness?.deep_quant_adds_oos_value ? 'YES' : 'NO (ADVISORY)'}</div>
           <div className="text-text-primary">Holdout IC: {deepq?.holdout_mean_daily_ic ?? '--'} · Conformal 90%: ±{deepq?.conformal_calibration?.q90_radius_pct ?? '--'}%</div>
           <div className="text-text-muted">PSI Drift Max: {drift?.psi_feature_drift?.max_psi ?? swing?.summary?.psi_max_drift ?? '--'} · Forward Hit Rate: {drift?.forward_ledger_hit_rate_pct ?? '--'}% ({drift?.forward_ledger_resolved_trades ?? 0} trades)</div>
         </div>
@@ -919,6 +934,7 @@ export function ModelLabView() {
                 {[
                   ['Primary Ensemble + HRP', { net_profit_inr: swing?.blind_holdout?.mean_net_profit, return_pct: swing?.blind_holdout?.return_pct, max_drawdown_pct: swing?.blind_holdout?.daily_mtm_max_drawdown_pct ?? swing?.blind_holdout?.worst_offset_max_drawdown_pct, sharpe_ratio: swing?.blind_holdout?.sharpe_ratio, mean_daily_ic: swing?.blind_holdout?.mean_daily_spearman_ic }],
                   ['Simple 12-1m + Quality Baseline', swing.model_comparison.simple_baseline_12_1_quality],
+                  ['Pure Per-Date CS-Z Ridge', swing.model_comparison.pure_cs_z_ridge],
                   ['Monotonic Simple GBDT', swing.model_comparison.monotonic_simple_gbdt],
                   ['LightGBM LambdaRank', swing.model_comparison.lambdarank_cross_sectional],
                   ['Primary + OOF Meta-Labeler', swing.model_comparison.primary_with_oof_meta_labeler],
@@ -1033,6 +1049,7 @@ export function TradeJournalView() {
   const { data: ordData } = useSWR(`${API_BASE}/api/v1/orders`, fetcher, { refreshInterval: 5000 })
   const { data: ledgerData } = useSWR(`${API_BASE}/api/v1/bot/swing/ledger`, fetcher, { refreshInterval: 10000 })
   const { data: fwdData } = useSWR(`${API_BASE}/api/v1/bot/forward-ledger`, fetcher, { refreshInterval: 15000 })
+  const { data: eventsData } = useSWR(`${API_BASE}/api/v1/bot/events?limit=12`, fetcher, { refreshInterval: 15000 })
   const { data: botJournal } = useSWR(`${API_BASE}/api/v1/bot/journal`, fetcher, { refreshInterval: 10000 })
 
   const orders: any[] = ordData?.orders || []
@@ -1040,6 +1057,7 @@ export function TradeJournalView() {
   const agg = ledgerData?.aggregate || {}
   const fwdAgg = fwdData?.aggregate || {}
   const fwdEntries: any[] = fwdData?.entries || []
+  const replayEvents: any[] = eventsData?.events || []
   const decisions: any[] = botJournal?.journal || []
 
   return (
@@ -1120,6 +1138,22 @@ export function TradeJournalView() {
           </div>
         )}
       </div>
+
+      {replayEvents.length > 0 && (
+        <div className="card p-5 font-mono text-xs space-y-2">
+          <h4 className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
+            Replayable Event Log (MongoDB / JSONL · Latest {replayEvents.length})
+          </h4>
+          <div className="space-y-1">
+            {replayEvents.slice().reverse().map((ev: any) => (
+              <div key={ev.event_id} className="flex flex-wrap justify-between gap-2 border-b border-terminal-border/40 pb-1">
+                <span className="font-bold text-text-primary">{ev.event_type}{ev.symbol ? ` · ${ev.symbol}` : ''}</span>
+                <span className="text-text-muted">{ev.source} · {String(ev.timestamp_utc || '').slice(0, 19)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   )
 }

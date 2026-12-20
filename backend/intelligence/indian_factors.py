@@ -45,7 +45,7 @@ _NSE_HEADERS = {
     ),
     "Accept": "application/json,text/plain,*/*",
     "Accept-Language": "en-US,en;q=0.9",
-    "Referer": "https://www.nseindia.com/",
+    "Referer": "https://www.nseindia.in/",
 }
 
 
@@ -347,7 +347,7 @@ def fetch_corporate_calendar(
 def _create_nse_client() -> httpx.Client:
     client = httpx.Client(headers=_NSE_HEADERS, timeout=8.0, follow_redirects=True)
     try:
-        client.get("https://www.nseindia.com/")
+        client.get("https://www.nseindia.in/")
     except Exception:
         pass
     return client
@@ -394,7 +394,7 @@ def fetch_nse_delivery_and_deals(
         with _create_nse_client() as client:
             # 1. NSE Trade Info -> exact security delivery %
             r_ti = client.get(
-                "https://www.nseindia.com/api/quote-equity",
+                "https://www.nseindia.in/api/quote-equity",
                 params={"symbol": sym_u, "section": "trade_info"},
             )
             if r_ti.status_code == 200:
@@ -402,7 +402,7 @@ def fetch_nse_delivery_and_deals(
                 delivery_pct = _f_or_none(dp.get("deliveryToTradedQuantity"))
 
             # 2. NSE Bulk & Block deals -> real institutional accumulation/distribution
-            r_ld = client.get("https://www.nseindia.com/api/snapshot-capital-market-largedeal")
+            r_ld = client.get("https://www.nseindia.in/api/snapshot-capital-market-largedeal")
             if r_ld.status_code == 200:
                 ld_json = r_ld.json()
                 for bucket in ("BULK_DEALS_DATA", "BLOCK_DEALS_DATA"):
@@ -414,7 +414,7 @@ def fetch_nse_delivery_and_deals(
 
             # 3. NSE Equity Derivatives -> Near vs Next month Open Interest rollover % & Stock PCR
             if sym_u in FO_ELIGIBLE_SYMBOLS:
-                r_fo = client.get("https://www.nseindia.com/api/quote-derivative", params={"symbol": sym_u})
+                r_fo = client.get("https://www.nseindia.in/api/quote-derivative", params={"symbol": sym_u})
                 if r_fo.status_code == 200:
                     fo_json = r_fo.json()
                     stocks = fo_json.get("stocks") or []
@@ -446,7 +446,7 @@ def fetch_nse_delivery_and_deals(
 
             # 4. Promoter pledging & SAST/PIT insider disclosures (STRICTLY RISK FILTER ONLY)
             r_sh = client.get(
-                "https://www.nseindia.com/api/corporate-share-holdings-master",
+                "https://www.nseindia.in/api/corporate-share-holdings-master",
                 params={"index": "equities", "symbol": sym_u},
             )
             if r_sh.status_code == 200 and isinstance(r_sh.json(), list) and r_sh.json():
@@ -454,7 +454,7 @@ def fetch_nse_delivery_and_deals(
                 pledge_pct = _f_or_none(latest_sh.get("pr_and_prgrp_pledge") or latest_sh.get("pledge"))
 
             r_pit = client.get(
-                "https://www.nseindia.com/api/corporates-pit",
+                "https://www.nseindia.in/api/corporates-pit",
                 params={"index": "equities", "symbol": sym_u},
             )
             if r_pit.status_code == 200:
@@ -517,8 +517,8 @@ def fetch_market_context_flows(
 
     if allow_network:
         try:
-            with _create_nse_client() as client:
-                resp = client.get("https://www.nseindia.com/api/fiidiiTradeReact")
+            with httpx.Client(headers=_NSE_HEADERS, timeout=8.0, follow_redirects=True) as client:
+                resp = client.get("https://www.nseindia.in/api/fiidiiTradeReact")
                 if resp.status_code == 200:
                     rows = resp.json()
                     if isinstance(rows, list):
