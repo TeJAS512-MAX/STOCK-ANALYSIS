@@ -144,6 +144,8 @@ class LiveFeed:
         self._mock_prices: dict[str, float] = {"RELIANCE": 1350.0, "TCS": 3950.0, "HDFCBANK": 1720.0, "INFY": 1820.0}
         self._lock = threading.Lock()
         self.ticks_ingested: int = 0
+        self.last_tick_at: str | None = None
+        self.last_quote_updated_at: str | None = None
         self.last_poll_at: str | None = None
 
     def _redis_conn(self) -> Any:
@@ -179,6 +181,11 @@ class LiveFeed:
         normalized = {
             "symbol": sym,
             "timestamp": str(tick.get("timestamp") or datetime.now(timezone.utc).isoformat()),
+            "last_trade_at": tick.get("last_trade_at") or (
+                tick.get("timestamp") if self.mock else None
+            ),
+            "quote_updated_at": tick.get("quote_updated_at"),
+            "received_at": tick.get("received_at") or datetime.now(timezone.utc).isoformat(),
             "ltp": round(ltp, 4),
             "bid": round(bid, 4),
             "ask": round(ask, 4),
@@ -191,9 +198,18 @@ class LiveFeed:
         }
 
         with self._lock:
+            previous = self.last_ticks.get(sym)
+            comparable = (
+                "timestamp", "ltp", "bid", "ask", "bid_qty",
+                "ask_qty", "order_book_imbalance", "volume", "oi",
+            )
+            if previous and all(previous.get(key) == normalized.get(key) for key in comparable):
+                return dict(previous)
             self.last_ticks[sym] = normalized
             self.ticks_ingested += 1
-            self.last_poll_at = normalized["timestamp"]
+            self.last_tick_at = normalized["last_trade_at"] or normalized["timestamp"]
+            self.last_quote_updated_at = normalized["quote_updated_at"] or normalized["timestamp"]
+            self.last_poll_at = normalized["received_at"]
 
         offset = self.queue.publish("ticks", sym, normalized)
         r = self._redis_conn()
@@ -251,8 +267,15 @@ class LiveFeed:
         from services.providers.upstox_market_data import get_live_quotes_batch
 
         quote_map = await get_live_quotes_batch(symbols)
+        if quote_map:
+            with self._lock:
+                self.last_poll_at = datetime.now(timezone.utc).isoformat()
         for q in quote_map.values():
-            if isinstance(q, dict) and float(q.get("ltp") or 0.0) > 0:
+            if (
+                isinstance(q, dict)
+                and q.get("timestamp")
+                and float(q.get("ltp") or 0.0) > 0
+            ):
                 out.append(self.on_tick(q))
         return out
 
@@ -284,7 +307,10 @@ class LiveFeed:
                 "redis_backend": redis_kind,
                 "ticks_ingested": self.ticks_ingested,
                 "tracked_symbols": live_feature_store.tracked_symbols(),
+                "last_tick_at": self.last_tick_at,
+                "last_quote_updated_at": self.last_quote_updated_at,
                 "last_poll_at": self.last_poll_at,
+                "transport": "mock" if self.mock else "upstox_rest_polling",
                 "queue": self.queue.stats(),
             }
 
@@ -295,7 +321,10 @@ live_feed = LiveFeed(mock=False)
 async def sync_live_ticks_once(symbols: List[str] | None = None) -> list[dict[str, Any]]:
     """Poll active portfolio holdings + watchlist into LiveFeed and update PaperBroker MTM."""
     from services.providers.upstox_market_data import get_market_data_token
-    from trading.bot_engine import engine
+    from trading.bot_engine import _is_nse_swing_session_open, engine
+
+    if not _is_nse_swing_session_open(datetime.now(timezone.utc)):
+        return []
 
     if not get_market_data_token():
         return []

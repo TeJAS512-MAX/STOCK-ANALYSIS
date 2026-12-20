@@ -261,17 +261,21 @@ def build_commands(
     if mode == "dev":
         frontend_cmd = [npm_exe, "run", "dev", "--", "--port", str(frontend_port)]
     else:
-        frontend_cmd = [npm_exe, "run", "start", "--", "--port", str(frontend_port)]
+        # `output: "standalone"` uses the generated server.js, which reads PORT
+        # and HOSTNAME from the environment instead of accepting Next CLI flags.
+        frontend_cmd = [npm_exe, "run", "start"]
 
     frontend_env = os.environ.copy()
     frontend_env["NEXT_PUBLIC_API_URL"] = f"http://127.0.0.1:{backend_port}"
     frontend_env["NEXT_PUBLIC_WS_URL"] = f"ws://127.0.0.1:{backend_port}"
+    frontend_env["PORT"] = str(frontend_port)
+    frontend_env["HOSTNAME"] = "127.0.0.1"
     return backend_cmd, frontend_cmd, frontend_env
 
 
 def run_unified(
-    backend_port: int = 8001,
-    frontend_port: int = 3002,
+    backend_port: int = 8000,
+    frontend_port: int = 3000,
     mode: str = "dev",
     open_browser: bool = False,
     replace_existing: bool = True,
@@ -393,8 +397,8 @@ def run_unified(
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Launch Backend + Frontend with one command.")
-    parser.add_argument("--backend-port", type=int, default=8001, help="FastAPI port (default: 8001)")
-    parser.add_argument("--frontend-port", type=int, default=3002, help="Next.js port (default: 3002)")
+    parser.add_argument("--backend-port", type=int, default=8000, help="FastAPI port (default: 8000)")
+    parser.add_argument("--frontend-port", type=int, default=3000, help="Next.js port (default: 3000)")
     parser.add_argument("--mode", choices=("dev", "prod"), default="dev", help="Next.js mode (default: dev)")
     parser.add_argument("--open", action="store_true", help="Open dashboard in browser once ready")
     parser.add_argument(

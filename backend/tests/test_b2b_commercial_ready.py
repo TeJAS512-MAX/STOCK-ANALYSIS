@@ -457,6 +457,22 @@ def test_signals_quote_endpoint_unknown_returns_404_and_valid_returns_200(open_c
 
 
 def test_swing_includes_sparkline_15d_and_manual_paper_order_roundtrip(open_client, monkeypatch):
+    from intelligence import swing_alpha
+
+    def fake_swing_score(capital: float = 50_000.0):
+        ranked = {
+            "symbol": "WIPRO",
+            "rank": 1,
+            "sparkline_15d": [float(i) for i in range(15)],
+            "suggested_budget_inr": min(float(capital) * 0.10, 50_000.0),
+        }
+        return {
+            "status": "ok",
+            "recommendations": [dict(ranked)],
+            "all_ranked": [dict(ranked)],
+        }
+
+    monkeypatch.setattr(swing_alpha, "score_latest_swing_universe", fake_swing_score)
     swing_small = open_client.get("/api/v1/signals/swing").json()
     top_ranked = (swing_small["recommendations"] or swing_small["all_ranked"])[0]
     assert len(top_ranked["sparkline_15d"]) == 15

@@ -2,8 +2,8 @@
 services/providers/upstox_market_data.py — Upstox Official Market Data Provider.
 
 Uses the official Upstox Developer API v2 to fetch:
-  - Real-time OHLC candle data (no delays, direct from NSE)
-  - Live quotes via the Market Quote API
+  - OHLC candle data and current market snapshots
+  - Quote snapshots via the Market Quote API (REST polling, not exchange WebSocket ticks)
   - Historical candles for technical analysis
 
 This is the recommended provider for live NSE market data.
@@ -425,6 +425,29 @@ def _quote_auth_headers() -> Dict[str, str]:
     return _get_headers()
 
 
+def _normalize_upstox_timestamp(value: Any) -> str | None:
+    """Normalize Upstox epoch-millisecond or ISO timestamps to UTC ISO-8601."""
+    if value is None or value == "":
+        return None
+    try:
+        raw = str(value).strip()
+        try:
+            epoch = float(raw)
+        except ValueError:
+            epoch = None
+        if epoch is not None:
+            if abs(epoch) >= 100_000_000_000:
+                epoch /= 1000.0
+            return datetime.fromtimestamp(epoch, tz=timezone.utc).isoformat()
+
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc).isoformat()
+    except (OverflowError, OSError, TypeError, ValueError):
+        return None
+
+
 def _normalize_upstox_quote(
     symbol: str,
     instrument_key: str,
@@ -448,6 +471,9 @@ def _normalize_upstox_quote(
     imb_total = bid_qty + ask_qty
     ob_imbalance = round(max(-1.0, min(1.0, (bid_qty - ask_qty) / imb_total)), 6) if imb_total > 0 else 0.0
 
+    quote_updated_at = _normalize_upstox_timestamp(quote_data.get("timestamp"))
+    last_trade_at = _normalize_upstox_timestamp(quote_data.get("last_trade_time"))
+
     return {
         "symbol":               symbol,
         "instrument_key":       instrument_key,
@@ -465,8 +491,14 @@ def _normalize_upstox_quote(
         "order_book_imbalance": ob_imbalance,
         "upper_circuit":        quote_data.get("upper_circuit_limit", 0.0),
         "lower_circuit":        quote_data.get("lower_circuit_limit", 0.0),
-        "timestamp":            datetime.now(timezone.utc).isoformat(),
-        "source":               "Upstox Official API (Real-time NSE)",
+        # Do not stamp an old exchange price with the local receive time. The
+        # last-trade timestamp is the event time; quote_updated_at is retained
+        # separately for feed freshness and order-book updates.
+        "timestamp":            last_trade_at or quote_updated_at,
+        "last_trade_at":        last_trade_at,
+        "quote_updated_at":     quote_updated_at,
+        "received_at":          datetime.now(timezone.utc).isoformat(),
+        "source":               "Upstox Official Market Quote API",
     }
 
 

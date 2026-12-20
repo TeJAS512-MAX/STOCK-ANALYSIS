@@ -21,6 +21,25 @@ async def test_token_status_keeps_analytics_and_trading_credentials_separate(mon
     assert status["token_set"] is False
 
 
+def test_normalized_live_quote_uses_upstream_trade_and_update_times():
+    trade_at = datetime.now(timezone.utc).replace(microsecond=0)
+    updated_at = trade_at + timedelta(seconds=1)
+    quote = mod._normalize_upstox_quote(
+        "TCS",
+        mod.INSTRUMENT_KEYS["TCS"],
+        {
+            "last_price": 3500.0,
+            "last_trade_time": str(int(trade_at.timestamp() * 1000)),
+            "timestamp": updated_at.isoformat(),
+        },
+    )
+
+    assert quote["timestamp"] == trade_at.isoformat()
+    assert quote["last_trade_at"] == trade_at.isoformat()
+    assert quote["quote_updated_at"] == updated_at.isoformat()
+    assert quote["received_at"] != quote["timestamp"]
+
+
 def test_market_data_headers_prefer_analytics_token(monkeypatch):
     monkeypatch.setenv("UPSTOX_ANALYTICS_TOKEN", "analytics-token")
     monkeypatch.setenv("UPSTOX_ACCESS_TOKEN", "daily-token")

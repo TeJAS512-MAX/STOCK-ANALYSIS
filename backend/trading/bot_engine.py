@@ -577,6 +577,8 @@ class AITradingEngine:
     async def _mark_positions_to_live(self, broker, instruments: Dict[str, str]) -> Dict[str, float]:
         """Refresh open positions with live Upstox LTPs and publish ticks to LiveFeed."""
         quotes: Dict[str, float] = {}
+        if not _is_nse_swing_session_open(datetime.now(timezone.utc)):
+            return quotes
         positions = await broker.get_positions()
         if not positions:
             return quotes

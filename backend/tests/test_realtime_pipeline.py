@@ -140,7 +140,10 @@ async def test_news_staleness_filters_simulated_and_refreshes(monkeypatch, tmp_p
 async def test_bot_engine_live_batch_mtm_and_websocket(monkeypatch):
     from main import app
     from services.providers import upstox_market_data as umd
+    from trading import bot_engine as be_mod
     from trading.bot_engine import AITradingEngine
+
+    monkeypatch.setattr(be_mod, "_is_nse_swing_session_open", lambda _now: True)
 
     class _FakeBroker:
         is_paper = True
@@ -183,6 +186,7 @@ async def test_bot_engine_live_batch_mtm_and_websocket(monkeypatch):
             assert "portfolio" in msg
             assert "bot" in msg
             assert "positions" in msg
+            assert "feed_status" in msg
 
 
 @pytest.mark.asyncio
@@ -194,6 +198,7 @@ async def test_sync_live_ticks_once_news_edges_and_ws_auth(monkeypatch):
     import main as main_mod
 
     monkeypatch.setenv("UPSTOX_ANALYTICS_TOKEN", "analytics.token.sig")
+    monkeypatch.setattr(be_mod, "_is_nse_swing_session_open", lambda _now: True)
 
     class _FakeBroker:
         def __init__(self):
@@ -220,6 +225,7 @@ async def test_sync_live_ticks_once_news_edges_and_ws_auth(monkeypatch):
         assert fake_broker.prices["HAL"] == 5412.5
     finally:
         be_mod.engine.broker = orig_broker
+
 
     # Edge cases on news staleness helper
     assert news_route._events_are_stale([]) is True
@@ -283,12 +289,54 @@ async def test_sync_live_ticks_once_news_edges_and_ws_auth(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_sync_live_ticks_does_not_poll_outside_nse_session(monkeypatch):
+    from services import ingestion as ing_mod
+    from trading import bot_engine as be_mod
+
+    monkeypatch.setenv("UPSTOX_ANALYTICS_TOKEN", "analytics.token.sig")
+    monkeypatch.setattr(be_mod, "_is_nse_swing_session_open", lambda _now: False)
+
+    async def fail_if_polled(_symbols):
+        raise AssertionError("live quotes must not be polled while the NSE session is closed")
+
+    monkeypatch.setattr(ing_mod.live_feed, "poll_symbols", fail_if_polled)
+    assert await ing_mod.sync_live_ticks_once(["TCS"]) == []
+
+
+def test_live_feed_deduplicates_unchanged_quote_snapshots():
+    from services.ingestion import KafkaReadyQueue, LiveFeed
+
+    feed = LiveFeed(queue=KafkaReadyQueue(), redis_client=object(), mock=False)
+    tick = {
+        "symbol": "TCS",
+        "timestamp": "2026-12-20T05:30:00+00:00",
+        "last_trade_at": "2026-12-20T05:30:00+00:00",
+        "quote_updated_at": "2026-12-20T05:30:01+00:00",
+        "ltp": 3500.0,
+        "best_bid": 3499.5,
+        "best_ask": 3500.5,
+        "bid_qty": 100,
+        "ask_qty": 120,
+        "volume": 5000,
+        "oi": 0,
+    }
+
+    feed.on_tick(tick)
+    feed.on_tick({**tick, "quote_updated_at": "2026-12-20T05:30:07+00:00"})
+
+    assert feed.ticks_ingested == 1
+    assert feed.queue.stats()["topics"]["ticks"] == 1
+
+
+@pytest.mark.asyncio
 async def test_signals_dynamic_scan_overlay_and_1d_fallback(monkeypatch):
     from api.routes import signals as sig_mod
     from intelligence import decision_engine as de_mod
     from intelligence import swing_alpha as sa_mod
     from services.providers import upstox_market_data as umd
     from trading import bot_engine as be_mod
+
+    monkeypatch.setattr(be_mod, "_is_nse_swing_session_open", lambda _now: True)
 
     rows = [
         {"symbol": "TCS", "last_close": 3500.0},

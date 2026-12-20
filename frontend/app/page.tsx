@@ -80,6 +80,11 @@ export default function DashboardPage() {
   }, [toastMsg])
 
   const { data: healthDetail } = useSWR(`${API_BASE}/health/detail`, fetcher, { refreshInterval: 10000 })
+  const { data: feedStatus, mutate: mutateFeedStatus } = useSWR(
+    `${API_BASE}/api/v1/bot/feed-status`,
+    fetcher,
+    { refreshInterval: 15000 }
+  )
   const systemStatus: SystemStatus = {
     live_trading_enabled: Boolean(healthDetail?.safety_flags?.live_trading_enabled ?? false),
     emergency_kill_switch_active: Boolean(healthDetail?.safety_flags?.emergency_kill_switch_active ?? false),
@@ -131,7 +136,14 @@ export default function DashboardPage() {
           try {
             const msg = JSON.parse(evt.data)
             if (msg?.type !== 'live_tick') return
-            if (msg.timestamp) setLastTickAt(String(msg.timestamp))
+            if (msg.feed_status) {
+              const feed = {
+                ...msg.feed_status,
+                market_open_ist: Boolean(msg.market_open_ist),
+              }
+              mutateFeedStatus(feed, false)
+              if (feed.last_tick_at) setLastTickAt(String(feed.last_tick_at))
+            }
             if (msg.portfolio && Object.keys(msg.portfolio).length > 0) {
               mutatePortfolio(msg.portfolio, false)
             }
@@ -167,7 +179,7 @@ export default function DashboardPage() {
       if (retryTimer) clearTimeout(retryTimer)
       ws?.close()
     }
-  }, [mutatePortfolio, mutatePositions, mutateEngineStatus])
+  }, [mutatePortfolio, mutatePositions, mutateEngineStatus, mutateFeedStatus])
 
   // Auto-capture Upstox OAuth ?code=... callback when redirected back to this app
   useEffect(() => {
@@ -281,13 +293,22 @@ export default function DashboardPage() {
               </div>
               <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-2">
                 <span>
-                  {wsLive ? 'Real-Time Stream · Upstox NSE' : 'Direct Upstox NSE quotes'} · Updated{' '}
+                  {wsLive ? 'Telemetry connected' : 'Telemetry reconnecting'} ·{' '}
+                  {feedStatus?.market_open_ist
+                    ? feedStatus.last_quote_updated_at && Date.now() - Date.parse(feedStatus.last_quote_updated_at) <= 20000
+                      ? 'Upstox live-session quotes · ~6s polling'
+                      : 'Upstox feed stale'
+                    : feedStatus
+                      ? 'NSE market closed'
+                      : 'Checking market feed'} · Last feed update{' '}
                   {isMounted
-                    ? new Date(lastTickAt || swingData?.quotes_synced_at || Date.now()).toLocaleTimeString('en-IN', {
+                    ? (feedStatus?.last_quote_updated_at || lastTickAt || swingData?.quotes_synced_at
+                        ? new Date(feedStatus?.last_quote_updated_at || lastTickAt || swingData?.quotes_synced_at).toLocaleTimeString('en-IN', {
                         hour: '2-digit',
                         minute: '2-digit',
                         second: '2-digit',
                       })
+                        : 'not received')
                     : '--:--:--'}{' '}
                   IST
                 </span>

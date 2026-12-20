@@ -1296,36 +1296,81 @@ export function AlertsView() {
   const { data: readiness } = useSWR(`${API_BASE}/api/v1/bot/readiness`, fetcher, { refreshInterval: 10000 })
   const { data: tok } = useSWR(`${API_BASE}/api/v1/token/status`, fetcher, { refreshInterval: 10000 })
   const { data: health } = useSWR(`${API_BASE}/health/detail`, fetcher, { refreshInterval: 10000 })
-  const blockers: string[] = readiness?.blocking_reasons || []
+  const { data: feed } = useSWR(`${API_BASE}/api/v1/bot/feed-status`, fetcher, { refreshInterval: 15000 })
+  const liveEnabled = Boolean(health?.safety_flags?.live_trading_enabled)
+  const quoteAgeMs = feed?.last_quote_updated_at ? Date.now() - Date.parse(feed.last_quote_updated_at) : Number.POSITIVE_INFINITY
+  const lastFeedTime = feed?.last_quote_updated_at
+    ? new Date(feed.last_quote_updated_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    : 'no successful quote poll yet'
 
-  const alerts = [
-    {
-      level: health?.safety_flags?.emergency_kill_switch_active ? 'critical' : 'ok',
-      title: health?.safety_flags?.emergency_kill_switch_active ? 'Emergency Kill Switch ACTIVE' : 'Emergency Kill Switch Clear',
-      detail: 'Automated capital protection circuit active across all execution paths.',
-    },
-    {
-      level: tok?.token_valid ? 'ok' : 'warn',
-      title: tok?.token_valid ? 'Upstox Trading Access Token Active' : 'Upstox Trading Access Token Missing/Expired',
-      detail: tok?.expires_at ? formatTokenExpiry(tok.expires_at) : 'Set token via API Token page before enabling live orders.',
-    },
-    {
-      level: tok?.analytics_token_valid ? 'ok' : 'warn',
-      title: tok?.analytics_token_valid ? 'Upstox 1-Year Analytics Token Valid' : 'Analytics Token Missing',
-      detail: tok?.analytics_expires_at ? formatTokenExpiry(tok.analytics_expires_at) : 'Configure UPSTOX_ANALYTICS_TOKEN in .env.',
-    },
-    ...blockers.map((b) => ({
+  // Keep this panel actionable: don't warn about a daily order token while live
+  // orders are disabled, and never describe a paper-readiness blocker as safe.
+  const alerts: Array<{ level: 'critical' | 'warn' | 'ok' | 'info'; title: string; detail: string }> = []
+  if (health?.safety_flags?.emergency_kill_switch_active) {
+    alerts.push({
+      level: 'critical',
+      title: 'Emergency Kill Switch ACTIVE',
+      detail: 'Capital protection is halting execution. Manual review is required before reset.',
+    })
+  }
+  if (feed) {
+    if (!feed.market_open_ist) {
+      alerts.push({
+        level: 'info',
+        title: 'NSE market closed',
+        detail: `Live polling is paused outside the equity session. Last feed update: ${lastFeedTime} IST.`,
+      })
+    } else if (quoteAgeMs <= 20000) {
+      alerts.push({
+        level: 'ok',
+        title: 'Upstox quote feed updating',
+        detail: `Backend quote polling is active (~6 seconds). Last upstream quote update: ${lastFeedTime} IST.`,
+      })
+    } else {
+      alerts.push({
+        level: 'warn',
+        title: 'Upstox quote feed is stale',
+        detail: `No fresh upstream quote update in ${Number.isFinite(quoteAgeMs) ? Math.round(quoteAgeMs / 1000) : 'an unknown number of'} seconds. Check the token and feed status.`,
+      })
+    }
+  }
+  if (feed?.market_open_ist && tok && !tok.market_data_token_valid) {
+    alerts.push({
       level: 'warn',
-      title: `Gate Blocker: ${b}`,
-      detail: 'Keeps real-money auto-execution locked until resolved (paper & swing CNC active).',
-    })),
-  ]
+      title: 'Market-data access missing or expired',
+      detail: 'Refresh the Upstox market-data credential before expecting live quotes.',
+    })
+  }
+  if (liveEnabled && tok && !tok.token_valid) {
+    alerts.push({
+      level: 'critical',
+      title: 'Live order access token missing or expired',
+      detail: tok.expires_at ? formatTokenExpiry(tok.expires_at) : 'Live execution must remain disabled until authenticated.',
+    })
+  }
+  if (readiness && !readiness.paper_ready) {
+    const blockers: string[] = readiness.blocking_reasons || []
+    alerts.push({
+      level: 'warn',
+      title: 'Paper strategy not validated',
+      detail: blockers.length
+        ? `Paper readiness is blocked by: ${blockers.join(', ')}. No live orders are enabled.`
+        : 'The strategy has not passed its out-of-sample validation gate.',
+    })
+  }
+  if (alerts.length === 0 && health && feed) {
+    alerts.push({
+      level: 'ok',
+      title: 'No active system alerts',
+      detail: 'Safety checks are clear and the current market-feed state is healthy.',
+    })
+  }
 
   return (
     <div className="card p-5 space-y-3 animate-fade-in">
       <h3 className="text-sm font-semibold text-text-primary flex items-center gap-2">
         <AlertTriangle size={16} className="text-fin-warn" />
-        System Alerts, Safety Locks &amp; Readiness Diagnostics ({alerts.length})
+        Actionable Alerts &amp; Live Feed Status ({alerts.length})
       </h3>
       <div className="space-y-2.5">
         {alerts.map((a, idx) => (
@@ -1335,14 +1380,17 @@ export function AlertsView() {
               'p-3.5 rounded border flex items-start gap-3 text-xs font-mono',
               a.level === 'critical' ? 'bg-fin-neg/10 border-fin-neg/30'
                 : a.level === 'warn' ? 'bg-fin-warn/10 border-fin-warn/30'
-                  : 'bg-fin-pos/10 border-fin-pos/30'
+                  : a.level === 'info' ? 'bg-blue-50 border-blue-200'
+                    : 'bg-fin-pos/10 border-fin-pos/30'
             )}
           >
             {a.level === 'ok'
               ? <CheckCircle size={15} className="text-fin-pos shrink-0 mt-0.5" />
               : a.level === 'critical'
                 ? <XCircle size={15} className="text-fin-neg shrink-0 mt-0.5" />
-                : <ShieldAlert size={15} className="text-fin-warn shrink-0 mt-0.5" />}
+                : a.level === 'info'
+                  ? <Activity size={15} className="text-blue-600 shrink-0 mt-0.5" />
+                  : <ShieldAlert size={15} className="text-fin-warn shrink-0 mt-0.5" />}
             <div>
               <div className="font-bold text-text-primary">{a.title}</div>
               <div className="text-text-muted mt-0.5">{a.detail}</div>

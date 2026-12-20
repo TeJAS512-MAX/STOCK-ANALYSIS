@@ -148,14 +148,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
             await asyncio.sleep(3.0)
             while True:
+                in_session = _is_nse_swing_session_open(datetime.now(timezone.utc))
+                if not in_session:
+                    await asyncio.sleep(25)
+                    continue
                 try:
                     await sync_live_ticks_once()
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
                     logger.debug("Live tick poll cycle skipped: %s", exc)
-                in_session = _is_nse_swing_session_open(datetime.now(timezone.utc))
-                await asyncio.sleep(6 if in_session else 25)
+                await asyncio.sleep(6)
 
         warmup_task = asyncio.create_task(_warm_quant_caches())
         live_stream_task = asyncio.create_task(_live_market_stream_loop())
@@ -242,14 +245,14 @@ async def _build_ws_telemetry_snapshot() -> dict:
     with live_feed._lock:
         ticks_snap = dict(live_feed.last_ticks)
         ticks_count = live_feed.ticks_ingested
-        last_poll_at = live_feed.last_poll_at
+    feed_status = live_feed.get_status()
 
     return {
         "type": "live_tick",
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "market_open_ist": _is_nse_swing_session_open(datetime.now(timezone.utc)),
         "ticks_ingested": ticks_count,
-        "last_poll_at": last_poll_at,
+        "feed_status": feed_status,
         "ticks": ticks_snap,
         "portfolio": account,
         "positions": positions,

@@ -533,9 +533,14 @@ async def trigger_meta_drift_check(auto_retrain: bool = False):
 @router.get("/feed-status", dependencies=[Depends(require_api_access("read:signals"))])
 async def get_ingestion_feed_status():
     """Return LiveFeed connection state, Redis/FakeRedis backend, FeatureStore buffers, and Kafka queue stats."""
+    from datetime import datetime, timezone
     from services.ingestion import live_feed
+    from trading.bot_engine import _is_nse_swing_session_open
 
-    return live_feed.get_status()
+    return {
+        **live_feed.get_status(),
+        "market_open_ist": _is_nse_swing_session_open(datetime.now(timezone.utc)),
+    }
 
 
 @router.get("/forward-ledger", dependencies=[Depends(require_api_access("read:signals"))])
