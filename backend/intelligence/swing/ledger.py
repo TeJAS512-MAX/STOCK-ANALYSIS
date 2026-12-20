@@ -72,14 +72,14 @@ def resolve_swing_paper_tranche_in(
     *,
     cost_fn: Callable[[float, float], dict[str, float]],
     realized_pnls: dict[str, float] | None = None,
+    exit_quantities: dict[str, int] | None = None,
 ) -> dict[str, Any]:
-    """Mark positions in a tranche as resolved using actual or rupee-costed net P&Ls."""
+    """Apply confirmed exit fills, retaining the exact remaining quantity."""
     ledger = load_ledger(ledger_path)
     tranche = next((t for t in ledger["tranches"] if t["tranche_id"] == tranche_id), None)
     if tranche is None:
         raise ValueError(f"Tranche '{tranche_id}' not found in ledger.")
 
-    wins, gross_win, gross_loss = 0, 0.0, 0.0
     for pos in tranche["positions"]:
         sym = pos["symbol"]
         ep_val = exit_prices[sym] if sym in exit_prices else pos.get("exit_close")
@@ -87,34 +87,52 @@ def resolve_swing_paper_tranche_in(
             continue
         ep = float(ep_val)
         entry = float(pos["entry_close"]) if pos["entry_close"] else 0.0
-        qty = int(pos["suggested_qty"] or 0)
-        budget = float(pos["suggested_budget_inr"] or 0.0)
-        if budget <= 0 and entry > 0 and qty > 0:
-            budget = round(entry * qty, 2)
+        remaining_qty = int(pos.get("suggested_qty") or 0)
+        closed_qty = int(pos.get("closed_qty") or 0)
+        initial_qty = int(pos.get("initial_qty") or (remaining_qty + closed_qty))
+        requested_close = (exit_quantities or {}).get(sym, remaining_qty)
+        qty = min(remaining_qty, max(0, int(requested_close or 0)))
+        budget = float(pos.get("initial_budget_inr") or pos.get("suggested_budget_inr") or 0.0)
+        if budget <= 0 and entry > 0 and initial_qty > 0:
+            budget = round(entry * initial_qty, 2)
         if entry <= 0 or qty <= 0:
             pos["result"] = "skip"
             continue
         if realized_pnls is not None and sym in realized_pnls:
             pnl = float(realized_pnls[sym])
-            net_pct = pnl / max(1.0, budget) * 100.0
         else:
-            cost_info = cost_fn(budget, ep * qty)
+            fill_budget = entry * qty
+            cost_info = cost_fn(fill_budget, ep * qty)
             pnl = (ep - entry) * qty - float(cost_info["total_cost_inr"])
-            net_pct = pnl / max(1.0, budget) * 100.0
-        pos["exit_close"] = round(ep, 4)
-        pos["realized_pct"] = round(net_pct, 4)
-        pos["realized_pnl_inr"] = round(pnl, 2)
-        if net_pct > 0:
-            wins += 1
-            gross_win += pnl
-            pos["result"] = "win"
-        elif net_pct < 0:
-            gross_loss += abs(pnl)
-            pos["result"] = "loss"
-        else:
-            pos["result"] = "breakeven"
 
-    total_resolved = sum(1 for p in tranche["positions"] if p.get("result") not in (None, "skip"))
+        old_exit_notional = float(pos.get("exit_notional") or 0.0)
+        new_exit_notional = old_exit_notional + ep * qty
+        total_closed_qty = closed_qty + qty
+        cumulative_pnl = float(pos.get("realized_pnl_inr") or 0.0) + pnl
+        pos["initial_qty"] = initial_qty
+        pos["initial_budget_inr"] = round(budget, 2)
+        pos["closed_qty"] = total_closed_qty
+        pos["suggested_qty"] = max(0, initial_qty - total_closed_qty)
+        pos["suggested_budget_inr"] = round(entry * pos["suggested_qty"], 2)
+        pos["exit_notional"] = round(new_exit_notional, 4)
+        pos["exit_close"] = round(new_exit_notional / total_closed_qty, 4) if total_closed_qty else None
+        pos["realized_pnl_inr"] = round(cumulative_pnl, 2)
+        pos["realized_pct"] = round(cumulative_pnl / max(1.0, budget) * 100.0, 4)
+        if pos["suggested_qty"] <= 0:
+            if cumulative_pnl > 0:
+                pos["result"] = "win"
+            elif cumulative_pnl < 0:
+                pos["result"] = "loss"
+            else:
+                pos["result"] = "breakeven"
+        else:
+            pos["result"] = None
+
+    closed_positions = [p for p in tranche["positions"] if p.get("result") not in (None, "skip")]
+    wins = sum(1 for p in closed_positions if p.get("result") == "win")
+    gross_win = sum(float(p.get("realized_pnl_inr") or 0.0) for p in closed_positions if p.get("result") == "win")
+    gross_loss = sum(abs(float(p.get("realized_pnl_inr") or 0.0)) for p in closed_positions if p.get("result") == "loss")
+    total_resolved = len(closed_positions)
     all_closed = all(p.get("result") is not None for p in tranche["positions"])
     pf = gross_win / gross_loss if gross_loss > 0 else 0.0
     wr = wins / total_resolved * 100.0 if total_resolved > 0 else 0.0

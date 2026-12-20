@@ -1761,6 +1761,7 @@ def resolve_swing_paper_tranche(
     tranche_id: str,
     exit_prices: dict[str, float],
     realized_pnls: dict[str, float] | None = None,
+    exit_quantities: dict[str, int] | None = None,
 ) -> dict:
     from intelligence.swing.ledger import resolve_swing_paper_tranche_in
     return resolve_swing_paper_tranche_in(
@@ -1769,6 +1770,7 @@ def resolve_swing_paper_tranche(
         exit_prices,
         cost_fn=compute_swing_trade_cost_inr,
         realized_pnls=realized_pnls,
+        exit_quantities=exit_quantities,
     )
 
 

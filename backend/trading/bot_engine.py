@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -175,6 +176,7 @@ class AITradingEngine:
         self._last_news_sync: float = 0.0
         self._last_offhours_log: float = 0.0
         self._latest_quote_ts: Dict[str, Any] = {}
+        self._last_reconciliation: Dict[str, Any] | None = None
         self.enforce_cnc_cost_hurdle: bool = "PYTEST_CURRENT_TEST" not in os.environ
         self._exit_plans: Dict[str, Dict] = {}
         self._entry_times: Dict[str, datetime] = {}
@@ -531,6 +533,132 @@ class AITradingEngine:
             pass
         return self.broker
 
+    async def _reconcile_live_account(self, broker) -> Dict[str, Any]:
+        """Compare broker positions/orders with the durable swing ledger before trading."""
+        from intelligence.swing_alpha import _load_ledger
+        from trading.execution_agent import execution_agent
+
+        result: Dict[str, Any] = {
+            "status": "mismatch",
+            "checked_at": datetime.now(timezone.utc).isoformat(),
+            "mismatches": [],
+            "funds": {"status": "unverified"},
+        }
+        snapshot_fn = getattr(broker, "get_reconciliation_snapshot", None)
+        if not callable(snapshot_fn):
+            result["mismatches"].append("Broker has no strict reconciliation snapshot API")
+            self._last_reconciliation = result
+            return result
+
+        try:
+            snapshot = await snapshot_fn()
+        except Exception as exc:
+            result["mismatches"].append(f"Broker snapshot unavailable: {exc}")
+            self._last_reconciliation = result
+            return result
+
+        account = snapshot.get("account") or {}
+        try:
+            available_funds = float(account["cash"])
+            net_margin = float(account["total_equity"])
+            funds_ok = math.isfinite(available_funds) and math.isfinite(net_margin) and available_funds >= 0
+        except (KeyError, TypeError, ValueError):
+            available_funds = net_margin = float("nan")
+            funds_ok = False
+        result["funds"] = {
+            "status": "uncompared" if funds_ok else "invalid",
+            "available_margin": available_funds if math.isfinite(available_funds) else None,
+            "net_margin": net_margin if math.isfinite(net_margin) else None,
+            "internal_cash_comparison": "unavailable_no_persisted_cash_ledger",
+        }
+        if not funds_ok:
+            result["mismatches"].append("Broker funds response was invalid or negative")
+        else:
+            result["mismatches"].append("Broker funds cannot be compared: no persisted internal cash ledger exists")
+
+        expected: Dict[str, float] = {}
+        try:
+            ledger = _load_ledger()
+            for tranche in ledger.get("tranches", []):
+                if tranche.get("status") != "open":
+                    continue
+                for pos in tranche.get("positions", []):
+                    if pos.get("result") is not None:
+                        continue
+                    symbol = str(pos.get("symbol") or "").upper()
+                    quantity = float(pos.get("suggested_qty") or 0)
+                    if symbol and quantity:
+                        expected[symbol] = expected.get(symbol, 0.0) + quantity
+        except Exception as exc:
+            result["mismatches"].append(f"Internal swing ledger could not be read: {exc}")
+
+        actual: Dict[str, float] = {}
+        for key in ("positions", "holdings"):
+            for item in snapshot.get(key) or []:
+                symbol = str(item.get("symbol") or "").upper()
+                if not symbol:
+                    result["mismatches"].append(f"Broker {key} row had no trading symbol")
+                    continue
+                try:
+                    quantity = float(item.get("quantity") or 0)
+                except (TypeError, ValueError):
+                    result["mismatches"].append(f"Broker {key} quantity invalid for {symbol}")
+                    continue
+                actual[symbol] = actual.get(symbol, 0.0) + quantity
+        quantity_differences = {
+            symbol: {"expected": expected.get(symbol, 0.0), "broker": actual.get(symbol, 0.0)}
+            for symbol in sorted(set(expected) | set(actual))
+            if abs(expected.get(symbol, 0.0) - actual.get(symbol, 0.0)) > 1e-6
+        }
+        result["positions"] = {
+            "status": "matched" if not quantity_differences else "mismatch",
+            "expected": expected,
+            "broker": actual,
+            "differences": quantity_differences,
+        }
+        if quantity_differences:
+            result["mismatches"].append("Broker positions/holdings differ from the swing ledger")
+
+        terminal = {"COMPLETE", "COMPLETED", "FILLED", "TRADED", "REJECTED", "CANCELLED", "CANCELED", "EXPIRED", "CANCELLED_AFTER_MARKET_ORDER"}
+        broker_open_ids = {
+            str(order.get("id"))
+            for order in (snapshot.get("orders") or [])
+            if order.get("id") and str(order.get("status") or "").strip().upper().replace(" ", "_") not in terminal
+        }
+        internal_pending_ids: set[str] = set()
+        unresolved_internal = []
+        for execution in execution_agent.orders.values():
+            for child in execution.get("child_orders", []):
+                if child.get("terminal"):
+                    continue
+                order_id = child.get("order_id")
+                if order_id:
+                    internal_pending_ids.add(str(order_id))
+                unresolved_internal.append(execution.get("execution_id"))
+        order_differences = {
+            "untracked_broker_open": sorted(broker_open_ids - internal_pending_ids),
+            "not_open_at_broker": sorted(internal_pending_ids - broker_open_ids),
+        }
+        result["orders"] = {
+            "status": "matched" if not any(order_differences.values()) and not unresolved_internal else "mismatch",
+            "broker_open_ids": sorted(broker_open_ids),
+            "internal_pending_ids": sorted(internal_pending_ids),
+            "differences": order_differences,
+        }
+        if any(order_differences.values()):
+            result["mismatches"].append("Broker open orders differ from tracked pending orders")
+        if unresolved_internal:
+            result["mismatches"].append("An internal order remains unresolved; new orders are halted")
+
+        result["status"] = "matched" if not result["mismatches"] else "mismatch"
+        result["captured_at"] = snapshot.get("captured_at")
+        self._last_reconciliation = result
+        if result["status"] != "matched":
+            self.add_log("ERROR", f"[RECONCILIATION HALT] {', '.join(result['mismatches'])}")
+        else:
+            self.add_log("INFO", "[RECONCILIATION] Broker positions and open orders match internal state.")
+        return result
+
     def start(self, market_mode: str = "stocks", auto_strategy: AutoStrategyMode | None = None):
         if market_mode not in {"stocks", "crypto"}:
             raise ValueError("market_mode must be 'stocks' or 'crypto'")
@@ -671,6 +799,13 @@ class AITradingEngine:
         }
 
         is_paper_broker = bool(getattr(broker, "is_paper", False))
+        if not is_paper_broker:
+            reconciliation = await self._reconcile_live_account(broker)
+            summary["reconciliation"] = reconciliation
+            if reconciliation.get("status") != "matched":
+                summary["skipped_reason"] = "live_account_reconciliation_mismatch"
+                return summary
+
         swing_oos_ready = bool(readiness.get("swing_oos_ready"))
         if not swing_oos_ready and not is_paper_broker:
             summary["skipped_reason"] = "swing_oos_not_ready"
@@ -720,17 +855,70 @@ class AITradingEngine:
         equity = float(account.get("total_equity") or settings.paper_trading_initial_capital)
         cash = float(account.get("cash") or 0.0)
 
+        async def submit_swing_order(*, ticker: str, side: str, quantity: int, price: float, order_type: str, tag: str) -> Dict[str, Any]:
+            """Normalize paper fills or use the broker-confirming lifecycle for live orders."""
+            if is_paper_broker:
+                raw = await broker.place_order(
+                    ticker=ticker,
+                    direction=side,
+                    quantity=quantity,
+                    order_type=order_type,
+                    price=price,
+                    tag=tag,
+                    product="D",
+                )
+                status = str(raw.get("status") or "REJECTED").upper()
+                filled_qty = int(raw.get("filled_qty", raw.get("filled_quantity", raw.get("quantity", quantity if status in {"FILLED", "COMPLETE"} else 0))) or 0)
+                fill_price = float(raw.get("avg_fill_price", raw.get("average_price", raw.get("fill_price", 0.0))) or 0.0)
+                return {
+                    **raw,
+                    "status": status,
+                    "filled_qty": filled_qty,
+                    "fill_price": fill_price,
+                    "notional": float(raw.get("notional") or (fill_price * filled_qty)),
+                }
+
+            from trading.execution_agent import execution_agent
+            execution_agent.attach_broker(broker)
+            execution = await execution_agent.execute_order(
+                symbol=ticker,
+                side=side,
+                qty=quantity,
+                price=price,
+                order_type=order_type,
+                tag=tag,
+                product="D",
+                slice_delay_sec=0.0,
+            )
+            return {
+                "status": execution.get("status", "REJECTED"),
+                "order_id": execution.get("execution_id"),
+                "filled_qty": int(execution.get("filled_qty") or 0),
+                "fill_price": float(execution.get("avg_fill_price") or 0.0),
+                "notional": float(execution.get("notional") or 0.0),
+                "commission": float(execution.get("total_commission") or 0.0),
+                "dp_charge": float(execution.get("total_dp_charge") or 0.0),
+                "realized_pnl": float(execution.get("realized_pnl") or 0.0),
+                "execution_algo": execution.get("execution_algo", "SINGLE_LIMIT"),
+                "vwap_slices": execution.get("vwap_slices", 1),
+                "reason": execution.get("reason"),
+            }
+
         # ── Step A: Manage open Swing CNC Tranches (15-session horizon or -8% protective stop) ──
         positions = await broker.get_positions()
+        if not is_paper_broker and hasattr(broker, "get_holdings"):
+            positions = [*positions, *(await broker.get_holdings())]
         pos_by_sym = {str(p.get("symbol", "")).upper(): p for p in positions}
         ledger = _load_ledger()
         open_tranches = [t for t in ledger.get("tranches", []) if t.get("status") == "open"]
         ledger_changed = False
+        exit_order_pending = False
 
         for tranche in open_tranches:
             sessions_held = _trading_sessions_elapsed(str(tranche.get("entry_date", "")), now_dt)
             exit_prices: Dict[str, float] = {}
             exit_realized_pnls: Dict[str, float] = {}
+            exit_quantities: Dict[str, int] = {}
             exit_reasons: Dict[str, str] = {}
 
             for tpos in tranche.get("positions", []):
@@ -777,36 +965,50 @@ class AITradingEngine:
                     if qty_to_sell <= 0:
                         continue
                     sell_ticker = broker_pos.get("ticker", sym)
-                    sell_res = await broker.place_order(
+                    sell_res = await submit_swing_order(
                         ticker=sell_ticker,
-                        direction="SELL",
+                        side="SELL",
                         quantity=qty_to_sell,
                         order_type="MARKET",
                         price=ltp,
                         tag="swing_15d_cnc_exit",
                     )
-                    if sell_res.get("status") in ("FILLED", "COMPLETE", "EXCHANGE_PENDING"):
-                        exit_prices[sym] = ltp
+                    status = str(sell_res.get("status") or "REJECTED").upper()
+                    filled_qty = min(qty_to_sell, int(sell_res.get("filled_qty") or 0))
+                    if filled_qty <= 0:
+                        if status in {"PENDING", "PARTIAL_PENDING"}:
+                            exit_order_pending = True
+                            summary["skipped_reason"] = "live_order_state_unresolved"
+                            self.add_log("ERROR", f"[SWING EXIT HALT] {sym} sell order remains unresolved; no replacement will be sent.")
+                            break
+                        continue
+
+                    if status in {"FILLED", "COMPLETE", "PARTIAL", "PARTIAL_PENDING"}:
+                        exit_px = float(sell_res.get("fill_price") or ltp)
+                        position_closed = filled_qty >= qty_to_sell
+                        exit_prices[sym] = exit_px
+                        exit_quantities[sym] = filled_qty
                         exit_reasons[sym] = reason
-                        realized = float(sell_res.get("realized_pnl", 0.0))
-                        exit_realized_pnls[sym] = realized
-                        self.daily_realised_loss += min(0.0, realized)
-                        self._record_closed_trade_learning(
-                            symbol=sym,
-                            regime="trending" if pnl_pct >= 0 else "ranging",
-                            realized_pnl=realized,
-                            notional=float(sell_res.get("notional") or ltp * qty_to_sell),
-                            commission=float(sell_res.get("commission") or 0.0),
-                            reason=reason,
-                            strategy="swing_cnc",
-                            entry_price=entry_px,
-                            exit_price=ltp,
-                            predicted_swing_pct=tpos.get("predicted_15d_pct"),
-                            predicted_deep_pct=tpos.get("deep_pred_15d_pct"),
-                            ml_probability=tpos.get("ml_probability"),
-                        )
                         fees_paid = float(sell_res.get("commission") or 0.0)
                         dp_paid = float(sell_res.get("dp_charge") or 0.0)
+                        realized = float(sell_res.get("realized_pnl") or ((exit_px - entry_px) * filled_qty - fees_paid - dp_paid))
+                        exit_realized_pnls[sym] = realized
+                        self.daily_realised_loss += min(0.0, realized)
+                        if position_closed:
+                            self._record_closed_trade_learning(
+                                symbol=sym,
+                                regime="trending" if pnl_pct >= 0 else "ranging",
+                                realized_pnl=realized,
+                                notional=float(sell_res.get("notional") or exit_px * filled_qty),
+                                commission=float(sell_res.get("commission") or 0.0),
+                                reason=reason,
+                                strategy="swing_cnc",
+                                entry_price=entry_px,
+                                exit_price=exit_px,
+                                predicted_swing_pct=tpos.get("predicted_15d_pct"),
+                                predicted_deep_pct=tpos.get("deep_pred_15d_pct"),
+                                ml_probability=tpos.get("ml_probability"),
+                            )
                         if "PYTEST_CURRENT_TEST" not in os.environ:
                             try:
                                 from intelligence.champion_challenger import record_shadow_comparison
@@ -832,7 +1034,7 @@ class AITradingEngine:
                                     nifty_return_pct=nifty_ret_pct,
                                     sector_return_pct=sec_ret_pct,
                                 )
-                                if f_id:
+                                if f_id and position_closed:
                                     resolve_forward_entry(
                                         str(f_id),
                                         exit_price_inr=ltp,
@@ -844,7 +1046,7 @@ class AITradingEngine:
                                     )
                                 chal_pred = tpos.get("challenger_pred_pct") or (self._entry_contexts.get(sym) or {}).get("challenger_pred_pct")
                                 chal_hurdle = float(tpos.get("challenger_hurdle_pct") or 0.5)
-                                if chal_pred is not None:
+                                if chal_pred is not None and position_closed:
                                     # Real forward shadow PnL: realized if Challenger cleared hurdle, else 0 (cash)
                                     chal_shadow_pnl = realized if float(chal_pred) >= chal_hurdle else 0.0
                                     record_shadow_comparison(
@@ -853,11 +1055,11 @@ class AITradingEngine:
                                         challenger_pnl_inr=chal_shadow_pnl,
                                     )
                                 await record_event(
-                                    "POSITION_CLOSED",
+                                    "POSITION_CLOSED" if position_closed else "POSITION_EXIT_PARTIAL",
                                     {
-                                        "qty": qty_to_sell,
+                                        "qty": filled_qty,
                                         "entry_price": entry_px,
-                                        "exit_price": ltp,
+                                        "exit_price": exit_px,
                                         "pnl_inr": realized,
                                         "pnl_pct": round(pnl_pct, 3),
                                         "reason": reason,
@@ -868,8 +1070,12 @@ class AITradingEngine:
                                 )
                             except Exception:
                                 pass
-                        summary["exited"].append({"symbol": sym, "qty": qty_to_sell, "price": ltp, "reason": reason, "pnl": realized, "fees": fees_paid, "dp_charge": dp_paid})
-                        self.add_log("INFO", f"[SWING EXIT] {sym} x{qty_to_sell} @ Rs.{ltp:.2f} | {reason} | Net PnL: Rs.{realized:.2f} (Exit fees Rs.{fees_paid:.2f}, DP Rs.{dp_paid:.2f})")
+                        summary["exited"].append({"symbol": sym, "qty": filled_qty, "price": exit_px, "reason": reason, "pnl": realized, "fees": fees_paid, "dp_charge": dp_paid})
+                        self.add_log("INFO", f"[SWING EXIT] {sym} x{filled_qty} @ Rs.{exit_px:.2f} | {reason} | Net PnL: Rs.{realized:.2f} (Exit fees Rs.{fees_paid:.2f}, DP Rs.{dp_paid:.2f})")
+                        if status == "PARTIAL_PENDING":
+                            exit_order_pending = True
+                            summary["skipped_reason"] = "live_order_state_unresolved"
+                            break
 
             if ledger_changed:
                 _save_ledger(ledger)
@@ -880,8 +1086,12 @@ class AITradingEngine:
                     tranche["tranche_id"],
                     exit_prices,
                     realized_pnls=exit_realized_pnls,
+                    exit_quantities=exit_quantities,
                 )
                 tranche.update(updated_tranche)
+
+            if exit_order_pending:
+                return summary
 
         # Recompute open tranches after exits
         ledger = _load_ledger()
@@ -1271,44 +1481,34 @@ class AITradingEngine:
                 except Exception:
                     boss_res = {}
 
-            if "PYTEST_CURRENT_TEST" not in os.environ or getattr(self, "_enable_boss_in_tests", False):
-                from trading.execution_agent import execution_agent
-                execution_agent.attach_broker(broker)
-                exec_res = await execution_agent.execute_order(
-                    symbol=sym,
-                    side="BUY",
-                    qty=qty,
-                    price=exec_price,
-                    order_type="MARKET",
-                    tag="swing_15d_cnc_auto",
-                    slice_delay_sec=0.0,
-                )
-                order_res = {
-                    "status": exec_res.get("status", "REJECTED"),
-                    "fill_price": exec_res.get("avg_fill_price", exec_price),
-                    "notional": exec_res.get("filled_qty", 0) * exec_res.get("avg_fill_price", exec_price),
-                    "commission": exec_res.get("total_commission", 0.0),
-                    "dp_charge": exec_res.get("total_dp_charge", 0.0),
-                    "execution_algo": exec_res.get("execution_algo", "SINGLE_LIMIT"),
-                    "vwap_slices": exec_res.get("vwap_slices", 1),
-                }
-            else:
-                order_res = await broker.place_order(
-                    ticker=sym,
-                    direction="BUY",
-                    quantity=qty,
-                    order_type="MARKET",
-                    price=exec_price,
-                    tag="swing_15d_cnc_auto",
-                )
-            if order_res.get("status") in ("FILLED", "COMPLETE", "EXCHANGE_PENDING"):
-                cash -= float(order_res.get("notional", exec_price * qty)) + float(order_res.get("commission", 0.0))
+            order_res = await submit_swing_order(
+                ticker=sym,
+                side="BUY",
+                quantity=qty,
+                order_type="MARKET",
+                price=exec_price,
+                tag="swing_15d_cnc_auto",
+            )
+            order_status = str(order_res.get("status") or "REJECTED").upper()
+            filled_qty = min(qty, int(order_res.get("filled_qty") or 0))
+            if filled_qty <= 0 and order_status in {"PENDING", "PARTIAL_PENDING"}:
+                summary["skipped_reason"] = "live_order_state_unresolved"
+                self.add_log("ERROR", f"[SWING BUY HALT] {sym} order remains unresolved; no replacement will be sent.")
+                break
+            if filled_qty > 0 and order_status in {"FILLED", "COMPLETE", "PARTIAL", "PARTIAL_PENDING"}:
+                fill_price = float(order_res.get("fill_price") or 0.0)
+                if fill_price <= 0:
+                    summary["skipped_reason"] = "confirmed_fill_missing_average_price"
+                    self.add_log("ERROR", f"[SWING BUY HALT] {sym} has broker-reported quantity but no verified average fill price.")
+                    break
+                actual_notional = float(order_res.get("notional") or fill_price * filled_qty)
+                cash -= actual_notional + float(order_res.get("commission", 0.0))
                 existing_syms.add(sym)
                 filled_rec = {
                     **rec,
-                    "last_close": exec_price,
-                    "suggested_qty": qty,
-                    "suggested_budget_inr": round(float(order_res.get("notional") or exec_price * qty), 2),
+                    "last_close": fill_price,
+                    "suggested_qty": filled_qty,
+                    "suggested_budget_inr": round(actual_notional, 2),
                     "ml_probability": real_ml_prob,
                     "boss_fusion": boss_res.get("fusion") if boss_res else None,
                 }
@@ -1341,10 +1541,10 @@ class AITradingEngine:
                         fwd_entry = record_pre_outcome_entry(
                             symbol=sym,
                             sector=sector,
-                            signal_close_inr=exec_price,
+                            signal_close_inr=fill_price,
                             predicted_gross_pct=pred_gross_pct,
                             estimated_cost_pct=float(est_cost.get("total_pct", 0.0)),
-                            qty=qty,
+                            qty=filled_qty,
                             horizon_sessions=int(rec.get("horizon_sessions") or 15),
                             strategy="swing_cnc",
                         )
@@ -1358,11 +1558,12 @@ class AITradingEngine:
                         self._entry_contexts[sym]["challenger_pred_pct"] = chal_pred_pct
 
                         await record_event(
-                            "ORDER_FILLED",
+                            "ORDER_FILLED" if filled_qty == qty else "ORDER_PARTIALLY_FILLED",
                             {
                                 "side": "BUY",
-                                "qty": qty,
-                                "price": exec_price,
+                                "qty": filled_qty,
+                                "requested_qty": qty,
+                                "price": fill_price,
                                 "sector": sector,
                                 "predicted_gross_pct": pred_gross_pct,
                                 "entry_nifty_close": entry_nifty_px,
@@ -1375,10 +1576,10 @@ class AITradingEngine:
                     except Exception:
                         pass
                 accepted_recs.append(filled_rec)
-                summary["entered"].append({"symbol": sym, "qty": qty, "price": exec_price})
+                summary["entered"].append({"symbol": sym, "qty": filled_qty, "requested_qty": qty, "price": fill_price})
                 self.add_log(
                     "INFO",
-                    f"[SWING BUY] {sym} x{qty} @ Rs.{exec_price:.2f} | Est 15d net: +{rec['predicted_15d_net_pct']}% | ML={real_ml_prob} | RSI {rec['rsi14']}",
+                    f"[SWING BUY] {sym} x{filled_qty}/{qty} @ Rs.{fill_price:.2f} | Est 15d net: +{rec['predicted_15d_net_pct']}% | ML={real_ml_prob} | RSI {rec['rsi14']}",
                 )
                 accepted_sector_counts[sector] = accepted_sector_counts.get(sector, 0) + 1
                 journal_analysis = swing_debate or {
@@ -1404,9 +1605,12 @@ class AITradingEngine:
                     "execution_algo": order_res.get("execution_algo", "SINGLE_LIMIT"),
                     "final_decision": "TRADE",
                     "decision_price": exec_price,
-                    "simulated_fill_price": order_res.get("fill_price", exec_price),
+                    "simulated_fill_price": fill_price,
                 })
                 self.trade_journal = self.trade_journal[:50]
+                if order_status == "PARTIAL_PENDING":
+                    summary["skipped_reason"] = "live_order_state_unresolved"
+                    break
 
         if accepted_recs:
             record_swing_paper_tranche(
