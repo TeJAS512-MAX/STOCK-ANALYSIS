@@ -47,6 +47,7 @@ jobs:
         env:
           SECRET_KEY: ci-validation-secret-key-minimum-32-chars
           JWT_SECRET_KEY: ci-validation-jwt-secret-key-minimum-32-chars
+          PYTHONPATH: .
         run: |
           pytest -q --no-cov
 
