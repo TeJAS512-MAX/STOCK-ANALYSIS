@@ -31,6 +31,9 @@ jobs:
 
       - name: Verify safety invariants and no tracked data artifacts
         shell: bash
+        env:
+          SECRET_KEY: ci-validation-secret-key-minimum-32-chars
+          JWT_SECRET_KEY: ci-validation-jwt-secret-key-minimum-32-chars
         run: |
           cd ..
           if git ls-files | grep -E '^(backend/data/.*\.(json|jsonl|parquet|joblib|pt|html)|ai_learning_memory\.json|\.env)$'; then
@@ -42,6 +45,7 @@ jobs:
 
       - name: Run backend pytest validation suite
         env:
+          SECRET_KEY: ci-validation-secret-key-minimum-32-chars
           JWT_SECRET_KEY: ci-validation-jwt-secret-key-minimum-32-chars
         run: |
           pytest -q --no-cov
@@ -54,9 +58,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Set up Node 20
-        uses: actions/setup-node@v4
         with:
           node-version: "20"
           cache: "npm"
