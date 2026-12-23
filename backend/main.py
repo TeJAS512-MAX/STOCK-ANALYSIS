@@ -271,9 +271,23 @@ async def live_telemetry_websocket(websocket: WebSocket):
     import asyncio
 
     if settings.api_auth_enabled or settings.is_production:
-        key_hdr = (websocket.headers.get("x-api-key") or websocket.query_params.get("api_key") or "").strip()
+        from api.deps import _parse_b2b_keys, _verify_api_key
+        from core.security import decode_token, has_permission
+
+        key_hdr = (websocket.headers.get("x-api-key") or "").strip()
         auth_hdr = (websocket.headers.get("authorization") or "").strip()
-        if not key_hdr and not auth_hdr:
+        role = None
+        scheme, _, token = auth_hdr.partition(" ")
+        if scheme.lower() == "bearer" and token:
+            try:
+                payload = decode_token(token)
+                if payload.get("type") == "access" and payload.get("sub") and payload.get("exp"):
+                    role = str(payload.get("role", "viewer"))
+            except Exception:
+                pass
+        if role is None and key_hdr:
+            role = _verify_api_key(key_hdr, _parse_b2b_keys(settings.b2b_api_keys))
+        if not role or not has_permission(role, "read:portfolio"):
             await websocket.close(code=1008)
             return
 
