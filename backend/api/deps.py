@@ -70,7 +70,9 @@ def require_api_access(permission: Optional[str] = None):
         if credentials and credentials.credentials:
             try:
                 payload = decode_token(credentials.credentials)
-                subject = str(payload.get("sub", "unknown"))
+                if payload.get("type") != "access" or not payload.get("sub") or not payload.get("exp"):
+                    raise ValueError("Valid access token required")
+                subject = str(payload["sub"])
                 role = str(payload.get("role", "viewer"))
             except Exception:
                 pass  # Fall through to X-API-Key
