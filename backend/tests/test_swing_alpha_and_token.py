@@ -230,6 +230,12 @@ async def test_swing_signals_and_paper_scan_endpoints(monkeypatch, client) -> No
                 "best_bid": 1499.9, "best_ask": 1500.1, "bid_qty": 50, "ask_qty": 50}
 
     monkeypatch.setattr("services.providers.upstox_market_data.get_live_quote", fake_quote)
+    from services.quote_validation import prior_weekday
+    fake_scored["as_of"] = "2010-01-01T00:00:00+05:30"
+    blocked = await client.post("/api/v1/bot/swing/paper-scan?execute=true")
+    assert blocked.json()["reason"] == "STALE_OR_MISSING_DAILY_SCORE"
+    assert await bot_mod.engine.broker.get_positions() == []
+    fake_scored["as_of"] = f"{prior_weekday()}T00:00:00+05:30"
     scan_resp = await client.post("/api/v1/bot/swing/paper-scan?execute=true")
     assert scan_resp.status_code == 200
     scan_body = scan_resp.json()

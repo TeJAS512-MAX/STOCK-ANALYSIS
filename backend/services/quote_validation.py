@@ -1,8 +1,30 @@
 """Shared checks for exchange event time, price identity and executable depth."""
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 import math
 
 MAX_SPREAD_PCT = 0.8
+_IST = ZoneInfo("Asia/Kolkata")
+
+
+def prior_weekday(now: datetime | None = None) -> date:
+    """Conservative cutoff during an open session, including Monday rollovers."""
+    day = (now or datetime.now(timezone.utc)).astimezone(_IST).date() - timedelta(days=1)
+    while day.weekday() >= 5:
+        day -= timedelta(days=1)
+    return day
+
+
+def current_daily_score(as_of: object, *, now: datetime | None = None) -> bool:
+    """Skip new exposure when the previous weekday's completed candle is missing.
+
+    A holiday gap is deliberately skipped until an exchange calendar is available.
+    """
+    try:
+        timestamp = datetime.fromisoformat(str(as_of).replace("Z", "+00:00"))
+        return timestamp.tzinfo is not None and timestamp.astimezone(_IST).date() == prior_weekday(now)
+    except (ValueError, TypeError, OverflowError):
+        return False
 
 
 def checked_quote(quote: dict, symbol: str, *, max_age: float, book: bool = False,

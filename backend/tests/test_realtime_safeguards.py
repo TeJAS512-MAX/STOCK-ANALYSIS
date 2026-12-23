@@ -172,3 +172,13 @@ def test_stress_must_match_candidate_and_expire():
 def test_cannot_round_up_invalid_orders(quantity):
     from trading.execution_agent import ExecutionAgent
     assert ExecutionAgent.plan_vwap_slices(quantity) == []
+
+
+def test_only_previous_weekday_scores_can_drive_entries():
+    from services.quote_validation import current_daily_score
+    monday = datetime.fromisoformat("2026-12-21T09:20:00+05:30")
+    assert current_daily_score("2026-12-18T00:00:00+05:30", now=monday)
+    assert current_daily_score("2026-12-17T18:30:00Z", now=monday)
+    for value in (None, "bad", "2026-12-18", "2026-12-17T00:00:00+05:30",
+                  "2026-12-21T00:00:00+05:30", "2026-12-22T00:00:00+05:30"):
+        assert not current_daily_score(value, now=monday)

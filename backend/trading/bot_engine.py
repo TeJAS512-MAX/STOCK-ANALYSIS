@@ -12,7 +12,7 @@ from core.universe import NSE_SYMBOL_SECTORS, SYMBOL_SECTORS
 from intelligence.decision_engine import evaluate_ensemble_consensus
 from risk.risk_manager import RiskManager
 from services.providers.upstox_market_data import get_live_quote
-from services.quote_validation import checked_quote, MAX_SPREAD_PCT as SWING_MAX_SPREAD_PCT
+from services.quote_validation import checked_quote, current_daily_score, MAX_SPREAD_PCT as SWING_MAX_SPREAD_PCT
 
 AutoStrategyMode = Literal["swing_cnc", "hybrid", "intraday"]
 BOT_RUNTIME_STATE_PATH = Path(__file__).parent.parent / "data" / "bot_runtime_state.json"
@@ -819,6 +819,22 @@ class AITradingEngine:
         else:
             summary["validation_mode"] = "oos_validated"
 
+        if not is_paper_broker:
+            # Do not access or modify paper tranches through an unverified live account.
+            if not swing_oos_ready or readiness.get("live_capital_ready") is not True:
+                summary["skipped_reason"] = "live_capital_not_ready"
+                self.add_log("WARN", "[SWING AI] Live capital readiness blocked new entries.")
+                return summary
+            try:
+                stress_rep_p = Path(__file__).parent.parent / "data" / "monte_carlo_stress_report.json"
+                stress_rep = json.loads(stress_rep_p.read_text(encoding="utf-8"))
+                if stress_rep.get("stress_gate_passed") is not True:
+                    raise ValueError("Stress gate not passed")
+            except Exception:
+                summary["skipped_reason"] = "monte_carlo_stress_gate_failed"
+                self.add_log("WARN", "[STRESS GATE VETO] Missing, invalid or failed stress evidence.")
+                return summary
+
         kr_now = self.risk_manager.evaluate_kill_rule(
             self._closed_trades,
             initial_capital=float(getattr(broker, "_initial_capital", 0.0) or settings.paper_trading_initial_capital),
@@ -1131,23 +1147,6 @@ class AITradingEngine:
                 )
                 return summary
 
-        # ── Step B: Stress Gate + Score Universe & Allocate Scheduled Tranche ─────
-        if not is_paper_broker:
-            # Fail closed for new exposure; ordinary position exits run above.
-            if not swing_oos_ready or readiness.get("live_capital_ready") is not True:
-                summary["skipped_reason"] = "live_capital_not_ready"
-                self.add_log("WARN", "[SWING AI] Live capital readiness blocked new entries.")
-                return summary
-            try:
-                stress_rep_p = Path(__file__).parent.parent / "data" / "monte_carlo_stress_report.json"
-                stress_rep = json.loads(stress_rep_p.read_text(encoding="utf-8"))
-                if stress_rep.get("stress_gate_passed") is not True:
-                    raise ValueError("Stress gate not passed")
-            except Exception:
-                summary["skipped_reason"] = "monte_carlo_stress_gate_failed"
-                self.add_log("WARN", "[STRESS GATE VETO] Missing, invalid or failed stress evidence.")
-                return summary
-
         account = await broker.get_account()
         try:
             equity = float(account["total_equity"])
@@ -1171,6 +1170,13 @@ class AITradingEngine:
         if scored.get("status") != "ok":
             summary["skipped_reason"] = f"score_status={scored.get('status')}"
             self.add_log("WARN", f"[SWING AI] Scoring unavailable ({scored.get('status')}).")
+            return summary
+
+        if not current_daily_score(scored.get("as_of")):
+            summary["skipped_reason"] = "stale_or_missing_daily_score"
+            return summary
+        if any(str(p.get("symbol", "")).upper() not in live_quotes for p in await broker.get_positions()):
+            summary["skipped_reason"] = "missing_position_mark"
             return summary
 
         deployed_pct = deployed / equity * 100.0
@@ -1647,7 +1653,7 @@ class AITradingEngine:
         if accepted_recs:
             record_swing_paper_tranche(
                 recommendations=accepted_recs,
-                as_of=str(scored.get("as_of") or datetime.now(timezone.utc).isoformat()),
+                as_of=datetime.now(IST_ZONE).isoformat(),
                 capital=equity,
             )
 

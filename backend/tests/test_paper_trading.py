@@ -5,6 +5,7 @@ tests/test_paper_trading.py — Paper broker and trading engine tests.
 from __future__ import annotations
 
 import pytest
+from services.quote_validation import prior_weekday
 
 from trading.paper_broker import PaperBroker
 
@@ -195,7 +196,7 @@ async def test_cnc_cost_hurdle_guard_skips_uneconomic_micro_ticket(monkeypatch, 
         "score_latest_swing_universe",
         lambda capital, total_allocation_pct=None: {
             "status": "ok",
-            "as_of": "2026-12-01",
+            "as_of": f"{prior_weekday()}T00:00:00+05:30",
             "nifty_above_sma200": True,
             "all_ranked": [
                 {

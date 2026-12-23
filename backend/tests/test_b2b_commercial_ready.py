@@ -20,6 +20,7 @@ from typing import Generator
 from unittest.mock import MagicMock, patch
 
 import pytest
+from services.quote_validation import prior_weekday
 from fastapi.testclient import TestClient
 
 
@@ -528,7 +529,7 @@ def test_auto_mode_cycle_allocates_protects_and_exits_swing_positions(open_clien
         "score_latest_swing_universe",
         lambda capital, total_allocation_pct=None, **_kw: {
             "status": "ok",
-            "as_of": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+            "as_of": f"{prior_weekday()}T00:00:00+05:30",
             "nifty_above_sma200": True,
             "all_ranked": [
                 {
@@ -735,7 +736,7 @@ async def test_swing_cycle_skips_gapped_and_vetoed_candidates_and_backfills(monk
 
     def fake_score_latest_swing_universe(capital, total_allocation_pct):
         score_calls.append((capital, total_allocation_pct))
-        return {"status": "ok", "as_of": "2026-11-28", "nifty_above_sma200": True, "all_ranked": ranked_recs}
+        return {"status": "ok", "as_of": f"{prior_weekday()}T00:00:00+05:30", "nifty_above_sma200": True, "all_ranked": ranked_recs}
 
     monkeypatch.setattr(swing_alpha, "score_latest_swing_universe", fake_score_latest_swing_universe)
 
@@ -753,6 +754,8 @@ async def test_swing_cycle_skips_gapped_and_vetoed_candidates_and_backfills(monk
     assert "INFY" not in entered_syms
     assert "TCS" not in entered_syms
     assert "RELIANCE" in entered_syms
+    entry = swing_alpha._load_ledger()["tranches"][0]["entry_date"]
+    assert datetime.fromisoformat(entry).date() == datetime.now(bot_engine.IST_ZONE).date()
     assert "TCS" in summary["skipped_veto"]
     assert any(g["symbol"] == "INFY" for g in summary["skipped_gap"])
     assert summary["validation_mode"] == "forward_paper_only"

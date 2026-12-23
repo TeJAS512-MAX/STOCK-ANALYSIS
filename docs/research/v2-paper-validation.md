@@ -19,7 +19,7 @@ Check `GET /api/v1/bot/feed-status` across several polling cycles. The worker wa
 | `partial` or `stale_or_unavailable` | Suspend new paper runs. Inspect missing instruments, market session, clock and provider status. |
 | `waiting`, `missing_token`, `market_closed` or `simulation` | No authenticated fresh feed has been demonstrated for the current session. |
 
-A healthy feed cannot establish a trading edge. The order checks separately require a fresh price and a two-sided book. Stale or incomplete exit quotes can delay a simulated stop. Review open positions and the journal after any interruption.
+A healthy feed cannot establish a trading edge. New swing entries require a daily score dated the previous weekday in India. Until an exchange holiday calendar is integrated, the system conservatively skips entries after a weekday holiday. The order checks separately require a fresh price and a two-sided book. Stale or incomplete exit quotes can delay a simulated stop. Review open positions and the journal after any interruption.
 
 ## Evaluate one frozen strategy
 

@@ -7,7 +7,7 @@ import uuid
 from fastapi import APIRouter, BackgroundTasks, Depends
 from pydantic import BaseModel, Field, model_validator
 from api.deps import require_api_access
-from services.quote_validation import checked_quote
+from services.quote_validation import checked_quote, current_daily_score
 from trading.bot_engine import engine
 
 router = APIRouter()
@@ -259,6 +259,9 @@ async def run_swing_paper_scan(execute: bool = False, record: bool = False):
     placed: list[dict] = []
 
     if execute and scored.get("status") == "ok":
+        if not current_daily_score(scored.get("as_of")):
+            return {"status": "blocked", "reason": "STALE_OR_MISSING_DAILY_SCORE",
+                    "orders": [], "executed": False, "ledger_tranche": None}
         existing_positions = await engine.broker.get_positions()
         existing = {p["symbol"].upper() for p in existing_positions}
         for sym_held in list(existing):
@@ -297,6 +300,8 @@ async def run_swing_paper_scan(execute: bool = False, record: bool = False):
     recorded_tranche = None
     fills = {p["symbol"]: p["result"] for p in placed if p["result"].get("status") == "FILLED"}
     if record and fills:
+        from datetime import datetime
+        from core.universe import IST_ZONE
         recorded_tranche = record_swing_paper_tranche(
             recommendations=[
                 {**r, "last_close": fills[r["symbol"]]["fill_price"],
@@ -304,13 +309,13 @@ async def run_swing_paper_scan(execute: bool = False, record: bool = False):
                  "suggested_budget_inr": fills[r["symbol"]]["notional"]}
                 for r in scored["recommendations"] if r["symbol"] in fills
             ],
-            as_of=scored.get("as_of", ""),
+            as_of=datetime.now(IST_ZONE).isoformat(),
             capital=equity,
         )
 
     return {
         **scored,
-        "executed": execute,
+        "executed": bool(fills),
         "orders": placed,
         "ledger_tranche": recorded_tranche,
     }

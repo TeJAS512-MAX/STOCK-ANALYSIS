@@ -24,6 +24,7 @@ import numpy as np
 
 from intelligence.feature_store import FeatureStore
 from services.ingestion import KafkaReadyQueue, LiveFeed
+from services.quote_validation import prior_weekday
 
 
 def _build_trending_candles(symbol: str, n: int = 160, base_price: float = 1000.0) -> list[dict]:
@@ -132,7 +133,7 @@ async def test_full_end_to_end_multi_agent_communication_and_profit(tmp_path, mo
         }
         return {
             "status": "ok",
-            "as_of": datetime.now(timezone.utc).isoformat(),
+            "as_of": f"{prior_weekday()}T00:00:00+05:30",
             "nifty_above_sma200": True,
             "nifty_above_sma50": True,
             "recommendations": [rec],
@@ -269,7 +270,7 @@ async def test_e2e_news_hard_veto_blocks_swing_entry(tmp_path, monkeypatch) -> N
             "last_close": 1600.0, "predicted_15d_net_pct": 3.2, "predicted_15d_gross_pct": 3.52,
             "rsi14": 52.0, "sma20_dist_pct": 1.0, "ret_20": 3.0, "sharpe_20": 1.4, "suggested_budget_inr": 15_000.0,
         }
-        return {"status": "ok", "as_of": datetime.now(timezone.utc).isoformat(), "nifty_above_sma200": True, "recommendations": [rec], "all_ranked": [rec]}
+        return {"status": "ok", "as_of": f"{prior_weekday()}T00:00:00+05:30", "nifty_above_sma200": True, "recommendations": [rec], "all_ranked": [rec]}
 
     monkeypatch.setattr(umd_mod, "get_live_quote", _fq)
     monkeypatch.setattr(umd_mod, "get_candles", _fc)
