@@ -335,7 +335,11 @@ def _simulate_swing_portfolio_chronological(
         stop_counts[reason] = stop_counts.get(reason, 0) + 1
         return trade_after_tax
 
-    use_etf_fallback = bool(fallback_mode == "nifty_etf" and not equal_weight_benchmark and nifty_closes_by_dt)
+    # Close-only ETF data cannot support executable next-open orders.
+    # Disable this experimental strategy until timestamped ETF execution data exists.
+    use_etf_fallback = False
+    if fallback_mode != "cash":
+        raise ValueError("Only cash fallback is supported until ETF execution timing is validated")
 
     for idx, dt_val in enumerate(dates):
         bars = ohlcv_by_dt[dt_val]
