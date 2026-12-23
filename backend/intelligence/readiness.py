@@ -95,13 +95,14 @@ def evaluate_system_readiness(
     except (TypeError, ValueError):
         # Missing or malformed performance evidence must never count as a pass.
         dsr_passed = False
-    live_kill_clear = True
+    live_kill_clear = False
     try:
         from trading.bot_engine import engine as _eng_rd
         kr = _eng_rd.get_performance_metrics().get("kill_rule") or {}
-        live_kill_clear = not bool(kr.get("triggered", False))
+        live_kill_clear = kr.get("triggered") is False
     except Exception:
-        pass
+        # Unavailable risk state cannot authorize live capital.
+        live_kill_clear = False
 
     checks = {
         "emergency_kill_switch_clear": not settings.emergency_kill_switch_active and not persisted_kill_switch_active,
