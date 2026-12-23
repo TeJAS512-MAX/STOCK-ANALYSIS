@@ -825,10 +825,6 @@ class AITradingEngine:
                 return summary
 
         swing_oos_ready = bool(readiness.get("swing_oos_ready"))
-        if not swing_oos_ready and not is_paper_broker:
-            summary["skipped_reason"] = "swing_oos_not_ready"
-            self.add_log("WARN", "[SWING AI] OOS validation gate blocked — holding cash.")
-            return summary
         if not swing_oos_ready:
             summary["validation_mode"] = "forward_paper_only"
             self.add_log(
@@ -1154,17 +1150,21 @@ class AITradingEngine:
                 return summary
 
         # ── Step B: Stress Gate + Score Universe & Allocate Scheduled Tranche ─────
-        if "PYTEST_CURRENT_TEST" not in os.environ and not is_paper_broker:
+        if not is_paper_broker:
+            # Fail closed for new exposure; ordinary position exits run above.
+            if not swing_oos_ready or readiness.get("live_capital_ready") is not True:
+                summary["skipped_reason"] = "live_capital_not_ready"
+                self.add_log("WARN", "[SWING AI] Live capital readiness blocked new entries.")
+                return summary
             try:
                 stress_rep_p = Path(__file__).parent.parent / "data" / "monte_carlo_stress_report.json"
-                if stress_rep_p.is_file():
-                    stress_rep = json.loads(stress_rep_p.read_text(encoding="utf-8"))
-                    if stress_rep.get("stress_gate_passed") is False:
-                        summary["skipped_reason"] = "monte_carlo_stress_gate_failed"
-                        self.add_log("WARN", "[STRESS GATE VETO] 10k Monte Carlo P(>20% DD) failed; halting new Swing allocations.")
-                        return summary
+                stress_rep = json.loads(stress_rep_p.read_text(encoding="utf-8"))
+                if stress_rep.get("stress_gate_passed") is not True:
+                    raise ValueError("Stress gate not passed")
             except Exception:
-                pass
+                summary["skipped_reason"] = "monte_carlo_stress_gate_failed"
+                self.add_log("WARN", "[STRESS GATE VETO] Missing, invalid or failed stress evidence.")
+                return summary
 
         scored = await asyncio.to_thread(
             score_latest_swing_universe,
