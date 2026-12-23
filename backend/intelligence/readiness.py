@@ -64,7 +64,9 @@ def evaluate_system_readiness(
         stress_status = json.loads(stress_rep_path.read_text(encoding="utf-8")) if stress_rep_path.is_file() else {}
     except (OSError, json.JSONDecodeError):
         stress_status = {}
-    live_transport_ready = True
+    # No authenticated transport probe is available in this synchronous evaluator.
+    # Never represent an unverified broker connection as ready for live capital.
+    live_transport_ready = False
 
     analytics_tok = _jwt_expiry_status(os.getenv("UPSTOX_ANALYTICS_TOKEN"))
     access_tok = _jwt_expiry_status(os.getenv("UPSTOX_ACCESS_TOKEN"))
@@ -80,7 +82,7 @@ def evaluate_system_readiness(
     swing_ho_ic = float((swing_status.get("blind_holdout") or {}).get("mean_daily_spearman_ic") or 0.0)
     deep_ho_ic = float((deep_status.get("blind_holdout") or {}).get("mean_daily_spearman_ic") or 0.0)
     deep_adds_oos_value = bool(deep_quant_ready and deep_ho_ic > swing_ho_ic)
-    stress_passed = stress_status.get("stress_gate_passed") is True
+    stress_passed = isinstance(stress_status, dict) and stress_status.get("stress_gate_passed") is True
     dsr_val = (swing_status.get("summary") or {}).get("deflated_sharpe_ratio")
     dsr_prob = (swing_status.get("summary") or {}).get("dsr_probability")
     try:
