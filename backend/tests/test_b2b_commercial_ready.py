@@ -759,8 +759,16 @@ async def test_swing_cycle_skips_gapped_and_vetoed_candidates_and_backfills(monk
         return {"status": "matched", "mismatches": []}
 
     live_eng._reconcile_live_account = _matched_reconcile
-    live_block = await live_eng._run_swing_cycle(SimpleNamespace(is_paper=False), {}, {})
-    assert live_block["skipped_reason"] == "swing_oos_not_ready"
+    async def _account():
+        return {"total_equity": 50000.0, "cash": 50000.0}
+
+    async def _positions():
+        return []
+
+    live_block = await live_eng._run_swing_cycle(
+        SimpleNamespace(is_paper=False, get_account=_account, get_positions=_positions), {}, {}
+    )
+    assert live_block["skipped_reason"] == "live_capital_not_ready"
 
 
 def test_event_radar_purge_noise_and_rss_macro_feeds():
