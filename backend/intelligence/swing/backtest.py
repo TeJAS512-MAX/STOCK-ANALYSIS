@@ -211,11 +211,8 @@ def _simulate_swing_portfolio_chronological(
     has_addv = "addv_20_inr" in scored_df.columns
     has_meta_prob = "meta_prob" in scored_df.columns
     has_conf_w = "conf_width_90" in scored_df.columns
-    if has_addv:
-        med_addv = float(scored_df["addv_20_inr"].median())
-        effective_min_addv = SWING_MIN_ADDV_INR if med_addv >= 1e8 else 0.0
-    else:
-        effective_min_addv = 0.0
+    # Fixed ex-ante liquidity threshold; never infer it from future observations.
+    effective_min_addv = SWING_MIN_ADDV_INR if has_addv else 0.0
 
     pivot_ret = None
     if sizing_mode == "hrp" and not equal_weight_benchmark and "ret_1" in scored_df.columns:
@@ -349,16 +346,15 @@ def _simulate_swing_portfolio_chronological(
 
         # 1. Execute scheduled next-day OPEN entries (liquidate idle Nifty ETF if needed)
         if pending_orders:
-            if use_etf_fallback and etf_units > 0 and last_etf_px > 0:
-                needed = sum(float(o["target_inr"]) for o in pending_orders)
-                if needed > cash:
-                    _sell_etf((needed - cash) / max(last_etf_px * 0.99, 1e-3), last_etf_px)
+            # Do not fund opening stock orders with an ETF sale at today's close.
+            # Only already-settled simulated cash is available for opening entries.
             for order in pending_orders:
                 sym = order["symbol"]
                 bar = bars.get(sym)
                 if bar is None:
                     continue
-                open_px, _, _, _, addv_val = bar
+                open_px, _, _, _, _ = bar
+                addv_val = float(order["signal_addv"])
                 if open_px <= 0:
                     continue
                 sig_close = float(order["sig_close"])
@@ -602,6 +598,7 @@ def _simulate_swing_portfolio_chronological(
                             "symbol": str(syms_arr[c_i]),
                             "target_inr": target_inr,
                             "sig_close": float(closes_arr[c_i]),
+                            "signal_addv": float(addv_arr[c_i]),
                         })
                     excess_alphas.append(float(np.mean([fwds_arr[k] for k in picked_indices])) - univ_mean)
 
