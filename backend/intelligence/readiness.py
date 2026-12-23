@@ -75,12 +75,12 @@ def evaluate_system_readiness(
     except Exception:
         persisted_kill_switch_active = True
 
-    swing_oos_ready = bool(swing_status.get("swing_oos_ready", False))
-    deep_quant_ready = bool(deep_status.get("passed_blind_holdout", False))
+    swing_oos_ready = swing_status.get("swing_oos_ready") is True
+    deep_quant_ready = deep_status.get("passed_blind_holdout") is True
     swing_ho_ic = float((swing_status.get("blind_holdout") or {}).get("mean_daily_spearman_ic") or 0.0)
     deep_ho_ic = float((deep_status.get("blind_holdout") or {}).get("mean_daily_spearman_ic") or 0.0)
     deep_adds_oos_value = bool(deep_quant_ready and deep_ho_ic > swing_ho_ic)
-    stress_passed = bool(stress_status.get("stress_gate_passed", False))
+    stress_passed = stress_status.get("stress_gate_passed") is True
     dsr_val = (swing_status.get("summary") or {}).get("deflated_sharpe_ratio")
     dsr_prob = (swing_status.get("summary") or {}).get("dsr_probability")
     try:
