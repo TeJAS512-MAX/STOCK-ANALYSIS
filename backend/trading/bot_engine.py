@@ -161,6 +161,7 @@ def _is_swing_entry_gap_acceptable(current_price: float, reference_close: float)
 
 class AITradingEngine:
     def __init__(self):
+        self._cycle_lock = asyncio.Lock()
         self.is_running = False
         self.logs: List[Dict[str, Any]] = []
         self.trade_journal: List[Dict[str, Any]] = []
@@ -1674,6 +1675,11 @@ class AITradingEngine:
         return None
 
     async def run_single_cycle(self, auto_strategy: AutoStrategyMode | None = None) -> Dict[str, Any]:
+        """Serialize scheduled and manually triggered cycles in this engine."""
+        async with self._cycle_lock:
+            return await self._run_single_cycle_locked(auto_strategy)
+
+    async def _run_single_cycle_locked(self, auto_strategy: AutoStrategyMode | None = None) -> Dict[str, Any]:
         """Run one deterministic autonomous AI cycle (MTM + Swing CNC AI)."""
         from core.config import get_settings
         from services.providers.upstox_market_data import INSTRUMENT_KEYS
