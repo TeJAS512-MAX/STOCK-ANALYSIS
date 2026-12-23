@@ -1,5 +1,7 @@
 'use client'
 
+import { readinessView } from '@/lib/readiness.mjs'
+
 import { useEffect, useState } from 'react'
 import { formatSignedInr } from '../../lib/format'
 import {
@@ -691,7 +693,7 @@ export function TokenSettingsView() {
   const oauthQs = oauthQueryParams.toString()
   const oauthUrlKey = `${API_BASE}/api/v1/token/oauth-url${oauthQs ? `?${oauthQs}` : ''}`
   const { data: oauthData, mutate: mutateOauth } = useSWR(oauthUrlKey, fetcher, { refreshInterval: 10000 })
-  const { data: readinessData, mutate: mutateReadiness } = useSWR(`${API_BASE}/api/v1/bot/readiness`, fetcher, { refreshInterval: 10000 })
+  const { data: readinessData, error: readinessError, mutate: mutateReadiness } = useSWR(`${API_BASE}/api/v1/bot/readiness`, fetcher, { refreshInterval: 10000 })
   const [token, setToken] = useState('')
   const [analyticsToken, setAnalyticsToken] = useState('')
   const activeRedirectUri = redirectUri.trim() || oauthData?.redirect_uri || 'https://127.0.0.1'
@@ -812,7 +814,10 @@ export function TokenSettingsView() {
   const analyticsExpired = statusData?.analytics_expired === true
   const permanentConfigured = Boolean(statusData?.permanent_credentials_ready ?? (statusData?.api_key_set && statusData?.api_secret_set && analyticsActive))
   const showPermanentEditor = unlockPermanent || (statusData !== undefined && !permanentConfigured)
-  const blockingReasons: string[] = readinessData?.blocking_reasons || []
+  const gate = readinessView(readinessError ? undefined : readinessData)
+  const model = readinessError ? undefined : readinessData?.swing_15d_model
+  const summary = model?.summary
+  const metric = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value.toFixed(3) : 'unavailable'
 
   return (
     <div className="animate-fade-in flex flex-col gap-6 max-w-2xl mx-auto">
@@ -1025,33 +1030,32 @@ export function TokenSettingsView() {
         </div>
       </div>
 
-      {/* Live Capital Readiness Summary */}
-      {readinessData && (
-        <div className="rounded-xl border border-terminal-border bg-terminal-surface p-4 text-xs space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="font-semibold text-text-primary">Automated Readiness Gate</span>
-            <span className={clsx("font-mono text-[11px] font-bold", readinessData.live_capital_ready ? "text-fin-pos" : "text-fin-warn")}>
-              {readinessData.live_capital_ready ? "LIVE READY" : `PAPER READY (${blockingReasons.length} blockers)`}
-            </span>
-          </div>
-          <div className="flex flex-wrap gap-2 font-mono text-[10px]">
-            <span className={clsx("px-2 py-0.5 rounded border", readinessData.paper_ready ? "border-fin-pos/40 text-fin-pos" : "border-fin-neg/40 text-fin-neg")}>
-              Paper Engine: {readinessData.paper_ready ? "PASS" : "FAIL"}
-            </span>
-            <span className={clsx("px-2 py-0.5 rounded border", readinessData.swing_oos_ready ? "border-fin-pos/40 text-fin-pos" : "border-fin-neg/40 text-fin-neg")}>
-              15d Swing CNC OOS: {readinessData.swing_oos_ready ? "PASS" : "FAIL"}
-            </span>
-            <span className={clsx("px-2 py-0.5 rounded border", readinessData.intraday_oos_ready ? "border-fin-pos/40 text-fin-pos" : "border-fin-neg/40 text-fin-neg")}>
-              30m Intraday OOS: {readinessData.intraday_oos_ready ? "PASS" : "RESEARCH ONLY"}
-            </span>
-          </div>
-          {blockingReasons.length > 0 && (
-            <div className="text-[11px] font-mono text-text-muted pt-1">
-              Remaining blockers: {blockingReasons.join(', ')}
-            </div>
-          )}
+      <div className="rounded-xl border border-terminal-border bg-terminal-surface p-4 text-xs space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-semibold text-text-primary">Automated Readiness Gate</span>
+          <span role="status" className={clsx("font-mono text-[11px] font-bold",
+            gate.liveReady ? "text-fin-pos" : gate.paperReady ? "text-fin-warn" : "text-fin-neg")}>
+            {gate.label}
+          </span>
         </div>
-      )}
+        {readinessError || !readinessData ? (
+          <p>{readinessError ? 'Readiness refresh failed. Check the API connection and authentication.' : 'Checking readiness…'}</p>
+        ) : (
+          <>
+            <div className="flex flex-wrap gap-3 font-mono text-[11px]">
+              <span>Paper validation {gate.paperReady ? 'PASS' : 'NOT PASSED'}</span>
+              <span>15d Swing CNC OOS {gate.swing ? 'PASS' : 'NOT PASSED'}</span>
+              <span>30m Intraday OOS {readinessData.intraday_oos_ready === true ? 'PASS' : 'RESEARCH ONLY'}</span>
+            </div>
+            {gate.paper.length > 0 && <p className="break-words text-fin-neg">Paper blockers ({gate.paper.length}) · {gate.paper.join(', ')}</p>}
+            {gate.live.length > 0 && <p className="break-words text-fin-warn">Additional live blockers ({gate.live.length}) · {gate.live.join(', ')}</p>}
+            {!gate.swing && <p>15-session out-of-sample validation has not passed. Model status · {model?.state || 'unavailable'}</p>}
+            {gate.paper.includes('deflated_sharpe_non_negative') && (
+              <p>Deflated Sharpe · {metric(summary?.deflated_sharpe_ratio)} (minimum 0). Probability · {metric(summary?.dsr_probability)} (minimum 0.50).</p>
+            )}
+          </>
+        )}
+      </div>
 
       {/* Locked Permanent Vault: API Key, API Secret, 1-Year Analytics Token, Redirect URL */}
       <div className="card p-5 space-y-4">
@@ -1881,8 +1885,9 @@ export function PaperValidationView() {
 }
 
 export function RobustnessView() {
-  const { data: readiness } = useSWR(`${API_BASE}/api/v1/bot/readiness`, fetcher, { refreshInterval: 10000 })
+  const { data: readiness, error: gateError } = useSWR(`${API_BASE}/api/v1/bot/readiness`, fetcher, { refreshInterval: 10000 })
   const swing = readiness?.swing_15d_model
+  const { liveReady } = readinessView(gateError ? undefined : readiness)
   const intra = readiness?.walk_forward_oos
   const devFolds: any[] = []
   const intraFolds: any[] = intra?.folds || []
@@ -1902,9 +1907,9 @@ export function RobustnessView() {
         </div>
         <div className={clsx(
           "text-[10px] px-2 py-1 rounded font-mono border",
-          readiness?.live_capital_ready ? "bg-fin-pos/10 border-fin-pos/30 text-fin-pos" : "bg-fin-warn/10 border-fin-warn/30 text-fin-warn"
+          liveReady ? "bg-fin-pos/10 border-fin-pos/30 text-fin-pos" : "bg-fin-warn/10 border-fin-warn/30 text-fin-warn"
         )}>
-          {readiness?.live_capital_ready ? "LIVE CAPITAL READY" : "LIVE CAPITAL BLOCKED"}
+          {liveReady ? "LIVE CAPITAL READY" : "LIVE CAPITAL BLOCKED"}
         </div>
       </div>
 

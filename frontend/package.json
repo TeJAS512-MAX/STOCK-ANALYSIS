@@ -9,7 +9,7 @@
     "postbuild": "node scripts/prepare-standalone.js",
     "start": "node .next/standalone/server.js",
     "lint": "next lint",
-    "type-check": "tsc --noEmit"
+    "type-check": "tsc --noEmit && node --test scripts/readiness.test.mjs"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "1.0.5",

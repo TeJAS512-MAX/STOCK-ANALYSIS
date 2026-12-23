@@ -1,5 +1,7 @@
 'use client'
 
+import { readinessView } from '@/lib/readiness.mjs'
+
 import { useEffect, useMemo, useState } from 'react'
 import {
   Activity, AlertTriangle, BarChart3, CheckCircle,
@@ -1293,7 +1295,7 @@ export function SystemHealthView() {
 }
 
 export function AlertsView() {
-  const { data: readiness } = useSWR(`${API_BASE}/api/v1/bot/readiness`, fetcher, { refreshInterval: 10000 })
+  const { data: readiness, error: readinessError } = useSWR(`${API_BASE}/api/v1/bot/readiness`, fetcher, { refreshInterval: 10000 })
   const { data: tok } = useSWR(`${API_BASE}/api/v1/token/status`, fetcher, { refreshInterval: 10000 })
   const { data: health } = useSWR(`${API_BASE}/health/detail`, fetcher, { refreshInterval: 10000 })
   const { data: feed } = useSWR(`${API_BASE}/api/v1/bot/feed-status`, fetcher, { refreshInterval: 15000 })
@@ -1348,14 +1350,15 @@ export function AlertsView() {
       detail: tok.expires_at ? formatTokenExpiry(tok.expires_at) : 'Live execution must remain disabled until authenticated.',
     })
   }
-  if (readiness && !readiness.paper_ready) {
-    const blockers: string[] = readiness.blocking_reasons || []
+  const gate = readinessView(readinessError ? undefined : readiness)
+  if (!gate.paperReady) {
+    const blockers = gate.paper
     alerts.push({
       level: 'warn',
-      title: 'Paper strategy not validated',
+      title: gate.label === 'READINESS UNAVAILABLE' ? 'Readiness unavailable' : 'Paper strategy not validated',
       detail: blockers.length
-        ? `Paper readiness is blocked by: ${blockers.join(', ')}. No live orders are enabled.`
-        : 'The strategy has not passed its out-of-sample validation gate.',
+        ? `Paper blockers · ${blockers.join(', ')}`
+        : 'Check the readiness report before starting paper validation.',
     })
   }
   if (alerts.length === 0 && health && feed) {
