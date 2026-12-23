@@ -1375,9 +1375,18 @@ class AITradingEngine:
             if not risk_dec.approved:
                 self.add_log("WARN", f"[SWING RISK] Skipped {sym}: {', '.join(risk_dec.reasons)}")
                 continue
-            qty = min(qty, int(risk_dec.approved_quantity or 0))
-            if qty <= 0:
+            approved_qty = min(qty, int(risk_dec.approved_quantity or 0))
+            if approved_qty <= 0:
                 continue
+            if approved_qty < qty:
+                est_cost = estimate_cnc_round_trip_cost(approved_qty * exec_price)
+                if est_cost["total_pct"] + buffer_pct >= pred_gross_pct:
+                    summary.setdefault("skipped_cost", []).append({
+                        "symbol": sym, "est_rt_cost_pct": est_cost["total_pct"],
+                        "pred_gross_pct": pred_gross_pct, "reason": "risk_reduced_quantity",
+                    })
+                    continue
+                qty = approved_qty
 
             swing_tech_score = round(min(99.0, 60.0 + float(rec.get("predicted_15d_net_pct", 0)) * 10.0), 1)
 

@@ -507,7 +507,7 @@ def test_auto_mode_cycle_allocates_protects_and_exits_swing_positions(open_clien
     from intelligence import readiness
     from services.providers import upstox_market_data
     from trading import bot_engine
-    from trading.paper_broker import PaperBroker
+    from trading.paper_broker import PaperBroker, estimate_cnc_round_trip_cost
 
     ledger_path = tmp_path / "swing_ledger_test.json"
     monkeypatch.setattr(swing_alpha, "SWING_PAPER_LEDGER_PATH", ledger_path)
@@ -540,6 +540,9 @@ def test_auto_mode_cycle_allocates_protects_and_exits_swing_positions(open_clien
                     "core_eligible": True,
                     "last_close": 1000.0,
                     "suggested_budget_inr": 5000.0,
+                    # Only four shares fit after slippage. Preserve the 1.5% net
+                    # forecast by supplying gross return with their actual costs.
+                    "predicted_15d_gross_pct": 1.5 + estimate_cnc_round_trip_cost(4000)["total_pct"],
                     "predicted_15d_net_pct": 1.5,
                     "sma200_dist_pct": 2.0,
                     "sharpe_20": 0.8,
@@ -562,6 +565,7 @@ def test_auto_mode_cycle_allocates_protects_and_exits_swing_positions(open_clien
     c1_data = cycle1.json()
     assert c1_data["auto_strategy"] == "swing_cnc"
     assert len(c1_data["swing_summary"]["entered"]) > 0, c1_data["swing_summary"]
+    assert c1_data["swing_summary"]["entered"][0]["qty"] == 4
     assert len(c1_data["protected_swing_symbols"]) > 0
 
     status_resp = open_client.get("/api/v1/bot/status").json()
