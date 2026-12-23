@@ -876,7 +876,7 @@ def train_and_evaluate_swing_alpha(
                 logger.debug("Pure CS-Z model shootout skipped: %s", exc)
 
         # 5. Nifty 50 ETF Fallback comparison on idle cash
-        etf_fb_res = _eval_ho(ho_test, fback="nifty_etf") if nifty_closes_by_dt else {}
+        etf_fb_res = {"status": "disabled", "reason": "ETF execution timing not validated"}
 
         model_comparison = {
             "primary_strategy": {
