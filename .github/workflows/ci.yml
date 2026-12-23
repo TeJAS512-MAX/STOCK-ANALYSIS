@@ -2,7 +2,7 @@ name: CI Validation Gates
 
 on:
   push:
-    branches: [main]
+    branches: [main, v2-trading-hardening]
   pull_request:
     branches: [main]
 
