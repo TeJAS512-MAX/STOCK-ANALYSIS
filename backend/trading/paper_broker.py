@@ -326,13 +326,20 @@ class PaperBroker(BrokerProvider):
         # Validate direction
         if direction not in ("BUY", "SELL"):
             return self._reject(order_id, "Invalid direction")
-        if quantity <= 0:
-            return self._reject(order_id, "Quantity must be positive")
+        import math
+
+        try:
+            valid_quantity = not isinstance(quantity, bool) and math.isfinite(quantity) and quantity > 0
+            valid_price = price is not None and not isinstance(price, bool) and math.isfinite(price) and price > 0
+        except (TypeError, ValueError, OverflowError):
+            valid_quantity = valid_price = False
+        if not valid_quantity:
+            return self._reject(order_id, "Quantity must be finite and positive")
+        if not valid_price:
+            return self._reject(order_id, "Price must be finite and positive")
 
         # Simulate fill price with slippage
-        exec_price = price or 0.0
-        if not exec_price:
-            return self._reject(order_id, "No price provided for paper fill")
+        exec_price = price
 
         slippage_amount = exec_price * SLIPPAGE_FRACTION
         if direction == "BUY":
