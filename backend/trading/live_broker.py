@@ -405,6 +405,19 @@ class LiveBroker(BrokerProvider):
         if not valid_quantity or not valid_price:
             return {"status": "REJECTED", "reason": "INVALID_ORDER_QUANTITY_OR_PRICE", "is_paper": False}
 
+        # Resolve bare equity symbols at the broker boundary, preserving symbols
+        # in upstream strategy and execution records.
+        from services.providers.upstox_market_data import get_exchange_instrument_key
+
+        try:
+            instrument_key = ticker.strip()
+            if "|" not in instrument_key:
+                instrument_key = get_exchange_instrument_key(instrument_key)
+            if instrument_key.startswith(("NSE_INDEX|", "BSE_INDEX|")):
+                raise ValueError("Index is not a tradable instrument")
+        except (AttributeError, ValueError):
+            return {"status": "REJECTED", "reason": "UNKNOWN_OR_UNTRADABLE_INSTRUMENT", "is_paper": False}
+
         transaction_type = 'BUY' if direction == "BUY" else 'SELL'
         order_type_upstox = 'MARKET' if order_type == "MARKET" else 'LIMIT'
         upstox_product = "D" if str(product).upper() in {"D", "CNC", "DELIVERY"} else "I"
@@ -417,7 +430,7 @@ class LiveBroker(BrokerProvider):
                 "product": upstox_product,
                 "validity": "DAY",
                 "price": price if price and order_type_upstox == "LIMIT" else 0.0,
-                "instrument_token": ticker,
+                "instrument_token": instrument_key,
                 "order_type": order_type_upstox,
                 "transaction_type": transaction_type,
                 "disclosed_quantity": 0,
