@@ -392,6 +392,19 @@ class LiveBroker(BrokerProvider):
             logger.error("Live order blocked because cash ledger has not been seeded from broker funds.")
             return {"status": "REJECTED", "reason": "LIVE_CASH_LEDGER_NOT_INITIALIZED", "is_paper": False}
 
+        # Reject malformed orders instead of silently coercing them into sells or limits.
+        import math
+
+        if direction not in {"BUY", "SELL"} or order_type not in {"MARKET", "LIMIT"}:
+            return {"status": "REJECTED", "reason": "INVALID_ORDER_SIDE_OR_TYPE", "is_paper": False}
+        try:
+            valid_quantity = not isinstance(quantity, bool) and math.isfinite(quantity) and quantity > 0 and int(quantity) == quantity
+            valid_price = order_type != "LIMIT" or (price is not None and math.isfinite(price) and price > 0)
+        except (TypeError, ValueError, OverflowError):
+            valid_quantity = valid_price = False
+        if not valid_quantity or not valid_price:
+            return {"status": "REJECTED", "reason": "INVALID_ORDER_QUANTITY_OR_PRICE", "is_paper": False}
+
         transaction_type = 'BUY' if direction == "BUY" else 'SELL'
         order_type_upstox = 'MARKET' if order_type == "MARKET" else 'LIMIT'
         upstox_product = "D" if str(product).upper() in {"D", "CNC", "DELIVERY"} else "I"
