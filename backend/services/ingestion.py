@@ -147,6 +147,10 @@ class LiveFeed:
         self.last_tick_at: str | None = None
         self.last_quote_updated_at: str | None = None
         self.last_poll_at: str | None = None
+        self.last_valid_poll_at: str | None = None
+        self.oldest_valid_event: datetime | None = None
+        self.last_poll_requested = 0
+        self.last_poll_valid = 0
 
     def _redis_conn(self) -> Any:
         if self._redis is None:
@@ -281,17 +285,31 @@ class LiveFeed:
 
         from services.providers.upstox_market_data import get_live_quotes_batch
 
+        from core.config import get_settings
+        from services.quote_validation import checked_quote
+
+        requested = {s.upper() for s in symbols}
+        with self._lock:
+            self.last_poll_at = datetime.now(timezone.utc).isoformat()
+            self.last_poll_requested = len(requested)
+            self.last_poll_valid = 0
         quote_map = await get_live_quotes_batch(symbols)
-        if quote_map:
-            with self._lock:
-                self.last_poll_at = datetime.now(timezone.utc).isoformat()
-        for q in quote_map.values():
-            if (
-                isinstance(q, dict)
-                and q.get("timestamp")
-                and float(q.get("ltp") or 0.0) > 0
-            ):
+        events = []
+        for symbol, q in quote_map.items():
+            if symbol not in requested:
+                continue
+            try:
+                checked_quote(q, symbol, max_age=get_settings().max_price_staleness_seconds)
+                event = datetime.fromisoformat(str(q.get("last_trade_at") or q["timestamp"]).replace("Z", "+00:00"))
                 out.append(self.on_tick(q))
+                events.append(event)
+            except (ValueError, TypeError, OverflowError):
+                continue
+        with self._lock:
+            self.last_poll_valid = len(out)
+            self.oldest_valid_event = min(events, default=None)
+            if out:
+                self.last_valid_poll_at = datetime.now(timezone.utc).isoformat()
         return out
 
     def get_latest_price(self, symbol: str) -> float | None:
@@ -315,8 +333,36 @@ class LiveFeed:
 
         r = self._redis_conn()
         redis_kind = type(r).__name__ if r is not None else "disconnected"
+        from core.config import get_settings
+        from core.universe import is_nse_equity_session_open
+        from services.providers.upstox_market_data import get_market_data_token
+
+        now = datetime.now(timezone.utc)
+        session_open = is_nse_equity_session_open(now)
+        token_present = bool(get_market_data_token())
         with self._lock:
+            age = (now - self.oldest_valid_event).total_seconds() if self.oldest_valid_event else None
+            if self.mock:
+                feed_state = "simulation"
+            elif not token_present:
+                feed_state = "missing_token"
+            elif not session_open:
+                feed_state = "market_closed"
+            elif not self.last_poll_requested:
+                feed_state = "waiting"
+            elif not self.last_poll_valid or age is None or not -2 <= age <= get_settings().max_price_staleness_seconds:
+                feed_state = "stale_or_unavailable"
+            elif self.last_poll_valid < self.last_poll_requested:
+                feed_state = "partial"
+            else:
+                feed_state = "fresh"
             return {
+                "feed_state": feed_state,
+                "fresh_market_data": feed_state == "fresh",
+                "last_valid_poll_at": self.last_valid_poll_at,
+                "oldest_event_age_seconds": age,
+                "requested_count": self.last_poll_requested,
+                "valid_count": self.last_poll_valid,
                 "connected": self.connected,
                 "mode": "mock_feed" if self.mock else "upstox_live",
                 "redis_backend": redis_kind,

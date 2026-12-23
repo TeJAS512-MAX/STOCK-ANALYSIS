@@ -77,7 +77,8 @@ def compute_triple_barrier_labels(
                 if (peak_h / entry_o - 1.0) * 100.0 >= trail_arm_pct:
                     trail_active = True
                     if ck <= lock_px:
-                        exit_px, hit_label = ck * (1.0 - slip), 1
+                        exit_px = (o_arr[idx + 1] if k < h else ck) * (1.0 - slip)
+                        hit_label = 1 if exit_px > entry_o else -1
                         break
 
             gross_pct = (exit_px / entry_o - 1.0) * 100.0
@@ -88,7 +89,7 @@ def compute_triple_barrier_labels(
 
         g[f"tb_ret_{h}d"] = tb_rets
         g[f"tb_hit_{h}d"] = tb_hits
-        g[f"tb_profitable_{h}d"] = np.where(np.isfinite(tb_rets) & (tb_rets > est_cost_pct), 1, 0)
+        g[f"tb_profitable_{h}d"] = np.where(np.isfinite(tb_rets), (tb_rets > est_cost_pct).astype(float), np.nan)
         out_frames.append(g)
 
     labeled = pd.concat(out_frames, ignore_index=True).sort_values(["dt", "symbol"]).reset_index(drop=True)

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import json
 import os
 import sqlite3
 import tempfile
 import threading
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -216,12 +218,15 @@ class LiveSafetyStore:
         side_u = str(side).strip().upper()
         qty = int(quantity)
         price = float(price_inr)
-        fees = max(0.0, float(fees_inr))
-        if side_u not in {"BUY", "SELL"} or qty <= 0 or price <= 0:
+        fees = float(fees_inr)
+        if (side_u not in {"BUY", "SELL"} or isinstance(quantity, bool) or qty != quantity or qty <= 0
+                or not math.isfinite(price) or price <= 0 or not math.isfinite(fees) or fees < 0):
             raise ValueError("Cash fill requires BUY/SELL, positive quantity, and positive price")
         if not str(broker_order_id).strip():
             raise ValueError("Cash fill requires a broker order id for idempotency")
         gross = qty * price
+        if not math.isfinite(gross + fees):
+            raise ValueError("Non-finite fill notional")
         delta = -(gross + fees) if side_u == "BUY" else gross - fees
         now = self._now()
         with self._lock, self._connection() as conn:
@@ -232,18 +237,38 @@ class LiveSafetyStore:
             if account is None:
                 conn.rollback()
                 raise LiveStateError("Live cash ledger is not initialized from broker funds")
-            inserted = conn.execute(
-                "INSERT OR IGNORE INTO cash_fills (broker_order_id, execution_id, symbol, side, quantity, price_inr, fees_inr, cash_delta_inr, recorded_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (str(broker_order_id), str(execution_id), str(symbol).upper(), side_u, qty, price, fees, delta, now),
-            ).rowcount == 1
-            if inserted:
+            # The broker reports cumulative quantity and average price per order.
+            # Serialize the read and the two writes, including after a process restart.
+            prior = conn.execute("SELECT * FROM cash_fills WHERE broker_order_id=?",
+                                 (str(broker_order_id),)).fetchone()
+            if prior is not None:
+                if (prior["execution_id"], prior["symbol"], prior["side"]) != (
+                    str(execution_id), str(symbol).upper(), side_u
+                ):
+                    raise LiveStateError("Conflicting identity for broker order")
+                if qty < prior["quantity"]:
+                    conn.rollback()
+                    return {**self.get_cash_ledger(), "fill_recorded": False, "cash_delta_inr": 0.0}
+                if qty == prior["quantity"] and price != prior["price_inr"]:
+                    raise LiveStateError("Conflicting average price for identical cumulative quantity")
+                if fees < prior["fees_inr"]:
+                    raise LiveStateError("Cumulative fees decreased")
+            increment = delta - (prior["cash_delta_inr"] if prior else 0.0)
+            changed = prior is None or qty != prior["quantity"] or increment != 0.0
+            if changed:
+                conn.execute(
+                    "INSERT INTO cash_fills (broker_order_id, execution_id, symbol, side, quantity, price_inr, fees_inr, cash_delta_inr, recorded_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(broker_order_id) DO UPDATE SET "
+                    "quantity=excluded.quantity, price_inr=excluded.price_inr, fees_inr=excluded.fees_inr, "
+                    "cash_delta_inr=excluded.cash_delta_inr, recorded_at=excluded.recorded_at",
+                    (str(broker_order_id), str(execution_id), str(symbol).upper(), side_u, qty, price, fees, delta, now),
+                )
                 conn.execute(
                     "UPDATE cash_account SET expected_cash_inr=expected_cash_inr + ?, updated_at=? WHERE singleton_id=1",
-                    (delta, now),
+                    (increment, now),
                 )
             conn.commit()
-        return {**self.get_cash_ledger(), "fill_recorded": inserted, "cash_delta_inr": round(delta, 2)}
+        return {**self.get_cash_ledger(), "fill_recorded": changed, "cash_delta_inr": round(increment, 2)}
 
     def compare_cash(self, broker_cash_inr: float, *, tolerance_inr: float = 50.0) -> dict[str, Any]:
         cash = float(broker_cash_inr)
@@ -273,12 +298,16 @@ _STORES: dict[str, LiveSafetyStore] = {}
 _STORES_LOCK = threading.Lock()
 
 
+# Containers may reuse the same PID and temporary directory across independent suites.
+_TEST_RUN = uuid.uuid4().hex
+
+
 def get_live_safety_store() -> LiveSafetyStore:
     """Return a durable runtime store (or an isolated per-test store)."""
     pytest_name = os.environ.get("PYTEST_CURRENT_TEST")
     if pytest_name:
         key = "test:" + hashlib.sha1(pytest_name.encode("utf-8")).hexdigest()
-        path = Path(tempfile.gettempdir()) / f"apex_live_safety_{os.getpid()}_{key[5:]}.sqlite3"
+        path = Path(tempfile.gettempdir()) / f"apex_live_safety_{_TEST_RUN}_{os.getpid()}_{key[5:]}.sqlite3"
     else:
         configured_path = os.environ.get("LIVE_SAFETY_DB_PATH", "").strip()
         path = (

@@ -360,7 +360,7 @@ class LiveBroker(BrokerProvider):
         price: Optional[float] = None,
         stop_price: Optional[float] = None,
         tag: Optional[str] = None,
-        product: str = "I",
+        product: str = "D",
     ) -> Dict[str, Any]:
         """
         Places a real order on the exchange using Upstox after fail-closed safety checks.
@@ -399,7 +399,7 @@ class LiveBroker(BrokerProvider):
             return {"status": "REJECTED", "reason": "INVALID_ORDER_SIDE_OR_TYPE", "is_paper": False}
         try:
             valid_quantity = not isinstance(quantity, bool) and math.isfinite(quantity) and quantity > 0 and int(quantity) == quantity
-            valid_price = order_type != "LIMIT" or (price is not None and math.isfinite(price) and price > 0)
+            valid_price = order_type != "LIMIT" or (not isinstance(price, bool) and price is not None and math.isfinite(price) and price > 0)
         except (TypeError, ValueError, OverflowError):
             valid_quantity = valid_price = False
         if not valid_quantity or not valid_price:
@@ -407,20 +407,32 @@ class LiveBroker(BrokerProvider):
 
         # Resolve bare equity symbols at the broker boundary, preserving symbols
         # in upstream strategy and execution records.
-        from services.providers.upstox_market_data import get_exchange_instrument_key
+        from services.providers.upstox_market_data import INSTRUMENT_KEYS, get_exchange_instrument_key
 
         try:
             instrument_key = ticker.strip()
             if "|" not in instrument_key:
                 instrument_key = get_exchange_instrument_key(instrument_key)
-            if instrument_key.startswith(("NSE_INDEX|", "BSE_INDEX|")):
-                raise ValueError("Index is not a tradable instrument")
+            if not instrument_key.startswith("NSE_EQ|") or instrument_key not in INSTRUMENT_KEYS.values():
+                raise ValueError("Not an approved delivery equity")
         except (AttributeError, ValueError):
             return {"status": "REJECTED", "reason": "UNKNOWN_OR_UNTRADABLE_INSTRUMENT", "is_paper": False}
 
         transaction_type = 'BUY' if direction == "BUY" else 'SELL'
         order_type_upstox = 'MARKET' if order_type == "MARKET" else 'LIMIT'
-        upstox_product = "D" if str(product).upper() in {"D", "CNC", "DELIVERY"} else "I"
+        if str(product).upper() not in {"D", "CNC", "DELIVERY"}:
+            return {"status": "REJECTED", "reason": "UNSUPPORTED_PRODUCT", "is_paper": False}
+        upstox_product = "D"
+        if direction == "SELL" and tag != "swing_15d_cnc_exit":
+            return {"status": "REJECTED", "reason": "UNVERIFIED_EXIT", "is_paper": False}
+        # A tag is not authorization. No side may bypass the unverified live transport.
+        try:
+            from intelligence.readiness import get_readiness_snapshot
+            ready = get_readiness_snapshot().get("live_capital_ready") is True
+        except Exception:
+            ready = False
+        if not ready:
+            return {"status": "REJECTED", "reason": "LIVE_CAPITAL_NOT_READY", "is_paper": False}
 
         audit("LIVE_ORDER_INITIATED", ticker=ticker, direction=direction, quantity=quantity, product=upstox_product)
         

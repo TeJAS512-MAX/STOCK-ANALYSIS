@@ -12,6 +12,7 @@ from core.universe import NSE_SYMBOL_SECTORS, SYMBOL_SECTORS
 from intelligence.decision_engine import evaluate_ensemble_consensus
 from risk.risk_manager import RiskManager
 from services.providers.upstox_market_data import get_live_quote
+from services.quote_validation import checked_quote, MAX_SPREAD_PCT as SWING_MAX_SPREAD_PCT
 
 AutoStrategyMode = Literal["swing_cnc", "hybrid", "intraday"]
 BOT_RUNTIME_STATE_PATH = Path(__file__).parent.parent / "data" / "bot_runtime_state.json"
@@ -21,7 +22,6 @@ SWING_TRAILING_ACTIVATION_PCT = _SWING_RUNTIME_CFG.trail_arm_pct
 SWING_TRAILING_LOCK_PCT = _SWING_RUNTIME_CFG.trail_lock_pct
 SWING_ENTRY_MAX_GAP_PCT = _SWING_RUNTIME_CFG.entry_max_gap_pct
 SWING_ENTRY_MIN_GAP_PCT = _SWING_RUNTIME_CFG.entry_min_gap_pct
-SWING_MAX_SPREAD_PCT = 0.8
 MAX_SWING_ENTRY_GAP_PCT = SWING_ENTRY_MAX_GAP_PCT
 SWING_TRAILING_ARM_PCT = SWING_TRAILING_ACTIVATION_PCT
 
@@ -176,9 +176,8 @@ class AITradingEngine:
         self._last_cache_refresh: float = float("-inf")
         self._last_news_sync: float = float("-inf")
         self._last_offhours_log: float = float("-inf")
-        self._latest_quote_ts: Dict[str, Any] = {}
         self._last_reconciliation: Dict[str, Any] | None = None
-        self.enforce_cnc_cost_hurdle: bool = "PYTEST_CURRENT_TEST" not in os.environ
+        self.enforce_cnc_cost_hurdle: bool = True
         self._exit_plans: Dict[str, Dict] = {}
         self._entry_times: Dict[str, datetime] = {}
         self._entry_contexts: Dict[str, Dict[str, Any]] = {}
@@ -358,6 +357,7 @@ class AITradingEngine:
         self._entry_contexts.clear()
         self._closed_trades.clear()
         self.trade_journal.clear()
+        self.risk_manager = RiskManager()
         self.consecutive_losses = 0
         self.risk_manager.reset_consecutive_losses()
         self.daily_realised_loss = 0.0
@@ -679,6 +679,10 @@ class AITradingEngine:
         return result
 
     def start(self, market_mode: str = "stocks", auto_strategy: AutoStrategyMode | None = None):
+        from core.config import get_settings
+        if get_settings().live_trading_enabled or (self.broker is not None and self.broker.is_paper is not True):
+            self.add_log("ERROR", "Autonomous start requires an isolated paper account")
+            return False
         if market_mode not in {"stocks", "crypto"}:
             raise ValueError("market_mode must be 'stocks' or 'crypto'")
         if auto_strategy is not None:
@@ -727,6 +731,8 @@ class AITradingEngine:
 
     async def _mark_positions_to_live(self, broker, instruments: Dict[str, str]) -> Dict[str, float]:
         """Refresh open positions with live Upstox LTPs and publish ticks to LiveFeed."""
+        from core.config import get_settings
+        max_age = get_settings().max_price_staleness_seconds
         quotes: Dict[str, float] = {}
         if not _is_nse_swing_session_open(datetime.now(timezone.utc)):
             return quotes
@@ -744,44 +750,22 @@ class AITradingEngine:
         if not pos_pairs:
             return quotes
 
-        if "PYTEST_CURRENT_TEST" not in os.environ:
-            try:
-                from services.ingestion import live_feed
-                from services.providers.upstox_market_data import get_live_quotes_batch
-
-                batch = await get_live_quotes_batch([sym for _, sym in pos_pairs])
-                for raw_ticker, sym in pos_pairs:
-                    q = batch.get(sym)
-                    if not q:
-                        continue
-                    ltp = float(q.get("ltp") or 0.0)
-                    if ltp > 0:
-                        quotes[sym] = ltp
-                        if q.get("timestamp"):
-                            self._latest_quote_ts[sym] = q.get("timestamp")
-                        if hasattr(broker, "update_price"):
-                            broker.update_price(raw_ticker, ltp)
-                        try:
-                            live_feed.on_tick(q)
-                        except Exception:
-                            pass
-                if quotes:
-                    return quotes
-            except Exception:
-                pass
-
+        from services.ingestion import live_feed
+        from services.providers.upstox_market_data import get_live_quotes_batch
+        try:
+            batch = await get_live_quotes_batch([sym for _, sym in pos_pairs])
+        except Exception:
+            batch = {}
         for raw_ticker, sym in pos_pairs:
             try:
-                q = await get_live_quote(sym)
-                ltp = float(q.get("ltp") or 0.0)
-                if ltp > 0:
-                    quotes[sym] = ltp
-                    if q.get("timestamp"):
-                        self._latest_quote_ts[sym] = q.get("timestamp")
-                    if hasattr(broker, "update_price"):
-                        broker.update_price(raw_ticker, ltp)
-            except Exception:
-                continue
+                q = batch.get(sym) or await get_live_quote(sym)
+                ltp, _ = checked_quote(q, sym, max_age=max_age)
+                if hasattr(broker, "update_price"):
+                    broker.update_price(raw_ticker, ltp)
+                quotes[sym] = ltp
+                live_feed.on_tick(q)
+            except Exception as exc:
+                self.add_log("WARN", f"Position refresh failed for {sym}: {exc}")
         return quotes
 
     async def _run_swing_cycle(self, broker, instruments: Dict[str, str], live_quotes: Dict[str, float]) -> Dict[str, Any]:
@@ -825,7 +809,7 @@ class AITradingEngine:
                 summary["skipped_reason"] = "live_account_reconciliation_mismatch"
                 return summary
 
-        swing_oos_ready = bool(readiness.get("swing_oos_ready"))
+        swing_oos_ready = readiness.get("swing_oos_ready") is True
         if not swing_oos_ready:
             summary["validation_mode"] = "forward_paper_only"
             self.add_log(
@@ -839,7 +823,8 @@ class AITradingEngine:
             self._closed_trades,
             initial_capital=float(getattr(broker, "_initial_capital", 0.0) or settings.paper_trading_initial_capital),
         )
-        if kr_now.get("triggered"):
+        if not isinstance(kr_now, dict) or kr_now.get("triggered") is not False:
+            kr_now = kr_now if isinstance(kr_now, dict) else {}
             self.stop()
             summary["skipped_reason"] = "live_kill_rule_triggered"
             self.add_log("ERROR", f"[KILL RULE HALT] Cycle blocked: {kr_now.get('reason')}")
@@ -965,19 +950,14 @@ class AITradingEngine:
                 if not broker_pos or abs(float(broker_pos.get("quantity", 0))) <= 0:
                     continue
 
-                ltp = live_quotes.get(sym)
-                quote_ts = self._latest_quote_ts.get(sym)
-                if not ltp or ltp <= 0 or (quote_ts is None and "PYTEST_CURRENT_TEST" not in os.environ):
-                    try:
-                        q = await get_live_quote(sym)
-                        ltp = float(q.get("ltp") or 0.0)
-                        quote_ts = q.get("timestamp")
-                        if quote_ts:
-                            self._latest_quote_ts[sym] = quote_ts
-                    except Exception:
-                        ltp = float(broker_pos.get("current_price") or broker_pos.get("avg_price") or 0.0)
-
-                if "PYTEST_CURRENT_TEST" not in os.environ and not _is_quote_from_today_ist(quote_ts, now_dt):
+                # A mark from the beginning of the cycle may already have expired.
+                try:
+                    q = await get_live_quote(sym)
+                    ltp, _ = checked_quote(q, sym, max_age=settings.max_price_staleness_seconds, book=True)
+                except Exception as exc:
+                    summary["skipped_reason"] = "unverified_exit_quote"
+                    self.add_log("WARN", f"Cannot assess exit for {sym}: {exc}")
+                    exit_order_pending = True
                     continue
 
                 entry_px = float(broker_pos.get("avg_price") or tpos.get("entry_close") or ltp)
@@ -1126,8 +1106,9 @@ class AITradingEngine:
                 )
                 tranche.update(updated_tranche)
 
-            if exit_order_pending:
-                return summary
+        # Keep assessing all other exits, but block any new exposure.
+        if exit_order_pending:
+            return summary
 
         # Recompute open tranches after exits
         ledger = _load_ledger()
@@ -1167,6 +1148,21 @@ class AITradingEngine:
                 self.add_log("WARN", "[STRESS GATE VETO] Missing, invalid or failed stress evidence.")
                 return summary
 
+        account = await broker.get_account()
+        try:
+            equity = float(account["total_equity"])
+            cash = float(account["cash"])
+            deployed = float(account["total_market_value"])
+            drawdown = float(account["drawdown_fraction"])
+            if not all(math.isfinite(x) and x >= 0 for x in (equity, cash, deployed, drawdown)) or equity <= 0:
+                raise ValueError("Invalid account valuation")
+        except (KeyError, ValueError, TypeError, OverflowError):
+            summary["skipped_reason"] = "unverified_account_valuation"
+            return summary
+        if self.risk_manager.check_rapid_drawdown(equity, paper=broker.is_paper)[0]:
+            self.is_running = False
+            summary["skipped_reason"] = "rapid_drawdown"
+            return summary
         scored = await asyncio.to_thread(
             score_latest_swing_universe,
             capital=equity,
@@ -1177,14 +1173,14 @@ class AITradingEngine:
             self.add_log("WARN", f"[SWING AI] Scoring unavailable ({scored.get('status')}).")
             return summary
 
-        account = await broker.get_account()
-        equity = float(account.get("total_equity") or equity)
-        cash = float(account.get("cash") or cash)
-        deployed_pct = (float(account.get("total_market_value") or 0.0) / equity * 100.0) if equity > 0 else 0.0
+        deployed_pct = deployed / equity * 100.0
         allocation_cap_value = scored.get("effective_total_allocation_pct")
         allocation_cap_pct = float(
             SWING_TOTAL_ALLOCATION_PCT if allocation_cap_value is None else allocation_cap_value
         )
+        if not math.isfinite(allocation_cap_pct) or not 0 < allocation_cap_pct <= 100:
+            summary["skipped_reason"] = "invalid_allocation_cap"
+            return summary
         if deployed_pct >= allocation_cap_pct:
             summary["skipped_reason"] = f"capital_cap_reached ({deployed_pct:.1f}% >= {allocation_cap_pct:.1f}%)"
             self.add_log("INFO", f"[SWING AI] Deployed exposure {deployed_pct:.1f}% reached {allocation_cap_pct:.1f}% cap.")
@@ -1194,7 +1190,6 @@ class AITradingEngine:
         existing_syms = {str(p.get("symbol", "")).upper() for p in current_positions}
         positions_map = {p.get("ticker", p.get("symbol")): p for p in current_positions}
         accepted_recs: List[dict] = []
-        accepted_sector_counts: Dict[str, int] = {}
 
         from intelligence.event_radar import event_radar
         from intelligence.rss_ingester import analyze_catalyst_deterministic, fetch_live_news, hard_veto_reason
@@ -1211,7 +1206,7 @@ class AITradingEngine:
 
         candidates = scored.get("all_ranked") or scored.get("recommendations", [])
         for rec in candidates[: max(SWING_MAX_POSITIONS * 3, 20)]:
-            if len(accepted_recs) >= SWING_MAX_POSITIONS:
+            if len(existing_syms) >= SWING_MAX_POSITIONS:
                 break
             sym = str(rec.get("symbol", "")).upper()
             pred_net = float(rec.get("predicted_15d_net_pct", 0.0))
@@ -1225,6 +1220,7 @@ class AITradingEngine:
                 or sym in existing_syms
                 or not rec.get("core_eligible", True)
                 or rec.get("direction") != "LONG"
+                or not (math.isfinite(pred_net) and math.isfinite(pred_gross))
                 or pred_net <= 0.0
                 or pred_gross < SWING_CONVICTION_ENTRY_PCT
             ):
@@ -1247,7 +1243,7 @@ class AITradingEngine:
                 if SYMBOL_SECTORS.get(str(position.get("symbol", "")).upper(), "OTHER")
                 == sector
             )
-            if held_in_sector + accepted_sector_counts.get(sector, 0) >= SWING_MAX_PER_SECTOR:
+            if held_in_sector >= SWING_MAX_PER_SECTOR:
                 continue
 
             last_close = float(rec.get("last_close") or 0.0)
@@ -1256,22 +1252,9 @@ class AITradingEngine:
                 continue
             try:
                 q = await get_live_quote(sym)
-                exec_price = float(q.get("ltp") or 0.0)
-                if exec_price <= 0:
-                    self.add_log("WARN", f"[SWING ENTRY] Skipped {sym}: live quote is unavailable.")
-                    continue
-                bid_px = float(q.get("bid") or 0.0)
-                ask_px = float(q.get("ask") or 0.0)
-                if bid_px > 0 and ask_px > bid_px:
-                    spread_pct = (ask_px - bid_px) / exec_price * 100.0
-                    if spread_pct > SWING_MAX_SPREAD_PCT:
-                        self.add_log("WARN", f"[SWING LIQUIDITY GUARD] Skipped {sym}: wide bid-ask spread {spread_pct:.2f}% > {SWING_MAX_SPREAD_PCT:.1f}%.")
-                        continue
-                if q.get("timestamp"):
-                    q_ts = datetime.fromisoformat(str(q["timestamp"]).replace("Z", "+00:00"))
-                    price_age = max(0.0, (datetime.now(timezone.utc) - q_ts).total_seconds())
-                else:
-                    price_age = float("inf")
+                exec_price, price_age = checked_quote(
+                    q, sym, max_age=settings.max_price_staleness_seconds, book=True
+                )
             except Exception as quote_exc:
                 self.add_log("WARN", f"[SWING ENTRY] Skipped {sym}: live quote failed ({quote_exc}).")
                 continue
@@ -1302,12 +1285,11 @@ class AITradingEngine:
             sector_pct = (sector_notional / equity * 100.0) if equity > 0 else 0.0
             budget = float(rec.get("suggested_budget_inr") or (equity * (SWING_TOTAL_ALLOCATION_PCT / SWING_MAX_POSITIONS / max_tranches) / 100.0))
             budget *= float(getattr(self, "_adaptive_size_multiplier", 1.0))
-            qty = int(budget / exec_price) if exec_price > 0 else 0
-            max_cap_qty = int((equity * (settings.max_position_size_pct / 100.0)) / exec_price) if exec_price > 0 else 0
-            if max_cap_qty > 0:
-                qty = min(qty, max_cap_qty)
-            elif 0 < exec_price <= equity * (settings.max_position_size_pct / 100.0):
-                qty = 1
+            if not math.isfinite(budget) or budget <= 0:
+                continue
+            remaining = max(0.0, equity * allocation_cap_pct / 100 - deployed)
+            max_cap_qty = int(min(remaining, equity * settings.max_position_size_pct / 100, cash * 0.97) / exec_price)
+            qty = min(int(budget / exec_price), max_cap_qty)
 
             pred_gross_pct = float(
                 rec.get("predicted_15d_gross_pct")
@@ -1348,7 +1330,7 @@ class AITradingEngine:
                     portfolio_equity=equity,
                     portfolio_positions=positions_map,
                     portfolio_cash=cash,
-                    portfolio_drawdown=float(account.get("drawdown_pct", 0.0)),
+                    portfolio_drawdown=drawdown,
                     sector=sector,
                     sector_current_pct=sector_pct,
                     daily_realised_loss_pct=(abs(self.daily_realised_loss) / equity * 100.0) if equity > 0 else 0.0,
@@ -1373,7 +1355,7 @@ class AITradingEngine:
                         portfolio_equity=equity,
                         portfolio_positions=positions_map,
                         portfolio_cash=cash,
-                        portfolio_drawdown=float(account.get("drawdown_pct", 0.0)),
+                        portfolio_drawdown=drawdown,
                         sector=sector,
                         sector_current_pct=sector_pct,
                         daily_realised_loss_pct=(abs(self.daily_realised_loss) / equity * 100.0) if equity > 0 else 0.0,
@@ -1392,7 +1374,9 @@ class AITradingEngine:
             if not risk_dec.approved:
                 self.add_log("WARN", f"[SWING RISK] Skipped {sym}: {', '.join(risk_dec.reasons)}")
                 continue
-            qty = int(risk_dec.approved_quantity or qty)
+            qty = min(qty, int(risk_dec.approved_quantity or 0))
+            if qty <= 0:
+                continue
 
             swing_tech_score = round(min(99.0, 60.0 + float(rec.get("predicted_15d_net_pct", 0)) * 10.0), 1)
 
@@ -1521,6 +1505,12 @@ class AITradingEngine:
                 except Exception:
                     boss_res = {}
 
+            # News and specialist calls can outlive the quote. Never fill on an expired book.
+            try:
+                checked_quote(q, sym, max_age=settings.max_price_staleness_seconds, book=True)
+            except (ValueError, TypeError, OverflowError):
+                summary.setdefault("skipped_stale", []).append(sym)
+                continue
             order_res = await submit_swing_order(
                 ticker=sym,
                 side="BUY",
@@ -1621,7 +1611,9 @@ class AITradingEngine:
                     "INFO",
                     f"[SWING BUY] {sym} x{filled_qty}/{qty} @ Rs.{fill_price:.2f} | Est 15d net: +{rec['predicted_15d_net_pct']}% | ML={real_ml_prob} | RSI {rec['rsi14']}",
                 )
-                accepted_sector_counts[sector] = accepted_sector_counts.get(sector, 0) + 1
+                deployed += actual_notional
+                current_positions.append({"symbol": sym, "quantity": filled_qty, "current_price": fill_price})
+                positions_map[sym] = current_positions[-1]
                 journal_analysis = swing_debate or {
                     "what_changed": f"15d Swing CNC Ridge+PyTorch alpha +{rec['predicted_15d_net_pct']}% (Rank #{rec['rank']})",
                     "expectation_gap": "QUANT_SIGNAL_ONLY",
@@ -1741,7 +1733,7 @@ class AITradingEngine:
         account = await broker.get_account()
         equity = float(account.get("total_equity") or 1.0)
         if "PYTEST_CURRENT_TEST" not in os.environ:
-            rapid_tripped, rapid_drop = self.risk_manager.check_rapid_drawdown(equity)
+            rapid_tripped, rapid_drop = self.risk_manager.check_rapid_drawdown(equity, paper=broker.is_paper)
             if rapid_tripped:
                 self.add_log("ERROR", f"[KILL] Rapid 1m equity drop ({rapid_drop:.2f}%) exceeded limit. Emergency kill switch activated.")
                 self.is_running = False

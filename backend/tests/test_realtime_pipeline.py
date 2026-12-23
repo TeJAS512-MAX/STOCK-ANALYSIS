@@ -432,7 +432,7 @@ async def test_signals_dynamic_scan_overlay_and_1d_fallback(monkeypatch):
 
         fb = _FallbackBroker()
         monkeypatch.setattr(umd, "get_live_quotes_batch", lambda syms: (_ for _ in ()).throw(RuntimeError("batch fail")))
-        monkeypatch.setattr(be_mod, "get_live_quote", lambda s: _async_val({"symbol": s, "ltp": 405.0, "timestamp": "2026-12-15T10:00:00+00:00"}))
+        monkeypatch.setattr(be_mod, "get_live_quote", lambda s: _async_val({"symbol": s, "ltp": 405.0, "timestamp": datetime.now(timezone.utc).isoformat()}))
         res_fb = await be_mod.AITradingEngine()._mark_positions_to_live(fb, {"DABUR": umd.INSTRUMENT_KEYS["DABUR"]})
         assert res_fb["DABUR"] == 405.0
     finally:

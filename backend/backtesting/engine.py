@@ -285,12 +285,26 @@ def run_backtest(
     # 2. Find common timeline (deprecated intraday ML filter removed)
     all_times = sorted(list(set(t for ts_map in rows_by_symbol.values() for t in ts_map)))
     
-    # 3. Step through time
+    # Close-based orders become executable at the next observed open for that symbol.
+    pending_buys, pending_exits = {}, {}
     for t in all_times:
         current_features = []
         current_time = pd.to_datetime(t).to_pydatetime()
         
-        # Check exits first
+        for sym, reason in list(pending_exits.items()):
+            bar = rows_by_symbol[sym].get(t)
+            if bar is not None:
+                if sym in broker.positions:
+                    broker.sell(sym, bar["open"], t, reason)
+                del pending_exits[sym]
+        for sym, intent in list(pending_buys.items()):
+            bar = rows_by_symbol[sym].get(t)
+            if bar is not None:
+                if sym not in broker.positions and len(broker.positions) < 5:
+                    broker.buy(symbol=sym, price=bar["open"], time_str=t, **intent)
+                del pending_buys[sym]
+
+        # Orders that filled at the open are subject to the same bar's stops.
         for sym, pos in list(broker.positions.items()):
             row_dict = rows_by_symbol[sym].get(t)
             if row_dict is None: continue
@@ -336,7 +350,7 @@ def run_backtest(
                     current_time=current_time
                 )
                 if decision["exit"]:
-                    broker.sell(sym, current_price, t, decision["reason"])
+                    pending_exits[sym] = decision["reason"]
             else:
                 # v1 exits
                 # Basic intra-candle check for v1
@@ -345,12 +359,10 @@ def run_backtest(
                 if direction == "LONG":
                     max_pnl_pct = (row_dict['high'] - entry) / entry * 100
                     min_pnl_pct = (row_dict['low'] - entry) / entry * 100
-                    if max_pnl_pct >= 1.5:
-                        broker.sell(sym, entry * 1.015, t, "v1_TAKE_PROFIT (intra)")
-                        continue
-                    elif min_pnl_pct <= -1.0:
-                        broker.sell(sym, entry * 0.99, t, "v1_STOP_LOSS (intra)")
-                        continue
+                    if min_pnl_pct <= -1.0:
+                        broker.sell(sym, min(row_dict["open"], entry * 0.99), t, "v1_STOP_LOSS (intra)")
+                    elif max_pnl_pct >= 1.5:
+                        broker.sell(sym, max(row_dict["open"], entry * 1.015), t, "v1_TAKE_PROFIT (intra)")
 
         # Collect features for new entries
         for sym, ts_map in rows_by_symbol.items():
@@ -378,31 +390,27 @@ def run_backtest(
                     continue
 
                 candidate["direction"] = candidate["candidate_direction"]
-                broker.buy(
-                    symbol=candidate["symbol"],
-                    price=candidate["ltp"],
+                pending_buys.setdefault(candidate["symbol"], dict(
                     atr=candidate["atr14"],
                     direction=candidate["candidate_direction"],
-                    time_str=t,
                     features=candidate,
                     take_profit_mult=take_profit_mult,
                     stop_loss_mult=stop_loss_mult,
                     max_hold_minutes=max_hold_minutes,
                     ml_probability=None,
-                )
+                ))
         else:
             # v1 baseline
             for f in current_features:
                 if len(broker.positions) >= 5: break
                 dec = strategy_v1.evaluate(f)
                 if dec["would_execute"] and f["symbol"] not in broker.positions:
-                    broker.buy(
-                        symbol=f["symbol"],
-                        price=f["ltp"],
-                        atr=f["atr14"],
-                        direction="LONG",
-                        time_str=t
-                    )
+                    pending_buys.setdefault(f["symbol"], dict(atr=f["atr14"], direction="LONG"))
+
+    # Do not silently drop open positions at the end of the replay.
+    for sym in list(broker.positions):
+        last = max(rows_by_symbol[sym])
+        broker.sell(sym, rows_by_symbol[sym][last]["close"], last, "FINAL_CLOSE")
 
     # Compile report
     trades = broker.trade_history

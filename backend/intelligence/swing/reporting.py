@@ -171,6 +171,6 @@ def run_cpcv_validation(
         "p10_path_sharpe": round(float(np.percentile(path_sharpes, 10.0)), 3),
         "median_path_return_pct": round(float(np.median(path_returns_pct)), 2),
         "mean_path_ic": round(float(np.mean(path_ics)), 4),
-        "probability_backtest_overfitting": pbo,
+        "nonpositive_sharpe_fraction": pbo,
         "path_sharpes": path_sharpes,
     }

@@ -116,7 +116,7 @@ class LambdaRankCrossSectionalModel:
         raw = self.ranker_.predict(X)
         # Re-center daily scores + map cleanly onto forward return scale
         s = pd.Series(raw, index=df.index)
-        centered = (s - df.groupby("dt").apply(lambda g: s.loc[g.index].mean(), include_groups=False).reindex(df["dt"]).to_numpy()) if False else (raw - np.mean(raw))
+        centered = (s - s.groupby(df["dt"]).transform("mean")).to_numpy()
         return np.clip(centered * self.score_scale_ + self.score_offset_, -20.0, 20.0)
 
 
@@ -220,8 +220,17 @@ class MetaLabelGateModel:
             return self
 
         base_lr = Pipeline([("scaler", StandardScaler()), ("lr", LogisticRegression(C=0.5, max_iter=300, random_state=42))])
-        if len(y) >= 180 and int(np.sum(y == 1)) >= 20 and int(np.sum(y == 0)) >= 20:
-            cal = CalibratedClassifierCV(base_lr, cv=3, method="sigmoid")
+        # Calibration must hold out entire dates and exclude overlapping labels.
+        folds = []
+        dates = np.sort(df_oof["dt"].unique())
+        if len(y) >= 180 and len(dates) >= 80 and "label_end" in df_oof:
+            for test_dates in np.array_split(dates[len(dates) // 2:], 3):
+                train = np.flatnonzero((df_oof["dt"] < test_dates[0]) & (df_oof["label_end"] < test_dates[0]))
+                test = np.flatnonzero(df_oof["dt"].isin(test_dates))
+                if len(np.unique(y[train])) == 2 and len(np.unique(y[test])) == 2:
+                    folds.append((train, test))
+        if folds:
+            cal = CalibratedClassifierCV(base_lr, cv=folds, method="sigmoid", ensemble=True)
             cal.fit(X, y)
             self.clf_ = cal
         else:

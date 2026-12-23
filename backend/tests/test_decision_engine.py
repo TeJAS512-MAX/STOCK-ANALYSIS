@@ -216,8 +216,9 @@ def test_gap_down_stop_fills_at_open_not_stop_price(monkeypatch):
             "timestamp": (base + timedelta(minutes=30 * i)).isoformat(),
             "open": px - 0.1, "high": px + 1.0, "low": px - 1.0, "close": px, "volume": 10000.0,
         })
-    # Trigger entry cleanly on bar -2, then gap down well below ATR stop on bar -1
-    candles[-2].update({"open": 99.0, "high": 101.0, "low": 98.5, "close": 100.0})
+    # Signal at close -3, enter at open -2, then gap below the stop on bar -1.
+    candles[-3].update({"open": 99.0, "high": 101.0, "low": 98.5, "close": 100.0})
+    candles[-2].update({"open": 100.0, "high": 101.0, "low": 99.5, "close": 100.0})
     candles[-1].update({"open": 88.0, "high": 89.0, "low": 87.5, "close": 88.5})
 
     monkeypatch.setattr(

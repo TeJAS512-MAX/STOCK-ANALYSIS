@@ -87,6 +87,12 @@ def test_swing_alpha_trains_evaluates_and_respects_sector_cap(monkeypatch, tmp_p
     assert sa.SWING_MODEL_PATH.is_file()
     assert sa.SWING_REPORT_PATH.is_file()
     assert sa.get_swing_status()["validation_current"] is True
+    for fold in report["dev_folds"]:
+        assert fold["training_label_end"] < fold["first_test_date"]
+    from intelligence.monte_carlo_agent import evaluate_live_swing_stress
+    stress = evaluate_live_swing_stress(n_simulations=50, save_report=False)
+    assert stress["run_id"] == report["run_id"]
+    assert stress["model_sha256"] == report["model_sha256"]
 
     scored = sa.score_latest_swing_universe(hist, capital=50_000.0)
     assert scored["status"] == "ok"
@@ -97,6 +103,28 @@ def test_swing_alpha_trains_evaluates_and_respects_sector_cap(monkeypatch, tmp_p
         assert rec["predicted_15d_gross_pct"] > sa.SWING_DELIVERY_RT_COST_PCT
         assert rec["product"] == "D"
     assert all(c <= sa.SWING_MAX_PER_SECTOR for c in sector_counts.values())
+    manifest = json.loads(sa.SWING_REPORT_PATH.read_text())
+    manifest["swing_oos_ready"] = True
+    manifest["gates"] = dict.fromkeys(manifest["gates"], True)
+    manifest["gates"]["beats_nifty50_after_tax"] = "false"
+    sa.SWING_REPORT_PATH.write_text(json.dumps(manifest))
+    assert sa.get_swing_status()["swing_oos_ready"] is False
+    sa.SWING_MODEL_PATH.write_bytes(b"wrong model")
+    assert not sa.get_swing_status()["validation_current"]
+    assert sa.score_latest_swing_universe(hist)["status"] == "stale_or_mismatched_artifact"
+
+
+def test_future_member_cannot_change_past_features(monkeypatch):
+    import pandas as pd
+    from backtesting.historical_constituents import NIFTY50_CONSTITUENT_WINDOWS
+    from intelligence.swing_alpha import build_swing_panel
+    hist = _make_synthetic_daily_universe(260)
+    monkeypatch.setitem(NIFTY50_CONSTITUENT_WINDOWS, "TCS", ("2099-01-01", None))
+    before = build_swing_panel(hist, include_targets=False, pit_filter=True)
+    del hist["TCS"]
+    after = build_swing_panel(hist, include_targets=False, pit_filter=True)
+    assert not before.empty
+    pd.testing.assert_frame_equal(before.reset_index(drop=True), after.reset_index(drop=True))
 
 
 @pytest.mark.asyncio
@@ -196,6 +224,12 @@ async def test_swing_signals_and_paper_scan_endpoints(monkeypatch, client) -> No
     assert sig_resp.status_code == 200
     assert sig_resp.json()["recommendations"][0]["symbol"] == "INFY"
 
+    async def fake_quote(sym):
+        from datetime import datetime, timezone
+        return {"symbol": sym, "ltp": 1500.0, "timestamp": datetime.now(timezone.utc).isoformat(),
+                "best_bid": 1499.9, "best_ask": 1500.1, "bid_qty": 50, "ask_qty": 50}
+
+    monkeypatch.setattr("services.providers.upstox_market_data.get_live_quote", fake_quote)
     scan_resp = await client.post("/api/v1/bot/swing/paper-scan?execute=true")
     assert scan_resp.status_code == 200
     scan_body = scan_resp.json()
@@ -224,6 +258,7 @@ async def test_live_broker_supports_cnc_delivery_product(monkeypatch) -> None:
 
     monkeypatch.setenv("UPSTOX_ACCESS_TOKEN", "dummy-rest-token")
     safe_cfg = SimpleNamespace(live_trading_enabled=True, emergency_kill_switch_active=False)
+    monkeypatch.setattr("intelligence.readiness.get_readiness_snapshot", lambda: {"live_capital_ready": True})
     monkeypatch.setattr(lb_mod, "get_settings", lambda: safe_cfg)
     monkeypatch.setattr(lb_mod, "settings", safe_cfg)
     monkeypatch.setattr(lb_mod.httpx, "AsyncClient", _Client)

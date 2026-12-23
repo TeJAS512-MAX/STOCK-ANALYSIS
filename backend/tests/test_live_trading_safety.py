@@ -301,6 +301,7 @@ async def test_live_broker_uses_httpx_rest_endpoints(monkeypatch) -> None:
 
     monkeypatch.setenv("UPSTOX_ACCESS_TOKEN", "dummy-rest-token")
     safe_live_cfg = SimpleNamespace(live_trading_enabled=True, emergency_kill_switch_active=False)
+    monkeypatch.setattr("intelligence.readiness.get_readiness_snapshot", lambda: {"live_capital_ready": True})
     monkeypatch.setattr(lb_mod, "get_settings", lambda: safe_live_cfg)
     monkeypatch.setattr(lb_mod, "settings", safe_live_cfg)
     monkeypatch.setattr(lb_mod.httpx, "AsyncClient", _FakeAsyncClient)
@@ -368,6 +369,7 @@ async def test_live_broker_missing_order_id_is_unknown_not_fabricated(monkeypatc
 
     monkeypatch.setenv("UPSTOX_ACCESS_TOKEN", "dummy-rest-token")
     safe_live_cfg = SimpleNamespace(live_trading_enabled=True, emergency_kill_switch_active=False)
+    monkeypatch.setattr("intelligence.readiness.get_readiness_snapshot", lambda: {"live_capital_ready": True})
     monkeypatch.setattr(lb_mod, "get_settings", lambda: safe_live_cfg)
     monkeypatch.setattr(lb_mod, "settings", safe_live_cfg)
     monkeypatch.setattr(lb_mod.httpx, "AsyncClient", _AsyncClient)

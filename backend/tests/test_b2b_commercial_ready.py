@@ -66,9 +66,9 @@ def test_symbol_sectors_covers_all_instrument_keys():
 
 # ── 2. Swing AI Schema & Feature Columns ─────────────────────────────────────
 
-def test_swing_schema_version_is_7():
+def test_swing_schema_version_is_8():
     from intelligence.swing_alpha import SWING_SCHEMA_VERSION
-    assert SWING_SCHEMA_VERSION == 7, f"Expected SWING_SCHEMA_VERSION=7, got {SWING_SCHEMA_VERSION}"
+    assert SWING_SCHEMA_VERSION == 8, f"Expected SWING_SCHEMA_VERSION=8, got {SWING_SCHEMA_VERSION}"
 
 
 def test_swing_feature_columns_no_collinear_excess():
@@ -295,6 +295,7 @@ def test_b2b_auth_enforced_when_enabled():
     mock_settings = MagicMock()
     mock_settings.api_auth_enabled = True
     mock_settings.is_production = False
+    mock_settings.live_trading_enabled = False
     mock_settings.b2b_api_keys = "vkey_001:viewer,tkey_001:trader,akey_001:admin"
     mock_settings.jwt_access_token_expire_minutes = 30
 
@@ -482,7 +483,8 @@ def test_swing_includes_sparkline_15d_and_manual_paper_order_roundtrip(open_clie
     assert len(swing_large["all_ranked"]) > 0
 
     async def fake_quote(sym: str):
-        return {"symbol": sym, "ltp": 500.0, "close": 500.0}
+        return {"symbol": sym, "ltp": 500.0, "close": 500.0, "timestamp": datetime.now(timezone.utc).isoformat(),
+                "best_bid": 499.9, "best_ask": 500.1, "bid_qty": 50, "ask_qty": 50}
 
     from services.providers import upstox_market_data
     from trading import bot_engine
@@ -514,6 +516,7 @@ def test_auto_mode_cycle_allocates_protects_and_exits_swing_positions(open_clien
         return {
             "symbol": sym,
             "ltp": 1000.0,
+            "best_bid": 999.9, "best_ask": 1000.1, "bid_qty": 10, "ask_qty": 10,
             "close": 1000.0,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
@@ -572,6 +575,7 @@ def test_auto_mode_cycle_allocates_protects_and_exits_swing_positions(open_clien
         return {
             "symbol": sym,
             "ltp": 980.0,
+            "best_bid": 979.9, "best_ask": 980.1, "bid_qty": 10, "ask_qty": 10,
             "close": 980.0,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
@@ -595,6 +599,16 @@ def test_auto_mode_cycle_allocates_protects_and_exits_swing_positions(open_clien
 
     monkeypatch.setattr(upstox_market_data, "get_live_quote", crash_quote)
     monkeypatch.setattr(bot_engine, "get_live_quote", crash_quote)
+    no_book = open_client.post("/api/v1/bot/run-cycle", json={"auto_strategy": "swing_cnc"})
+    assert no_book.json()["swing_summary"]["exited"] == []
+    assert no_book.json()["swing_summary"]["skipped_reason"] == "unverified_exit_quote"
+
+    async def confirmed_crash(sym):
+        q = await crash_quote(sym)
+        return {**q, "best_bid": q["ltp"] - 0.1, "best_ask": q["ltp"] + 0.1, "bid_qty": 10, "ask_qty": 10}
+
+    monkeypatch.setattr(upstox_market_data, "get_live_quote", confirmed_crash)
+    monkeypatch.setattr(bot_engine, "get_live_quote", confirmed_crash)
     cycle3 = open_client.post("/api/v1/bot/run-cycle", json={"auto_strategy": "swing_cnc"})
     assert cycle3.status_code == 200
     exited_syms = [e["symbol"] for e in cycle3.json()["swing_summary"]["exited"]]
@@ -715,7 +729,7 @@ async def test_swing_cycle_skips_gapped_and_vetoed_candidates_and_backfills(monk
     ranked_recs = [
         {"symbol": "INFY", "rank": 1, "sector": "IT", "direction": "LONG", "core_eligible": True, "last_close": 1000.0, "suggested_budget_inr": 3000.0, "predicted_15d_net_pct": 2.1, "sma200_dist_pct": 1.5, "sharpe_20": 0.9, "rsi14": 55.0},
         {"symbol": "TCS", "rank": 2, "sector": "IT", "direction": "LONG", "core_eligible": True, "last_close": 1000.0, "suggested_budget_inr": 3000.0, "predicted_15d_net_pct": 1.9, "sma200_dist_pct": 1.2, "sharpe_20": 0.8, "rsi14": 53.0},
-        {"symbol": "RELIANCE", "rank": 6, "sector": "ENERGY_POWER", "direction": "LONG", "core_eligible": True, "last_close": 1000.0, "suggested_budget_inr": 3000.0, "predicted_15d_net_pct": 1.2, "sma200_dist_pct": 1.0, "sharpe_20": 0.6, "rsi14": 50.0},
+        {"symbol": "RELIANCE", "rank": 6, "sector": "ENERGY_POWER", "direction": "LONG", "core_eligible": True, "last_close": 1000.0, "suggested_budget_inr": 3000.0, "predicted_15d_net_pct": 3.0, "sma200_dist_pct": 1.0, "sharpe_20": 0.6, "rsi14": 50.0},
     ]
     score_calls = []
 
@@ -728,7 +742,7 @@ async def test_swing_cycle_skips_gapped_and_vetoed_candidates_and_backfills(monk
     async def fake_quote(sym: str):
         # INFY gapped +3.0% (must skip), RELIANCE flat 0% (must fill slot)
         ltp = 1030.0 if sym == "INFY" else 1000.0
-        return {"symbol": sym, "ltp": ltp, "close": ltp, "timestamp": datetime.now(timezone.utc).isoformat()}
+        return {"symbol": sym, "ltp": ltp, "close": ltp, "best_bid": ltp - 0.1, "best_ask": ltp + 0.1, "bid_qty": 10, "ask_qty": 10, "timestamp": datetime.now(timezone.utc).isoformat()}
 
     monkeypatch.setattr(bot_engine, "get_live_quote", fake_quote)
 

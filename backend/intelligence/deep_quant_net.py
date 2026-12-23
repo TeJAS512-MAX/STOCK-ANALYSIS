@@ -189,7 +189,7 @@ def build_swing_sequence_dataset(
         win = sliding_window_view(arr, (seq_len, len(SEQ_FEATURE_COLS)))[:, 0, :, :]  # [M, seq_len, C]
         seqs.append(np.ascontiguousarray(win, dtype=np.float32))
         tail_df = grp_clean.iloc[seq_len - 1 :].reset_index(drop=True)
-        extra_meta = [c for c in ("open", "high", "low", "addv_20_inr", "rsi14", "sma20_dist") if c in tail_df.columns]
+        extra_meta = [c for c in ("label_end", "open", "high", "low", "addv_20_inr", "rsi14", "sma20_dist") if c in tail_df.columns]
         meta_cols = [
             "dt", "symbol", "sector", "close", "vol_20", "mkt_above_sma200", "mkt_vol_20",
             *extra_meta,
@@ -338,7 +338,7 @@ def train_and_evaluate_deep_swing_net(
     if apply_pit:
         historical_data, _ = fetch_missing_pit_constituents(historical_data, allow_network=False)
 
-    panel = build_swing_panel(historical_data, include_targets=True)
+    panel = build_swing_panel(historical_data, include_targets=True, pit_filter=apply_pit)
     if apply_pit and not panel.empty:
         panel = panel.loc[[is_pit_constituent(s, d) for s, d in zip(panel["symbol"], panel["dt"])]].copy()
 
@@ -373,8 +373,8 @@ def train_and_evaluate_deep_swing_net(
     fit_cutoff_idx = max(0, all_dates.index(cal_start) - SWING_PURGE_SESSIONS)
     fit_cutoff = all_dates[fit_cutoff_idx]
 
-    fit_mask = (meta["dt"] <= fit_cutoff).to_numpy()
-    cal_mask = ((meta["dt"] >= cal_start) & (meta["dt"] <= train_cutoff)).to_numpy()
+    fit_mask = ((meta["dt"] <= fit_cutoff) & (meta["label_end"] < cal_start)).to_numpy()
+    cal_mask = ((meta["dt"] >= cal_start) & (meta["dt"] <= train_cutoff) & (meta["label_end"] < holdout_start)).to_numpy()
     ho_mask = (meta["dt"] >= holdout_start).to_numpy()
 
     y_excess_all = (
@@ -439,7 +439,7 @@ def train_and_evaluate_deep_swing_net(
     ridge_vs_deep: dict[str, Any] = {}
     try:
         panel_clean = panel.dropna(subset=[*SWING_FEATURE_COLUMNS, "fwd_15d"]).copy()
-        r_tr = panel_clean[panel_clean["dt"] <= train_cutoff]
+        r_tr = panel_clean[(panel_clean["dt"] <= train_cutoff) & (panel_clean["label_end"] < holdout_start)]
         r_te = panel_clean[panel_clean["dt"] >= holdout_start].copy()
         if len(r_tr) >= 100 and not r_te.empty:
             r_mdl = _fit_swing_model(r_tr, "fwd_15d", SWING_RIDGE_ALPHA, ensemble=False, model_family="default")
@@ -474,7 +474,7 @@ def train_and_evaluate_deep_swing_net(
     # Fit production PyTorch artifact across full non-overlapping history reserving recent 180 sessions for fresh Conformal calibration
     prod_cal_dates = all_dates[-180:]
     prod_fit_cutoff = all_dates[max(0, all_dates.index(prod_cal_dates[0]) - SWING_PURGE_SESSIONS)]
-    prod_fit_mask = (meta["dt"] <= prod_fit_cutoff).to_numpy()
+    prod_fit_mask = ((meta["dt"] <= prod_fit_cutoff) & (meta["label_end"] < prod_cal_dates[0])).to_numpy()
     prod_cal_mask = (meta["dt"] >= prod_cal_dates[0]).to_numpy()
     prod_model, prod_mean, prod_std, prod_info = _fit_deep_model_on_slice(
         X_seq[prod_fit_mask],
@@ -592,7 +592,9 @@ def predict_deep_swing_for_universe(historical_data: dict[str, list[dict[str, An
         if "ETERNAL" in historical_data and "ZOMATO" in historical_data:
             historical_data = {k: v for k, v in historical_data.items() if k != "ZOMATO"}
 
-        panel = build_swing_panel(historical_data, include_targets=False)
+        from backtesting.historical_constituents import NIFTY50_CONSTITUENT_WINDOWS
+        apply_pit = len(set(historical_data) & set(NIFTY50_CONSTITUENT_WINDOWS)) >= 15
+        panel = build_swing_panel(historical_data, include_targets=False, pit_filter=apply_pit)
         latest_seqs: list[np.ndarray] = []
         syms: list[str] = []
         for sym, grp in panel.sort_values(["symbol", "dt"]).groupby("symbol", sort=True):

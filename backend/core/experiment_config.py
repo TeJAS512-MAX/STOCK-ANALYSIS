@@ -21,14 +21,14 @@ EXPERIMENT_LOG_PATH = DATA_DIR / "experiments_log.jsonl"
 class SwingExperimentConfig:
     """Single versioned config controlling research training, labels, risk, and execution."""
 
-    schema_version: int = 7
+    schema_version: int = 8
     horizon_sessions: int = 15
     rebalance_step: int = 5
     max_positions: int = 10
     max_per_sector: int = 3
     max_position_pct: float = 12.0
     total_allocation_pct: float = 50.0
-    production_allocation_pct: float = 75.0
+    production_allocation_pct: float = 50.0
     ridge_alpha_default: float = 500.0
     entry_edge_buffer_pct: float = 0.25
     turnover_hysteresis_pct: float = 0.75

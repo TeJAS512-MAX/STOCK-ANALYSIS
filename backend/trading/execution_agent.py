@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 import logging
+import math
 import os
 from typing import Any, Dict, List, Optional
 import uuid
@@ -97,7 +98,7 @@ class ExecutionAgent:
 
     @staticmethod
     def plan_vwap_slices(quantity: float, *, max_chunk: int = 500) -> list[int]:
-        qty_i = int(round(float(quantity)))
+        qty_i = ExecutionAgent._int_qty(quantity)
         if qty_i <= 0:
             return []
         if qty_i <= max_chunk:
@@ -122,8 +123,11 @@ class ExecutionAgent:
     @staticmethod
     def _int_qty(value: Any, default: int = 0) -> int:
         try:
-            return max(0, int(float(value)))
-        except (TypeError, ValueError):
+            number = float(value)
+            if isinstance(value, bool) or not number.is_integer() or number < 0:
+                return default
+            return int(number)
+        except (TypeError, ValueError, OverflowError):
             return default
 
     async def _resolve_child(self, acknowledgement: Dict[str, Any], requested_qty: int, requested_price: float) -> Dict[str, Any]:
@@ -134,7 +138,7 @@ class ExecutionAgent:
         latest: Dict[str, Any] = dict(acknowledgement)
         acknowledged_fill = self._int_qty(
             acknowledgement.get("filled_qty", acknowledgement.get("filled_quantity")),
-            requested_qty if initial_status == "FILLED" else 0,
+            requested_qty if initial_status == "FILLED" and getattr(self.broker, "is_paper", False) else 0,
         )
         ack_price = float(
             acknowledgement.get("avg_fill_price")
@@ -171,9 +175,6 @@ class ExecutionAgent:
             latest.get("filled_quantity", latest.get("filled_qty")),
             acknowledged_fill,
         )
-        if status == "FILLED" and observed_fill <= 0:
-            observed_fill = requested_qty
-        observed_fill = min(requested_qty, observed_fill)
         avg_price = float(
             latest.get("average_price")
             or latest.get("avg_fill_price")
@@ -202,10 +203,12 @@ class ExecutionAgent:
             if cancel_error:
                 latest["cancel_error"] = cancel_error
 
-            observed_fill = min(
-                requested_qty,
-                self._int_qty(latest.get("filled_quantity", latest.get("filled_qty")), observed_fill),
-            )
+            next_qty = self._int_qty(latest.get("filled_quantity", latest.get("filled_qty")), observed_fill)
+            if next_qty < observed_fill:
+                status = "PENDING"
+                latest = {"average_price": avg_price, "reason": "Broker cumulative quantity regressed"}
+            else:
+                observed_fill = next_qty
             avg_price = float(
                 latest.get("average_price")
                 or latest.get("avg_fill_price")
@@ -215,7 +218,12 @@ class ExecutionAgent:
 
         # Without an average execution price a positive quantity cannot safely
         # be booked or valued. Preserve the unresolved broker ID for reconciliation.
-        price_verified = observed_fill == 0 or avg_price > 0
+        if observed_fill > requested_qty or (status == "FILLED" and observed_fill != requested_qty):
+            status = "PENDING"
+            latest["reason"] = "Inconsistent broker fill quantity"
+            if observed_fill > requested_qty:
+                observed_fill = 0
+        price_verified = observed_fill == 0 or (math.isfinite(avg_price) and avg_price > 0)
         lifecycle = status
         if not price_verified:
             lifecycle = "PENDING"
@@ -266,7 +274,7 @@ class ExecutionAgent:
         dir_u = str(side).strip().upper()
         slices = self.plan_vwap_slices(qty)
         is_live_broker = not bool(getattr(self.broker, "is_paper", False))
-        if is_live_broker and self._persistent_state_enabled():
+        if slices and is_live_broker and self._persistent_state_enabled():
             cash_ledger = self._get_state_store().get_cash_ledger()
             if not cash_ledger.get("initialized"):
                 rec = {
@@ -286,8 +294,8 @@ class ExecutionAgent:
         if not slices:
             rec = {
                 "execution_id": parent_id, "symbol": sym_u, "side": dir_u,
-                "requested_qty": qty, "filled_qty": 0, "status": "REJECTED",
-                "reason": "Quantity must be positive", "child_orders": [],
+                "requested_qty": 0, "filled_qty": 0, "status": "REJECTED",
+                "reason": "Quantity must be a positive whole number", "child_orders": [],
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             }
             self.orders[parent_id] = rec
@@ -440,48 +448,51 @@ class ExecutionAgent:
                     continue
                 broker_status = str(status_payload.get("status") or "UNKNOWN")
                 status = self._status_class(broker_status)
-                fill_qty = min(
-                    int(child.get("requested_qty") or 0),
-                    self._int_qty(status_payload.get("filled_quantity", status_payload.get("filled_qty"))),
-                )
-                avg_price = float(
-                    status_payload.get("average_price")
-                    or status_payload.get("avg_fill_price")
-                    or 0.0
-                )
+                fill_qty = self._int_qty(status_payload.get("filled_quantity", status_payload.get("filled_qty")))
+                requested = int(child.get("requested_qty") or 0)
+                try:
+                    avg_price = float(status_payload.get("average_price") or status_payload.get("avg_fill_price") or 0.0)
+                except (TypeError, ValueError):
+                    avg_price = 0.0
+                if (fill_qty < int(child.get("filled_qty") or 0) or fill_qty > requested
+                        or (status == "FILLED" and fill_qty != requested)
+                        or (fill_qty and (not math.isfinite(avg_price) or avg_price <= 0))):
+                    child["reason"] = "Inconsistent cumulative fill, retaining prior evidence"
+                    changed = True
+                    continue
+                for field in ("commission", "dp_charge"):
+                    if status_payload.get(field) is not None:
+                        child[field] = status_payload[field]
                 child.update({
                     "broker_status": broker_status,
                     "filled_qty": fill_qty,
                     "avg_fill_price": round(avg_price, 4),
                     "reason": status_payload.get("reason") or status_payload.get("status_message") or child.get("reason"),
                 })
-                if status in {"FILLED", "REJECTED", "CANCELLED"}:
-                    if fill_qty > 0 and avg_price <= 0:
-                        child["reason"] = "Broker reports filled quantity without an average price; manual review required"
-                    else:
-                        child["status"] = "PARTIAL" if fill_qty > 0 and status != "FILLED" else status
-                        child["terminal"] = True
+                if status in {"FILLED", "REJECTED", "CANCELLED"} or fill_qty > 0:
+                    child["status"] = "PARTIAL" if fill_qty > 0 and status != "FILLED" else status
+                    child["terminal"] = status in {"FILLED", "CANCELLED", "REJECTED"}
+                    try:
+                        self._persist_cash_fill(execution, child)
+                    except Exception as exc:
+                        child["cash_ledger_error"] = str(exc)
+                        execution["cash_ledger_error"] = str(exc)
+                        execution["reason"] = "Recovered fill could not be durably booked; live trading halted"
                         try:
-                            self._persist_cash_fill(execution, child)
-                        except Exception as exc:
-                            child["cash_ledger_error"] = str(exc)
-                            execution["cash_ledger_error"] = str(exc)
-                            execution["reason"] = "Recovered fill could not be durably booked; live trading halted"
-                            try:
-                                self._get_state_store().set_kill_switch(
-                                    True,
-                                    reason="Recovered live fill could not be written to the cash ledger: " + str(exc),
-                                    changed_by="execution_agent_recovery",
-                                )
-                            except Exception:
-                                logger.critical("Could not persist emergency kill switch after recovered cash-ledger failure")
-                            try:
-                                from core.config import get_settings
+                            self._get_state_store().set_kill_switch(
+                                True,
+                                reason="Recovered live fill could not be written to the cash ledger: " + str(exc),
+                                changed_by="execution_agent_recovery",
+                            )
+                        except Exception:
+                            logger.critical("Could not persist emergency kill switch after recovered cash-ledger failure")
+                        try:
+                            from core.config import get_settings
 
-                                object.__setattr__(get_settings(), "emergency_kill_switch_active", True)
-                            except Exception:
-                                logger.critical("Could not activate in-process kill switch after recovered ledger failure")
-                        resolved += 1
+                            object.__setattr__(get_settings(), "emergency_kill_switch_active", True)
+                        except Exception:
+                            logger.critical("Could not activate in-process kill switch after recovered ledger failure")
+                    resolved += int(child["terminal"])
                 changed = True
 
             if changed:

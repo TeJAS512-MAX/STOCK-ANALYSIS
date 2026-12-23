@@ -179,44 +179,8 @@ async def refresh_daily_cache_from_upstox_to(
                 cache[sym] = merge_candle_series([], full_bars)
                 updated_symbols += 1
 
+    # Never synthesize a daily close from a partial intraday series.
     intraday_today_merged = 0
-    if "PYTEST_CURRENT_TEST" not in os.environ:
-        try:
-            from zoneinfo import ZoneInfo
-            from services.providers.upstox_market_data import get_intraday_candles
-
-            today_ist = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
-            need_today = [
-                sym for sym in targets
-                if cache.get(sym) and str(cache[sym][-1].get("timestamp", ""))[:10] < today_ist
-            ]
-            if need_today:
-                async def _fetch_today_bar(sym: str) -> tuple[str, dict[str, Any] | None]:
-                    async with sem:
-                        try:
-                            bars_30m = await get_intraday_candles(sym, interval="30m")
-                            today_bars = [b for b in bars_30m if str(b.get("timestamp", ""))[:10] == today_ist]
-                            if not today_bars:
-                                return sym, None
-                            return sym, {
-                                "timestamp": f"{today_ist}T00:00:00+05:30",
-                                "open": float(today_bars[0]["open"]),
-                                "high": max(float(b["high"]) for b in today_bars),
-                                "low": min(float(b["low"]) for b in today_bars),
-                                "close": float(today_bars[-1]["close"]),
-                                "volume": sum(int(b.get("volume", 0)) for b in today_bars),
-                            }
-                        except Exception:
-                            return sym, None
-
-                intra_bars = await asyncio.gather(*[_fetch_today_bar(s) for s in need_today])
-                for sym, daily_bar in intra_bars:
-                    if daily_bar is not None:
-                        cache[sym] = merge_candle_series(cache.get(sym, []), [daily_bar])
-                        intraday_today_merged += 1
-                        updated_symbols += 1
-        except Exception:
-            pass
 
     if updated_symbols > 0:
         tmp = daily_cache_path.with_suffix(".json.tmp")

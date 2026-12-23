@@ -67,6 +67,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 from intelligence.deep_quant_net import predict_deep_swing_for_universe
 
                 live_feed.connect()
+                if settings.live_trading_enabled:
+                    # A market data warmup must never create or resume an execution account.
+                    return
                 if engine.broker is None:
                     engine.broker = PaperBroker(
                         initial_capital=settings.paper_trading_initial_capital,
@@ -133,7 +136,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                             except Exception:
                                 pass
                         if last_date != today_tag:
-                            await run_nightly_meta_check(trigger_retrain_if_needed=True, days_back=30)
+                            await run_nightly_meta_check(trigger_retrain_if_needed=False, days_back=30)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
@@ -224,7 +227,9 @@ app.include_router(agents_route.router, prefix="/api/v1/agents", tags=["AI Agent
 
 # SME Finance module — conditionally included based on feature flag
 from core.config import get_settings as _get_settings
-if _get_settings().feature_sme_finance:
+# This module still shares a single demo profile. Keep it off protected deployments.
+if (_get_settings().feature_sme_finance and _get_settings().app_env == "development"
+        and not _get_settings().api_auth_enabled and not _get_settings().live_trading_enabled):
     app.include_router(finance.router, prefix="/api/v1/finance", tags=["SME Finance"])
 
 
@@ -270,7 +275,7 @@ async def live_telemetry_websocket(websocket: WebSocket):
     """Push real-time ticks, portfolio equity/P&L, and bot telemetry over WebSocket."""
     import asyncio
 
-    if settings.api_auth_enabled or settings.is_production:
+    if settings.api_auth_enabled or settings.is_production or settings.live_trading_enabled:
         from api.deps import _parse_b2b_keys, _verify_api_key
         from core.security import decode_token, has_permission
 

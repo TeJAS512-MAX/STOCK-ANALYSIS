@@ -349,6 +349,10 @@ class OnlineLearner:
             "block_reentry": False,
         }
 
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
     def get_ensemble_weights(self) -> tuple[float, float]:
         with self._lock:
             w = self._state.get("adaptive_weights") or {}

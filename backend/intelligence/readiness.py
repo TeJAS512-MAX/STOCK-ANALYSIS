@@ -45,6 +45,26 @@ def _jwt_expiry_status(token: str | None) -> dict[str, Any]:
         return {"present": True, "expired": False, "expires_at": None}
 
 
+def matching_stress_evidence(swing: dict, stress: dict, *, now: datetime | None = None) -> bool:
+    """A passing stress result applies only to the exact current research run."""
+    if not isinstance(stress, dict) or stress.get("stress_gate_passed") is not True:
+        return False
+    for field in ("run_id", "model_sha256", "data_through"):
+        if not swing.get(field) or swing[field] != stress.get(field):
+            return False
+    for name in ("full_oos_1y_stress", "blind_holdout_1y_stress"):
+        item = stress.get(name)
+        if not isinstance(item, dict) or item.get("stress_gate_passed") is not True:
+            return False
+    try:
+        generated = datetime.fromisoformat(swing["generated_at"])
+        stressed = datetime.fromisoformat(stress["generated_at"])
+        current = now or datetime.now(timezone.utc)
+        return generated <= stressed <= current and (current - generated).days < 7
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return False
+
+
 def evaluate_system_readiness(
     historical_data: dict[str, list[dict[str, Any]]] | None = None,
     save_report: bool = True,
@@ -82,7 +102,7 @@ def evaluate_system_readiness(
     swing_ho_ic = float((swing_status.get("blind_holdout") or {}).get("mean_daily_spearman_ic") or 0.0)
     deep_ho_ic = float((deep_status.get("blind_holdout") or {}).get("mean_daily_spearman_ic") or 0.0)
     deep_adds_oos_value = bool(deep_quant_ready and deep_ho_ic > swing_ho_ic)
-    stress_passed = isinstance(stress_status, dict) and stress_status.get("stress_gate_passed") is True
+    stress_passed = matching_stress_evidence(swing_status, stress_status)
     dsr_val = (swing_status.get("summary") or {}).get("deflated_sharpe_ratio")
     dsr_prob = (swing_status.get("summary") or {}).get("dsr_probability")
     try:
@@ -92,7 +112,7 @@ def evaluate_system_readiness(
             math.isfinite(dsr_score)
             and math.isfinite(dsr_probability)
             and dsr_score >= 0.0
-            and dsr_probability >= 0.50
+            and 0.50 <= dsr_probability <= 1.0
         )
     except (TypeError, ValueError):
         # Missing or malformed performance evidence must never count as a pass.
@@ -110,8 +130,8 @@ def evaluate_system_readiness(
         "emergency_kill_switch_clear": not settings.emergency_kill_switch_active and not persisted_kill_switch_active,
         "live_kill_rule_clear": live_kill_clear,
         "live_broker_transport_ready": live_transport_ready,
-        "analytics_token_valid": bool(analytics_tok["present"] and not analytics_tok["expired"]),
-        "trading_access_token_valid": bool(access_tok["present"] and not access_tok["expired"]),
+        "analytics_token_valid": bool(analytics_tok["expires_at"] and not analytics_tok["expired"]),
+        "trading_access_token_valid": bool(access_tok["expires_at"] and not access_tok["expired"]),
         "swing_15d_oos_validated": swing_oos_ready,
         "deep_quant_blind_holdout_validated": deep_quant_ready,
         "deep_quant_adds_oos_value": deep_adds_oos_value,
@@ -123,6 +143,7 @@ def evaluate_system_readiness(
         checks["emergency_kill_switch_clear"]
         and checks["live_kill_rule_clear"]
         and swing_oos_ready
+        and dsr_passed
         and stress_passed
     )
     recommended_strategy = "swing_15d_cnc_delivery" if paper_ready else "paper_only"

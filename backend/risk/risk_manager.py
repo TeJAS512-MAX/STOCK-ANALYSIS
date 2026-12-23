@@ -24,6 +24,7 @@ If any check fails:
 from __future__ import annotations
 
 import time
+import math
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -101,6 +102,7 @@ class RiskManager:
         self,
         current_equity: float,
         *,
+        paper: bool = False,
         clock_now: Optional[float] = None,
     ) -> Tuple[bool, float]:
         """Trigger emergency kill switch when trailing 1-minute equity drop exceeds limit."""
@@ -115,6 +117,11 @@ class RiskManager:
         drop_pct = ((peak_eq - eq) / peak_eq) * 100.0
         rapid_limit = self._num_setting("rapid_1m_drawdown_pct", 1.0)
         if drop_pct > rapid_limit:
+            if paper:
+                # A simulated loss must halt this simulation, never lock a real account.
+                self.kill_rule_triggered = True
+                self.kill_rule_reason = f"Paper drawdown {drop_pct:.2f}% exceeded {rapid_limit:.2f}%"
+                return True, round(drop_pct, 4)
             self.trigger_emergency_kill_switch(
                 f"Rapid 1-minute equity drop {drop_pct:.2f}% exceeded {rapid_limit:.2f}% limit",
                 triggered_by="risk_manager_1m_monitor",
@@ -159,6 +166,12 @@ class RiskManager:
         if settings.emergency_kill_switch_active or emergency_kill_switch_is_active():
             audit("RISK_KILL_SWITCH_BLOCKED", ticker=ticker)
             raise EmergencyKillSwitchActiveError()
+
+        numbers = (quantity, price, portfolio_equity, portfolio_cash, portfolio_drawdown,
+                   sector_current_pct, daily_realised_loss_pct, price_age_seconds)
+        if (not all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in numbers)
+                or min(quantity, price, portfolio_equity) <= 0 or min(portfolio_cash, price_age_seconds) < 0):
+            return RiskDecision(False, ["INVALID_RISK_INPUT"], metrics)
 
         # ── CHECK 1b: Automated Live Kill Rule Halt ──────
         if not is_exit and self.kill_rule_triggered:

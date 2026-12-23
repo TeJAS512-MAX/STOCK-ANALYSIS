@@ -63,7 +63,7 @@ def _summarize_swing_report(report: dict[str, Any]) -> dict[str, Any]:
     summary = report.get("summary") or {}
     blind = report.get("blind_holdout") or {}
     return {
-        "swing_oos_ready": bool(report.get("swing_oos_ready")),
+        "swing_oos_ready": report.get("swing_oos_ready") is True,
         "holdout_policy": report.get("holdout_policy"),
         "data_through": report.get("data_through"),
         "symbols_count": report.get("symbols_count"),
@@ -124,7 +124,8 @@ async def run_live_training_pipeline(
     from intelligence.swing_alpha import (
         DAILY_CACHE_PATH,
         SWING_HOLDOUT_SESSIONS,
-        SWING_PRODUCTION_ALLOCATION_PCT,
+        SWING_TOTAL_ALLOCATION_PCT,
+        DEFAULT_SWING_CFG,
         SWING_RIDGE_ALPHA,
         refresh_daily_cache_from_upstox,
         score_latest_swing_universe,
@@ -171,10 +172,11 @@ async def run_live_training_pipeline(
                 target_mode="absolute_return",
                 ridge_alpha=None,
                 ensemble=True,
-                regime_throttling=True,
-                inverse_volatility=True,
+                regime_throttling=DEFAULT_SWING_CFG.regime_throttling,
+                inverse_volatility=DEFAULT_SWING_CFG.sizing_mode != "equal",
+                sizing_mode=DEFAULT_SWING_CFG.sizing_mode,
                 model_family="gpu_ensemble",
-                total_allocation_pct=SWING_PRODUCTION_ALLOCATION_PCT,
+                total_allocation_pct=SWING_TOTAL_ALLOCATION_PCT,
                 auto_tune=True,
             )
             swing_summary = _summarize_swing_report(swing_report)
@@ -188,7 +190,7 @@ async def run_live_training_pipeline(
                 holdout_sessions=250,
                 epochs=max(1, int(epochs)),
                 save_artifacts=True,
-                total_allocation_pct=SWING_PRODUCTION_ALLOCATION_PCT,
+                total_allocation_pct=SWING_TOTAL_ALLOCATION_PCT,
             )
             deep_summary = _summarize_deep_report(deep_report)
 
@@ -226,7 +228,7 @@ async def run_live_training_pipeline(
                 factors_sync = {"error": str(exc)}
 
         cc_status: dict[str, Any] | None = None
-        if include_swing and swing_summary is not None:
+        if include_swing and swing_summary and swing_summary.get("swing_oos_ready") is True:
             try:
                 from intelligence.champion_challenger import register_candidate_model
                 from intelligence.swing_alpha import SWING_MODEL_PATH
@@ -248,7 +250,6 @@ async def run_live_training_pipeline(
 
                 monte_carlo_summary = await asyncio.to_thread(
                     evaluate_live_swing_stress,
-                    historical_data=historical_data,
                     n_simulations=10_000,
                     save_report=True,
                 )
@@ -373,9 +374,11 @@ async def run_live_paper_trading_step(
     from trading.bot_engine import engine
 
     settings = get_settings()
+    if settings.live_trading_enabled:
+        return {"status": "blocked", "reason": "SAFE_PAPER_ONLY", "live_trading_enabled": True}
     broker = await engine._ensure_broker()
 
-    if not getattr(broker, "is_paper", True):
+    if getattr(broker, "is_paper", None) is not True:
         return {
             "status": "blocked",
             "reason": "SAFE_PAPER_ONLY: autonomous AI cycle via chat/train pipeline only executes on PaperBroker.",

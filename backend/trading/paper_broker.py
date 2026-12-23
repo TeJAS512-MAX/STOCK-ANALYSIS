@@ -157,6 +157,7 @@ class PaperBroker(BrokerProvider):
     ) -> None:
         self._cash = initial_capital or settings.paper_trading_initial_capital
         self._initial_capital = self._cash
+        self._peak_equity = self._initial_capital
         self.market_mode = market_mode
         self._positions: Dict[str, Dict[str, Any]] = {}   # ticker → position
         self._orders: Dict[str, Dict[str, Any]] = {}       # order_id → order
@@ -178,6 +179,7 @@ class PaperBroker(BrokerProvider):
             raw = json.loads(self._state_path.read_text(encoding="utf-8"))
             self._cash = float(raw.get("cash", self._cash))
             self._initial_capital = float(raw.get("initial_capital", self._initial_capital))
+            self._peak_equity = float(raw.get("peak_equity", self._initial_capital))
             self.market_mode = str(raw.get("market_mode", self.market_mode))
             self._positions = dict(raw.get("positions", {}))
             self._orders = dict(raw.get("orders", {}))
@@ -199,6 +201,7 @@ class PaperBroker(BrokerProvider):
             payload = {
                 "cash": self._cash,
                 "initial_capital": self._initial_capital,
+                "peak_equity": self._peak_equity,
                 "market_mode": self.market_mode,
                 "positions": self._positions,
                 "orders": self._orders,
@@ -244,7 +247,13 @@ class PaperBroker(BrokerProvider):
             if pos.get("last_price")
         )
         total_equity = self._cash + total_market_value
+        if total_equity > self._peak_equity:
+            self._peak_equity = total_equity
+            self._save_state()
+        drawdown = 1 - total_equity / self._peak_equity if self._peak_equity > 0 else 1.0
         return {
+            "drawdown_fraction": drawdown,
+            "drawdown_pct": round(100 * drawdown, 4),
             "cash": round(self._cash, 2),
             "total_equity": round(total_equity, 2),
             "total_market_value": round(total_market_value, 2),
@@ -330,6 +339,8 @@ class PaperBroker(BrokerProvider):
 
         try:
             valid_quantity = not isinstance(quantity, bool) and math.isfinite(quantity) and quantity > 0
+            if self.market_mode == "stocks":
+                valid_quantity = valid_quantity and int(quantity) == quantity
             valid_price = price is not None and not isinstance(price, bool) and math.isfinite(price) and price > 0
         except (TypeError, ValueError, OverflowError):
             valid_quantity = valid_price = False

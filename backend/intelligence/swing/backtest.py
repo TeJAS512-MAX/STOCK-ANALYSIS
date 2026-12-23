@@ -423,11 +423,11 @@ def _simulate_swing_portfolio_chronological(
                 })
             pending_orders = []
 
-        # Lookup today's scores for turnover hysteresis checks
+        # A scheduled close exit may only use scores already known before this bar.
         today_score_map: dict[str, float] = {}
         top_today_score = -999.0
-        if turnover_hysteresis_pct > 0 and dt_val in scored_by_dt:
-            s_tuple = scored_by_dt[dt_val]
+        if turnover_hysteresis_pct > 0 and idx > 0 and dates[idx - 1] in scored_by_dt:
+            s_tuple = scored_by_dt[dates[idx - 1]]
             today_score_map = {str(s): float(p) for s, p in zip(s_tuple[0], s_tuple[1])}
             top_today_score = float(s_tuple[1][0]) if len(s_tuple[1]) else -999.0
 
@@ -448,7 +448,9 @@ def _simulate_swing_portfolio_chronological(
             exit_px: float | None = None
             exit_reason = ""
 
-            if apply_stops:
+            if pos.pop("exit_on_open", False):
+                exit_px, exit_reason = o_px, "NEXT_OPEN_TRAILING_STOP"
+            elif apply_stops:
                 hard_px = pos["entry_px"] * (1.0 - hard_stop_pct / 100.0)
                 lock_px = pos["entry_px"] * (1.0 + trail_lock_pct / 100.0)
                 if o_px <= hard_px:
@@ -464,10 +466,10 @@ def _simulate_swing_portfolio_chronological(
                     if (pos["peak_high"] / pos["entry_px"] - 1.0) * 100.0 >= trail_arm_pct:
                         pos["trail_active"] = True
                         if c_px <= lock_px:
-                            exit_px, exit_reason = c_px, "CLOSE_TRAILING_STOP"
+                            pos["exit_on_open"] = True
 
             if exit_px is None and not is_final_day and held_sessions >= horizon_sessions:
-                if turnover_hysteresis_pct > 0 and sym in today_score_map:
+                if not pos.get("exit_on_open") and turnover_hysteresis_pct > 0 and sym in today_score_map:
                     inc_sc = today_score_map[sym]
                     if inc_sc > 0.5 and inc_sc >= (top_today_score - turnover_hysteresis_pct):
                         pos["entry_idx"] = idx
@@ -628,7 +630,7 @@ def _simulate_swing_portfolio_chronological(
     pretax_profit = net_profit + tax_reserve
     gw = sum(x for x in trade_pnls if x > 0)
     gl = abs(sum(x for x in trade_pnls if x <= 0))
-    pf = round(gw / gl, 2) if gl > 0 else round(gw, 2)
+    pf = round(gw / gl, 2) if gl > 0 else None
     wr = round((sum(1 for x in trade_pnls if x > 0) / len(trade_pnls)) * 100.0, 2) if trade_pnls else 0.0
     eq_arr = np.asarray(daily_close_curve, dtype=float)
     d_rets = (np.diff(eq_arr) / np.maximum(eq_arr[:-1], 1.0)).tolist() if len(eq_arr) >= 2 else []
@@ -737,7 +739,7 @@ def _simulate_swing_partition_all_offsets(
         "min_offset_net_profit": round(float(np.min(off_pnls)), 2) if off_pnls else 0.0,
         "max_offset_net_profit": round(float(np.max(off_pnls)), 2) if off_pnls else 0.0,
         "mean_win_rate_pct": float(primary["win_rate_pct"]),
-        "mean_profit_factor": float(primary["profit_factor"]),
+        "mean_profit_factor": primary["profit_factor"],
         "sharpe_ratio": float(primary["sharpe_ratio"]),
         "sortino_ratio": float(primary["sortino_ratio"]),
         "calmar_ratio": float(primary["calmar_ratio"]),

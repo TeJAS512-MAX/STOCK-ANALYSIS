@@ -530,7 +530,7 @@ async def run_paper_arena_simulation(
     if apply_pit:
         historical_data, _ = fetch_missing_pit_constituents(historical_data, allow_network=False)
 
-    panel_labeled = build_swing_panel(historical_data, include_targets=True)
+    panel_labeled = build_swing_panel(historical_data, include_targets=True, pit_filter=apply_pit)
     if apply_pit and not panel_labeled.empty:
         panel_labeled = panel_labeled.loc[
             [is_pit_constituent(s, d) for s, d in zip(panel_labeled["symbol"], panel_labeled["dt"])]
@@ -559,7 +559,7 @@ async def run_paper_arena_simulation(
         train_cutoff = all_dates[-arena_sessions - SWING_PURGE_SESSIONS]
 
     clean_tr = panel_labeled.dropna(subset=[*SWING_FEATURE_COLUMNS, "fwd_15d"]).copy()
-    clean_tr = clean_tr[clean_tr["dt"] <= train_cutoff].copy()
+    clean_tr = clean_tr[(clean_tr["dt"] <= train_cutoff) & (clean_tr["label_end"] < arena_start)].copy()
     ridge_alpha = 400.0 if ml_mode == "aggressive" else SWING_RIDGE_ALPHA
     causal_swing = await asyncio.to_thread(
         _fit_swing_model, clean_tr, "fwd_15d", ridge_alpha, True, "gpu_ensemble"
@@ -578,8 +578,8 @@ async def run_paper_arena_simulation(
         cal_start = cal_dates[0] if cal_dates else train_cutoff
         fit_cutoff_idx = max(0, all_dates.index(cal_start) - SWING_PURGE_SESSIONS)
         fit_cutoff = all_dates[fit_cutoff_idx]
-        fit_mask = (meta["dt"] <= fit_cutoff).to_numpy()
-        cal_mask = ((meta["dt"] >= cal_start) & (meta["dt"] <= train_cutoff)).to_numpy()
+        fit_mask = ((meta["dt"] <= fit_cutoff) & (meta["label_end"] < cal_start)).to_numpy()
+        cal_mask = ((meta["dt"] >= cal_start) & (meta["dt"] <= train_cutoff) & (meta["label_end"] < arena_start)).to_numpy()
         arena_mask = (meta["dt"] >= arena_start).to_numpy()
         if fit_mask.sum() >= 150 and arena_mask.sum() >= 10:
             y_ex = meta["fwd_15d_excess"].clip(-25.0, 25.0).to_numpy(dtype=np.float32) if "fwd_15d_excess" in meta.columns else y_seq
@@ -619,7 +619,7 @@ async def run_paper_arena_simulation(
     except Exception as exc:
         logger.warning("Causal PyTorch DeepQuant arena fit skipped", error=str(exc))
 
-    panel_full = build_swing_panel(historical_data, include_targets=False)
+    panel_full = build_swing_panel(historical_data, include_targets=False, pit_filter=apply_pit)
     if apply_pit and not panel_full.empty:
         panel_full = panel_full.loc[
             [is_pit_constituent(s, d) for s, d in zip(panel_full["symbol"], panel_full["dt"])]

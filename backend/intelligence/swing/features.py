@@ -93,6 +93,9 @@ def normalize_daily_candles(candles: list[dict[str, Any]]) -> pd.DataFrame:
     for col in ("open", "high", "low", "close", "volume"):
         df[col] = pd.to_numeric(df[col], errors="coerce")
     df = df.dropna(subset=["dt", "open", "high", "low", "close", "volume"])
+    # Provider data can already contain today's still-open daily bar.
+    now = pd.Timestamp.now(tz="Asia/Kolkata")
+    df = df[df["dt"] + pd.Timedelta(hours=15, minutes=30) <= now]
     valid = (df[["open", "high", "low", "close"]] > 0).all(axis=1) & (df["volume"] >= 0)
     return (
         df.loc[valid]
@@ -153,6 +156,7 @@ def build_swing_feature_panel(
     historical_data: dict[str, list[dict[str, Any]]],
     include_targets: bool = True,
     horizon_sessions: int = 15,
+    pit_filter: bool = False,
 ) -> pd.DataFrame:
     """Build causal cross-sectional panel decoupled from trading engine."""
     horizon = max(1, int(horizon_sessions))
@@ -215,6 +219,7 @@ def build_swing_feature_panel(
         df["symbol"] = sym_u
         df["sector"] = SYMBOL_SECTORS.get(sym_u, f"UNMAPPED:{sym_u}")
         if include_targets:
+            df["label_end"] = df["dt"].shift(-horizon)
             entry_open = os_.shift(-1)
             exit_close = cs.shift(-horizon)
             fwd_ret = (exit_close / entry_open - 1.0) * 100.0
@@ -228,6 +233,17 @@ def build_swing_feature_panel(
     if not frames:
         return pd.DataFrame()
     panel = pd.concat(frames, ignore_index=True).sort_values(["dt", "symbol"]).reset_index(drop=True)
+
+    # Keep individual trailing histories intact but never use a future constituent
+    # to normalize today's eligible universe or to calculate its target baseline.
+    removed = 0
+    if pit_filter:
+        from backtesting.historical_constituents import NIFTY50_CONSTITUENT_WINDOWS, is_pit_constituent
+        before = len(panel)
+        mask = [s in NIFTY50_CONSTITUENT_WINDOWS and is_pit_constituent(s, d)
+                for s, d in zip(panel["symbol"], panel["dt"])]
+        panel = panel.loc[mask].copy()
+        removed = before - len(panel)
 
     sec_mean_20 = panel.groupby(["dt", "sector"])["ret_20"].transform("mean")
     sec_mean_60 = panel.groupby(["dt", "sector"])["ret_60"].transform("mean")
@@ -248,4 +264,5 @@ def build_swing_feature_panel(
         if horizon != 15:
             panel["cross_sectional_mean_15d"] = cs_mean
             panel["fwd_15d_excess"] = panel[ex_col]
+    panel.attrs["pit_removed"] = removed
     return panel

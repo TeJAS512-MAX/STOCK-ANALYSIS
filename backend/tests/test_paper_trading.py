@@ -185,7 +185,9 @@ async def test_cnc_cost_hurdle_guard_skips_uneconomic_micro_ticket(monkeypatch, 
     monkeypatch.setattr(readiness, "get_readiness_snapshot", lambda: {"swing_oos_ready": True})
 
     async def q_fn(sym: str):
-        return {"symbol": sym, "ltp": 1900.0, "close": 1900.0, "timestamp": "2026-12-02T10:00:00+05:30"}
+        from datetime import datetime, timezone
+        return {"symbol": sym, "ltp": 1900.0, "close": 1900.0, "timestamp": datetime.now(timezone.utc).isoformat(),
+                "best_bid": 1899.5, "best_ask": 1900.5, "bid_qty": 50, "ask_qty": 50}
 
     monkeypatch.setattr(bot_engine, "get_live_quote", q_fn)
     monkeypatch.setattr(

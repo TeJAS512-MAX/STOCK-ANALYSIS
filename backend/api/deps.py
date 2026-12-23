@@ -57,7 +57,11 @@ def require_api_access(permission: Optional[str] = None):
         x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
     ) -> dict:
         settings = get_settings()
-        auth_required = settings.api_auth_enabled or settings.is_production
+        if permission == "paper_trade":
+            from trading.bot_engine import engine
+            if settings.live_trading_enabled or (engine.broker is not None and getattr(engine.broker, "is_paper", None) is not True):
+                raise HTTPException(status_code=403, detail="Paper controls cannot operate a live broker")
+        auth_required = settings.api_auth_enabled or settings.is_production or settings.live_trading_enabled
 
         if not auth_required:
             # Open access in development/test mode

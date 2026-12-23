@@ -483,6 +483,7 @@ def _normalize_upstox_quote(
         "symbol":               symbol,
         "instrument_key":       instrument_key,
         "ltp":                  float(ltp_val or 0.0),
+        "price_source": "last_trade" if quote_data.get("last_price") else "previous_close",
         "open":                 ohlc.get("open", 0.0),
         "high":                 ohlc.get("high", 0.0),
         "low":                  ohlc.get("low", 0.0),
@@ -537,11 +538,12 @@ async def get_live_quote(symbol: str) -> Dict[str, Any]:
         data = response.json()
 
     data_map = data.get("data", {}) or {}
-    quote_data = (
-        data_map.get(instrument_key)
-        or data_map.get(f"NSE_EQ:{sym_u}")
-        or (next((v for v in data_map.values() if isinstance(v, dict)), {}))
-    )
+    quote_data = data_map.get(instrument_key) or data_map.get(f"NSE_EQ:{sym_u}")
+    if not quote_data:
+        quote_data = next((row for row in data_map.values()
+                           if isinstance(row, dict) and row.get("instrument_token") == instrument_key), None)
+    if not isinstance(quote_data, dict) or quote_data.get("instrument_token", instrument_key) != instrument_key:
+        raise ValueError(f"Missing or mismatched quote for {sym_u}")
     out = _normalize_upstox_quote(symbol, instrument_key, quote_data)
     if use_cache:
         if len(_LIVE_QUOTE_CACHE) > 256:
@@ -613,7 +615,7 @@ async def get_live_quotes_batch(symbols: List[str]) -> Dict[str, Dict[str, Any]]
                 continue
             token = str(qd.get("instrument_token") or k)
             sym_u = key_to_sym.get(token) or key_to_sym.get(k) or alt_to_sym.get(k)
-            if not sym_u:
+            if not sym_u or sym_u not in chunk_syms or qd.get("instrument_token", INSTRUMENT_KEYS[sym_u]) != INSTRUMENT_KEYS[sym_u]:
                 continue
             out = _normalize_upstox_quote(sym_u, INSTRUMENT_KEYS[sym_u], qd)
             results[sym_u] = out

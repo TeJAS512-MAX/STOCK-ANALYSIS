@@ -7,6 +7,7 @@ import uuid
 from fastapi import APIRouter, BackgroundTasks, Depends
 from pydantic import BaseModel, Field, model_validator
 from api.deps import require_api_access
+from services.quote_validation import checked_quote
 from trading.bot_engine import engine
 
 router = APIRouter()
@@ -263,25 +264,21 @@ async def run_swing_paper_scan(execute: bool = False, record: bool = False):
         for sym_held in list(existing):
             try:
                 q_held = await get_live_quote(sym_held)
-                if q_held.get("ltp", 0) > 0:
-                    engine.broker.update_price(sym_held, float(q_held["ltp"]))
+                mark, _ = checked_quote(q_held, sym_held, max_age=settings.max_price_staleness_seconds)
+                engine.broker.update_price(sym_held, mark)
             except Exception:
-                pass
+                return {"status": "blocked", "reason": "STALE_POSITION_MARK", "placed": []}
 
         for rec in scored.get("recommendations", []):
             sym = rec["symbol"].upper()
             qty = int(rec.get("suggested_qty", 0))
             if qty <= 0 or sym in existing:
                 continue
-            exec_price = float(rec["last_close"])
             try:
                 quote = await get_live_quote(sym)
-                if quote.get("ltp", 0) > 0:
-                    exec_price = float(quote["ltp"])
-                    rec["live_quote_ltp"] = exec_price
-                    rec["last_close"] = exec_price
+                exec_price, _ = checked_quote(quote, sym, max_age=settings.max_price_staleness_seconds, book=True)
             except Exception:
-                pass
+                continue
             res = await engine.broker.place_order(
                 ticker=sym,
                 direction="BUY",
@@ -298,9 +295,15 @@ async def run_swing_paper_scan(execute: bool = False, record: bool = False):
 
     # Record prospective tranche into the paper ledger
     recorded_tranche = None
-    if record and scored.get("status") == "ok" and scored.get("recommendations"):
+    fills = {p["symbol"]: p["result"] for p in placed if p["result"].get("status") == "FILLED"}
+    if record and fills:
         recorded_tranche = record_swing_paper_tranche(
-            recommendations=scored["recommendations"],
+            recommendations=[
+                {**r, "last_close": fills[r["symbol"]]["fill_price"],
+                 "suggested_qty": fills[r["symbol"]]["quantity"],
+                 "suggested_budget_inr": fills[r["symbol"]]["notional"]}
+                for r in scored["recommendations"] if r["symbol"] in fills
+            ],
             as_of=scored.get("as_of", ""),
             capital=equity,
         )
@@ -335,10 +338,9 @@ async def mark_paper_positions_to_live():
         ticker = pos["ticker"]
         try:
             q = await get_live_quote(sym)
-            ltp = float(q.get("ltp", 0.0))
-            if ltp > 0:
-                engine.broker.update_price(ticker, ltp)
-                updated.append({"symbol": sym, "ltp": ltp})
+            ltp, _ = checked_quote(q, sym, max_age=get_settings().max_price_staleness_seconds)
+            engine.broker.update_price(ticker, ltp)
+            updated.append({"symbol": sym, "ltp": ltp})
         except Exception:
             continue
 
@@ -370,9 +372,10 @@ async def place_manual_paper_order(payload: ManualPaperOrderRequest):
         return {"status": "blocked", "reason": "PAPER_ONLY_ENDPOINT"}
 
     quote = await get_live_quote(sym)
-    px = float(quote.get("ltp") or quote.get("close") or 0.0)
-    if px <= 0:
-        raise HTTPException(status_code=502, detail=f"No valid Upstox price available for {sym}.")
+    try:
+        px, _ = checked_quote(quote, sym, max_age=settings.max_price_staleness_seconds, book=True)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise HTTPException(status_code=502, detail=f"Invalid market data for {sym}") from exc
 
     result = await engine.broker.place_order(
         ticker=sym,
