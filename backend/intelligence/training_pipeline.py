@@ -119,7 +119,6 @@ async def run_live_training_pipeline(
     training_mode: Literal["standard", "aggressive"] = "standard",
 ) -> dict[str, Any]:
     """Refresh live Upstox candles, retrain Swing + PyTorch models, and update OOS readiness."""
-    from intelligence.deep_quant_net import train_and_evaluate_deep_swing_net
     from intelligence.readiness import evaluate_system_readiness
     from intelligence.swing_alpha import (
         DAILY_CACHE_PATH,
@@ -143,6 +142,10 @@ async def run_live_training_pipeline(
             days_back=days_back,
             full_refresh=full_refresh,
         )
+
+        if cache_refresh.get("status") != "ok" or not cache_refresh.get("updated_symbols"):
+            return {"status": "error", "error": "No fresh market history. Existing candidate preserved.",
+                    "cache_refresh": cache_refresh}
 
         if not DAILY_CACHE_PATH.is_file():
             return {
@@ -183,6 +186,7 @@ async def run_live_training_pipeline(
 
         deep_summary: dict[str, Any] | None = None
         if include_pytorch:
+            from intelligence.deep_quant_net import train_and_evaluate_deep_swing_net
             deep_report = await asyncio.to_thread(
                 train_and_evaluate_deep_swing_net,
                 historical_data,
@@ -227,22 +231,6 @@ async def run_live_training_pipeline(
             except Exception as exc:
                 factors_sync = {"error": str(exc)}
 
-        cc_status: dict[str, Any] | None = None
-        if include_swing and swing_summary and swing_summary.get("swing_oos_ready") is True:
-            try:
-                from intelligence.champion_challenger import register_candidate_model
-                from intelligence.swing_alpha import SWING_MODEL_PATH
-
-                reg_res = await asyncio.to_thread(
-                    register_candidate_model,
-                    version_tag=f"swing_v5_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
-                    model_path=SWING_MODEL_PATH,
-                    holdout_metrics=swing_summary,
-                )
-                cc_status = {"assigned_role": reg_res.get("assigned_role")}
-            except Exception as exc:
-                cc_status = {"error": str(exc)}
-
         monte_carlo_summary: dict[str, Any] | None = None
         if include_stress and historical_data:
             try:
@@ -262,6 +250,25 @@ async def run_live_training_pipeline(
             save_report=True,
             ml_mode=mode_norm,
         )
+
+        cc_status: dict[str, Any] | None = None
+        if (include_swing and swing_summary and swing_summary.get("swing_oos_ready") is True
+                and readiness.get("paper_ready") is True
+                and swing_report.get("run_id")
+                and swing_report["run_id"] == (readiness.get("swing_15d_model") or {}).get("run_id")):
+            try:
+                from intelligence.champion_challenger import register_candidate_model
+                from intelligence.swing_alpha import SWING_MODEL_PATH
+
+                reg_res = await asyncio.to_thread(
+                    register_candidate_model,
+                    version_tag=f"swing_v{DEFAULT_SWING_CFG.schema_version}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
+                    model_path=SWING_MODEL_PATH,
+                    holdout_metrics=swing_summary,
+                )
+                cc_status = {"assigned_role": reg_res.get("assigned_role")}
+            except Exception as exc:
+                cc_status = {"error": str(exc)}
 
         backtest_report_path: str | None = None
         try:
@@ -310,7 +317,7 @@ async def run_live_training_pipeline(
         top_candidates: list[dict[str, Any]] = []
         try:
             scored = await asyncio.to_thread(score_latest_swing_universe, capital=active_capital)
-            candidate_rows = scored.get("recommendations") or scored.get("all_ranked") or []
+            candidate_rows = scored.get("recommendations") or []
             for row in candidate_rows[:5]:
                 top_candidates.append({
                     "symbol": row.get("symbol"),

@@ -16,11 +16,19 @@ import structlog
 from dotenv import find_dotenv, load_dotenv
 
 from core.config import get_settings
-from intelligence.deep_quant_net import get_deep_quant_status
 from intelligence.swing_alpha import get_swing_status
 
 READINESS_REPORT_PATH = Path(__file__).parent.parent / "data" / "system_readiness_report.json"
 DATA_DIR = READINESS_REPORT_PATH.parent
+
+
+def get_deep_quant_status() -> dict[str, Any]:
+    """An unavailable advisory network must not crash the independent swing audit."""
+    try:
+        from intelligence.deep_quant_net import get_deep_quant_status as status
+        return status()
+    except (ImportError, OSError):
+        return {"state": "unavailable", "passed_blind_holdout": False}
 
 
 def _jwt_expiry_status(token: str | None) -> dict[str, Any]:

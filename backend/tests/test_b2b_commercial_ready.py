@@ -67,9 +67,9 @@ def test_symbol_sectors_covers_all_instrument_keys():
 
 # ── 2. Swing AI Schema & Feature Columns ─────────────────────────────────────
 
-def test_swing_schema_version_is_8():
+def test_swing_schema_version_is_9():
     from intelligence.swing_alpha import SWING_SCHEMA_VERSION
-    assert SWING_SCHEMA_VERSION == 8, f"Expected SWING_SCHEMA_VERSION=8, got {SWING_SCHEMA_VERSION}"
+    assert SWING_SCHEMA_VERSION == 9, f"Expected SWING_SCHEMA_VERSION=9, got {SWING_SCHEMA_VERSION}"
 
 
 def test_swing_feature_columns_no_collinear_excess():
@@ -730,7 +730,7 @@ async def test_swing_cycle_skips_gapped_and_vetoed_candidates_and_backfills(monk
     ranked_recs = [
         {"symbol": "INFY", "rank": 1, "sector": "IT", "direction": "LONG", "core_eligible": True, "last_close": 1000.0, "suggested_budget_inr": 3000.0, "predicted_15d_net_pct": 2.1, "sma200_dist_pct": 1.5, "sharpe_20": 0.9, "rsi14": 55.0},
         {"symbol": "TCS", "rank": 2, "sector": "IT", "direction": "LONG", "core_eligible": True, "last_close": 1000.0, "suggested_budget_inr": 3000.0, "predicted_15d_net_pct": 1.9, "sma200_dist_pct": 1.2, "sharpe_20": 0.8, "rsi14": 53.0},
-        {"symbol": "RELIANCE", "rank": 6, "sector": "ENERGY_POWER", "direction": "LONG", "core_eligible": True, "last_close": 1000.0, "suggested_budget_inr": 3000.0, "predicted_15d_net_pct": 3.0, "sma200_dist_pct": 1.0, "sharpe_20": 0.6, "rsi14": 50.0},
+        {"symbol": "RELIANCE", "rank": 6, "sector": "ENERGY_POWER", "direction": "LONG", "core_eligible": True, "last_close": 1000.0, "suggested_budget_inr": 3100.0, "predicted_15d_net_pct": 3.0, "sma200_dist_pct": 1.0, "sharpe_20": 0.6, "rsi14": 50.0},
     ]
     score_calls = []
 
@@ -754,6 +754,7 @@ async def test_swing_cycle_skips_gapped_and_vetoed_candidates_and_backfills(monk
     assert "INFY" not in entered_syms
     assert "TCS" not in entered_syms
     assert "RELIANCE" in entered_syms
+    assert summary["entered"][0]["qty"] == 3  # Three shares plus slippage fit the planned budget.
     entry = swing_alpha._load_ledger()["tranches"][0]["entry_date"]
     assert datetime.fromisoformat(entry).date() == datetime.now(bot_engine.IST_ZONE).date()
     assert "TCS" in summary["skipped_veto"]

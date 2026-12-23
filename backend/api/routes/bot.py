@@ -475,7 +475,7 @@ def _run_training_job(job_id: str, req_dict: dict) -> None:
             )
         )
         paper_cycle = None
-        if req_dict["run_paper_cycle"]:
+        if req_dict["run_paper_cycle"] and training.get("status") == "ok":
             paper_cycle = loop.run_until_complete(
                 run_live_paper_trading_step(
                     auto_strategy=req_dict["auto_strategy"],
@@ -484,7 +484,7 @@ def _run_training_job(job_id: str, req_dict: dict) -> None:
             )
         loop.close()
         _TRAIN_JOBS[job_id].update({
-            "status": "done",
+            "status": "done" if training.get("status") == "ok" else "error",
             "result": {**training, "paper_cycle": paper_cycle},
         })
     except Exception as exc:
@@ -528,7 +528,7 @@ async def train_models_live(payload: TrainRequest | None = None, background_task
         training_mode=req.training_mode,
     )
     paper_cycle = None
-    if req.run_paper_cycle:
+    if req.run_paper_cycle and training.get("status") == "ok":
         paper_cycle = await run_live_paper_trading_step(
             auto_strategy=req.auto_strategy,
             target_profit_inr=req.target_profit_inr,

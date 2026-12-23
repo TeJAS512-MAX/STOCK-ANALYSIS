@@ -36,7 +36,7 @@ DAILY_CACHE_PATH = DATA_DIR / "historical_candles_upstox_daily.json"
 SWING_MODEL_PATH = DATA_DIR / "swing_15d_candidate.joblib"
 SWING_REPORT_PATH = DATA_DIR / "swing_15d_report.json"
 
-from core.experiment_config import SwingExperimentConfig
+from core.experiment_config import SwingExperimentConfig, swing_batch_limits
 
 DEFAULT_SWING_CFG = SwingExperimentConfig()
 
@@ -533,7 +533,7 @@ def train_and_evaluate_swing_alpha(
     auto_tune: bool = True,
     pit_constituent_filter: bool | None = None,
     sizing_mode: str = "equal",
-    turnover_hysteresis_pct: float = 0.75,
+    turnover_hysteresis_pct: float = SWING_TURNOVER_HYSTERESIS_PCT,
     fallback_mode: str = "cash",
     run_cpcv: bool = True,
     run_model_comparison: bool = True,
@@ -623,6 +623,7 @@ def train_and_evaluate_swing_alpha(
 
     all_dates = sorted(clean["dt"].unique())
     use_calendar_lock = False
+    post_lock = []
     if holdout_start_date and all_dates:
         lock_ts = pd.Timestamp(holdout_start_date)
         sample_tz = getattr(pd.Timestamp(all_dates[0]), "tzinfo", None)
@@ -634,6 +635,13 @@ def train_and_evaluate_swing_alpha(
         pre_lock = [d for d in all_dates if d < lock_ts]
         if len(post_lock) >= 40 and len(pre_lock) >= 550:
             use_calendar_lock = True
+        elif holdout_start_date == SWING_IMMUTABLE_HOLDOUT_START:
+            # Do not consume a partially accumulated holdout as fallback research.
+            clean_all = clean_all[clean_all["label_end"] < lock_ts]
+            clean = clean[clean["label_end"] < lock_ts]
+            if extra_clean is not None:
+                extra_clean = extra_clean[extra_clean["label_end"] < lock_ts]
+            all_dates = sorted(clean["dt"].unique())
 
     if use_calendar_lock:
         dev_dates = [d for d in all_dates if d < lock_ts]
@@ -815,7 +823,6 @@ def train_and_evaluate_swing_alpha(
 
     # Head-to-head model & rule comparison on immutable blind holdout (net of rupee fees & 20% STCG)
     model_comparison: dict[str, Any] = {}
-    meta_model_prod: MetaLabelGateModel | None = None
     if run_model_comparison and not ho_test.empty:
         def _eval_ho(df_sc: pd.DataFrame, *, fback: str = "cash", smode: str = sizing_mode if inverse_volatility else "equal") -> dict[str, Any]:
             s = _simulate_swing_portfolio_chronological(
@@ -873,7 +880,6 @@ def train_and_evaluate_swing_alpha(
                     meta_mdl = MetaLabelGateModel(threshold=0.50).fit(
                         tb_oof, tb_oof["pred_15d"].to_numpy(float), tb_oof[tb_col].to_numpy(int)
                     )
-                    meta_model_prod = meta_mdl
                     ho_meta = ho_test.copy()
                     ho_meta["meta_prob"] = meta_mdl.predict_proba(ho_meta, ho_meta["pred_15d"].to_numpy(float))
                     meta_res = _eval_ho(ho_meta, fback="cash")
@@ -1119,6 +1125,9 @@ def train_and_evaluate_swing_alpha(
     )
 
     gates = {
+        "locked_holdout_available": use_calendar_lock and holdout_start_date == SWING_IMMUTABLE_HOLDOUT_START,
+        "data_quality_passed": data_quality_audit.get("passed") is True,
+        "point_in_time_membership": apply_pit,
         "combined_oos_net_profit_positive": bool(combined_net > 0),
         "combined_oos_profit_factor_ge_1_25": bool(gl > 0 and gw / gl >= 1.25),
         "combined_excess_alpha_95pct_ci_positive": bool(excess_ci and excess_ci[0] > 0),
@@ -1161,6 +1170,8 @@ def train_and_evaluate_swing_alpha(
         ),
         "experiment_config": exp_cfg.to_dict(),
         "holdout_policy": holdout_policy,
+        "holdout_progress": {"start_date": holdout_start_date, "labeled_sessions": len(post_lock),
+                             "minimum_sessions": 40, "calendar_locked": use_calendar_lock},
         "data_quality_audit": data_quality_audit,
         "pit_constituency_audit": pit_meta,
         "model_configuration": {
@@ -1254,7 +1265,7 @@ def train_and_evaluate_swing_alpha(
         joblib.dump(
             {
                 "model": final_model,
-                "meta_model": meta_model_prod,
+                "prediction_policy": "validated_base_only",
                 "run_id": report["run_id"],
                 "pit_filter": apply_pit,
                 "schema_version": SWING_SCHEMA_VERSION,
@@ -1314,6 +1325,7 @@ def get_swing_status() -> dict[str, Any]:
         validation_current = schema_matches_runtime and config_matches_runtime and linked_model
         gates = report.get("gates") or {}
         required_gates = {
+            "locked_holdout_available", "data_quality_passed", "point_in_time_membership",
             "combined_oos_net_profit_positive",
             "combined_oos_profit_factor_ge_1_25",
             "combined_excess_alpha_95pct_ci_positive",
@@ -1346,6 +1358,7 @@ def get_swing_status() -> dict[str, Any]:
             "schema_version": report.get("schema_version"),
             "architecture": report.get("architecture"),
             "holdout_policy": report.get("holdout_policy"),
+            "holdout_progress": report.get("holdout_progress"),
             "data_quality_audit": report.get("data_quality_audit"),
             "pit_constituency_audit": report.get("pit_constituency_audit"),
             "data_through": report.get("data_through"),
@@ -1382,27 +1395,8 @@ def score_latest_swing_universe(
     if not SWING_MODEL_PATH.is_file() or not SWING_REPORT_PATH.is_file():
         return {"status": "not_trained", "recommendations": [], "all_ranked": []}
 
-    online_learner = None
-    learner_ts = ""
-    deep_map: dict[str, dict[str, Any]] = {}
-    if historical_data is None and "PYTEST_CURRENT_TEST" not in os.environ:
-        try:
-            from intelligence.online_learner import online_learner as _ol
-
-            if getattr(_ol, "enabled", False):
-                online_learner = _ol
-                learner_ts = str(_ol.get_summary().get("updated_at") or "")
-        except Exception:
-            online_learner = None
-        try:
-            from intelligence.deep_quant_net import DEEP_SWING_MODEL_PATH, predict_deep_swing_for_universe
-
-            from intelligence.deep_quant_net import get_deep_quant_status
-            if DEEP_SWING_MODEL_PATH.is_file() and get_deep_quant_status().get("passed_blind_holdout") is True:
-                deep_map = predict_deep_swing_for_universe()
-        except Exception:
-            deep_map = {}
-
+    # Auxiliary models remain separate research outputs. They did not drive
+    # the walk-forward portfolio, so they cannot change its forecast or size.
     use_cache = historical_data is None and "PYTEST_CURRENT_TEST" not in os.environ
     cache_key: tuple[Any, ...] | None = None
     if use_cache:
@@ -1417,8 +1411,6 @@ def score_latest_swing_universe(
             round(float(capital), 2),
             round(float(total_allocation_pct), 2),
             frozenset(str(s).upper() for s in (held_symbols or ())),
-            learner_ts,
-            len(deep_map),
         )
         cached_hit = _LATEST_SWING_CACHE.get(cache_key)
         if cached_hit is not None:
@@ -1487,79 +1479,15 @@ def score_latest_swing_universe(
             return {"status": "universe_mismatch", "recommendations": [], "all_ranked": []}
 
         latest_rows["pred_15d"] = model.predict(latest_rows[feat_cols])
-        meta_model = bundle.get("meta_model")
-        if meta_model is not None and hasattr(meta_model, "predict_proba"):
-            try:
-                latest_rows["meta_prob"] = meta_model.predict_proba(latest_rows, latest_rows["pred_15d"].to_numpy(float))
-            except Exception:
-                return {"status": "meta_model_unavailable", "recommendations": [], "all_ranked": []}
-        else:
-            latest_rows["meta_prob"] = 1.0
-
-        w_swing, w_deep = online_learner.get_ensemble_weights() if online_learner else (1.0, 0.0)
-        eff_preds: list[float] = []
-        raw_deep_vals: list[float | None] = []
-        adj_vals: list[float] = []
-        conf_lows: list[float | None] = []
-        conf_highs: list[float | None] = []
-        conf_widths: list[float | None] = []
-        abstain_flags: list[bool] = []
-        cooldown_vetos: list[bool] = []
-        size_mults: list[float] = []
-
-        mkt_up = float(latest_rows["mkt_above_sma200"].iloc[0]) >= 0.5
-        mkt_vol = float(latest_rows["mkt_vol_20"].iloc[0])
-        cur_regime = "high_volatility" if mkt_vol >= 20.0 else ("trending" if mkt_up else "ranging")
-
-        for _, row in latest_rows.iterrows():
-            sym_u = str(row["symbol"]).upper()
-            base_pred = float(row["pred_15d"])
-            dp = deep_map.get(sym_u)
-            dp_pred = float(dp["deep_pred_15d_pct"]) if dp and dp.get("deep_pred_15d_pct") is not None else None
-            blended = (w_swing * base_pred + w_deep * dp_pred) if dp_pred is not None else base_pred
-
-            adj_info = {"adjustment_pct": 0.0, "size_multiplier": 1.0, "cooldown_veto": False}
-            if online_learner is not None:
-                adj_info = online_learner.adjust_prediction(
-                    symbol=sym_u,
-                    sector=str(row["sector"]),
-                    regime=cur_regime,
-                    features={
-                        "rsi14": float(row["rsi14"]),
-                        "sma20_dist": float(row.get("sma20_dist", 0.0)),
-                        "ret_20": float(row["ret_20"]),
-                        "vol_ratio": float(row.get("vol_ratio", 1.0)),
-                        "vol_20": float(row.get("vol_20", 1.5)),
-                        "conformal_width_90_pct": float(dp["conformal_width_90_pct"]) if dp else 15.0,
-                    },
-                )
-            eff = blended + float(adj_info["adjustment_pct"])
-            eff_preds.append(eff)
-            raw_deep_vals.append(dp_pred)
-            adj_vals.append(float(adj_info["adjustment_pct"]))
-            conf_lows.append(dp.get("conformal_low_90_pct") if dp else None)
-            conf_highs.append(dp.get("conformal_high_90_pct") if dp else None)
-            conf_widths.append(dp.get("conformal_width_90_pct") if dp else None)
-            abstain_flags.append(bool(dp.get("uncertainty_abstain", False)) if dp else False)
-            cooldown_vetos.append(bool(adj_info.get("cooldown_veto", False)))
-            size_mults.append(float(adj_info.get("size_multiplier", 1.0)))
-
-        latest_rows["base_pred_15d"] = latest_rows["pred_15d"]
-        latest_rows["pred_15d"] = eff_preds
-        latest_rows["deep_pred_15d"] = raw_deep_vals
-        latest_rows["online_adj_pct"] = adj_vals
-        latest_rows["conf_low_90"] = conf_lows
-        latest_rows["conf_high_90"] = conf_highs
-        latest_rows["conf_width_90"] = conf_widths
-        latest_rows["uncertainty_abstain"] = abstain_flags
-        latest_rows["cooldown_veto"] = cooldown_vetos
-        latest_rows["size_multiplier"] = size_mults
+        if not np.isfinite(latest_rows["pred_15d"]).all():
+            return {"status": "invalid_predictions", "recommendations": [], "all_ranked": []}
         latest_rows = latest_rows.sort_values("pred_15d", ascending=False).reset_index(drop=True)
 
         min_addv_req = SWING_MIN_ADDV_INR
 
         # Target per-position rupee allocation across diversified concurrent slots
-        nominal_slot_pct = float(total_allocation_pct) / max(1, SWING_MAX_POSITIONS)
+        tranches, batch_slots = swing_batch_limits(SWING_MAX_POSITIONS, horizon_s, SWING_REBALANCE_STEP)
+        nominal_slot_pct = float(total_allocation_pct) / (tranches * batch_slots)
         nominal_slot_pct = min(nominal_slot_pct, SWING_MAX_POSITION_PCT)
         base_budget = float(capital) * (nominal_slot_pct / 100.0)
 
@@ -1601,7 +1529,7 @@ def score_latest_swing_universe(
         )
         if bool(model_cfg.get("regime_throttling", False)):
             nominal_slot_pct = min(
-                float(vol_targeted_alloc_pct) / max(1, SWING_MAX_POSITIONS),
+                float(vol_targeted_alloc_pct) / (tranches * batch_slots),
                 SWING_MAX_POSITION_PCT,
             )
             base_budget = float(capital) * (nominal_slot_pct / 100.0)
@@ -1642,16 +1570,8 @@ def score_latest_swing_universe(
             else:
                 vol_mult = 1.0
             vol_mult = float(np.clip(vol_mult, 0.5, 1.5))
-            meta_p = round(float(row.get("meta_prob", 1.0)), 3)
-            conf_w_val = float(row["conf_width_90"]) if pd.notna(row["conf_width_90"]) else None
-            conf_mult = (
-                max(0.5, min(1.2, 1.2 - conf_w_val / 45.0))
-                if conf_w_val is not None
-                else 1.0
-            )
-            gate_mult = (0.5 + meta_p) * conf_mult
             eff_budget = min(
-                base_budget * vol_mult * gate_mult * float(row["size_multiplier"]),
+                base_budget * vol_mult,
                 float(capital) * (SWING_MAX_POSITION_PCT / 100.0),
             )
             if min_addv_req > 0 and addv_inr > 0:
@@ -1660,16 +1580,14 @@ def score_latest_swing_universe(
                 sym_u in held_upper and pred_pct >= (top_score_live - SWING_TURNOVER_HYSTERESIS_PCT)
             )
 
-            qty = int(eff_budget / close_px) if close_px > 0 else 0
+            qty = int(eff_budget // (close_px * (1 + SWING_SLIPPAGE_BPS / 10000))) if close_px > 0 else 0
             actual_notional = qty * close_px if qty > 0 else eff_budget
             rt_cost = compute_swing_trade_cost_inr(actual_notional)
             cost_pct = float(rt_cost["total_cost_pct"]) if actual_notional > 0 else 100.0
             net_after_cost = round(pred_pct - cost_pct, 3)
-            clears_rupee_cost = bool(pred_pct >= (cost_pct + edge_buf))
+            clears_rupee_cost = bool(pred_pct > (cost_pct + edge_buf))
             is_liquid = bool(min_addv_req <= 0 or addv_inr >= min_addv_req)
-            is_core = (not eligible_set) or (sym_u in eligible_set)
-            vetoed_by_learner = bool(row["cooldown_veto"])
-            abstain_conformal = bool(row["uncertainty_abstain"])
+            is_core = sym_u in eligible_set
             factor_prof = get_symbol_factor_profile(sym_u, as_of_date=latest_dt.date(), allow_network=False)
             fund_info = factor_prof.get("fundamentals") or {}
             cal_info = factor_prof.get("calendar") or {}
@@ -1677,29 +1595,33 @@ def score_latest_swing_universe(
             risk_veto = bool(factor_prof.get("entry_risk_veto", False))
             risk_reasons = list(factor_prof.get("entry_risk_reasons") or [])
 
+            actionable = is_core and qty > 0 and clears_rupee_cost and is_liquid and not risk_veto and sym_u not in held_upper
             entry = {
                 "rank": rank_idx + 1,
+                "entry_buffer_pct": edge_buf,
+                "suggested_budget_inr": round(eff_budget, 2),
+                "suggested_qty": qty if actionable else 0,
                 "symbol": sym,
                 "sector": sector,
                 "core_eligible": is_core,
-                "direction": "LONG" if (clears_rupee_cost and is_liquid and not vetoed_by_learner and not abstain_conformal and not risk_veto and meta_p >= 0.45) else "NO_TRADE",
+                "direction": "LONG" if actionable else "NO_TRADE",
                 "product": "D",
                 "horizon_sessions": horizon_s,
                 "last_close": close_px,
                 "predicted_15d_gross_pct": pred_pct,
                 "predicted_15d_net_pct": net_after_cost,
-                "meta_win_probability": meta_p,
+                "meta_win_probability": None,
                 "estimated_rt_cost_inr": rt_cost["total_cost_inr"],
                 "estimated_rt_cost_pct": round(cost_pct, 3),
                 "addv_20_cr": round(addv_inr / 1e7, 2),
-                "base_ensemble_gross_pct": round(float(row["base_pred_15d"]), 3),
-                "deep_pred_15d_pct": round(float(row["deep_pred_15d"]), 3) if pd.notna(row["deep_pred_15d"]) else None,
-                "online_adjustment_pct": round(float(row["online_adj_pct"]), 3),
-                "conformal_low_90_pct": float(row["conf_low_90"]) if pd.notna(row["conf_low_90"]) else None,
-                "conformal_high_90_pct": float(row["conf_high_90"]) if pd.notna(row["conf_high_90"]) else None,
-                "conformal_width_90_pct": float(row["conf_width_90"]) if pd.notna(row["conf_width_90"]) else None,
-                "uncertainty_abstain": bool(row["uncertainty_abstain"]),
-                "cooldown_veto": vetoed_by_learner,
+                "base_ensemble_gross_pct": pred_pct,
+                "deep_pred_15d_pct": None,
+                "online_adjustment_pct": 0.0,
+                "conformal_low_90_pct": None,
+                "conformal_high_90_pct": None,
+                "conformal_width_90_pct": None,
+                "uncertainty_abstain": False,
+                "cooldown_veto": False,
                 "entry_risk_veto": risk_veto,
                 "entry_risk_reasons": risk_reasons,
                 "quality_score": fund_info.get("quality_score"),
@@ -1719,8 +1641,8 @@ def score_latest_swing_universe(
                 "dii_net_cr": factor_prof.get("dii_net_cr"),
                 "india_vix": factor_prof.get("india_vix"),
                 "india_vix_regime": factor_prof.get("india_vix_regime", "UNKNOWN"),
-                "turnover_action": "HOLD" if is_incumbent_hold else ("BUY" if (clears_rupee_cost and not risk_veto and not abstain_conformal) else "NO_TRADE"),
-                "sizing_method": "hrp" if hrp_weights_map else "inverse_vol",
+                "turnover_action": "HOLD" if is_incumbent_hold else ("BUY" if actionable else "NO_TRADE"),
+                "sizing_method": strategy_sizing_mode,
                 "rsi14": round(float(row["rsi14"]), 1),
                 "sharpe_20": round(float(row["sharpe_20"]), 2),
                 "sma200_dist_pct": round(float(row["sma200_dist"]), 2),
@@ -1732,12 +1654,10 @@ def score_latest_swing_universe(
             }
             all_ranked.append(entry)
 
-            if not is_core or vetoed_by_learner or bool(row["uncertainty_abstain"]):
+            if not is_core or sym_u in held_upper:
                 continue
             if risk_veto:
                 skipped_risk_veto.append({**entry, "reason": "; ".join(risk_reasons) or "Governance/Earnings risk veto"})
-                continue
-            if meta_p < 0.45:
                 continue
             if not is_liquid:
                 skipped_liquidity.append({**entry, "reason": f"ADDV Rs.{addv_inr/1e7:.2f}Cr below Rs.{min_addv_req/1e7:.1f}Cr floor"})
@@ -1754,7 +1674,7 @@ def score_latest_swing_universe(
                     "reason": f"Predicted +{pred_pct:.2f}% < rupee cost {cost_pct:.2f}% (Rs.{rt_cost['total_cost_inr']:.1f}) + buffer {edge_buf:.2f}%",
                 })
                 continue
-            if sec_counts.get(sector, 0) < SWING_MAX_PER_SECTOR and len(recommendations) < SWING_MAX_POSITIONS:
+            if sec_counts.get(sector, 0) < SWING_MAX_PER_SECTOR and len(recommendations) < batch_slots:
                 recommendations.append(
                     {
                         **entry,
@@ -1773,6 +1693,7 @@ def score_latest_swing_universe(
             "stale_days": stale_days,
             "run_id": bundle["run_id"],
             "paper_research_only": True,
+            "entry_buffer_pct": edge_buf,
             "nifty_above_sma200": bool(float(latest_rows["mkt_above_sma200"].iloc[0]) >= 0.5),
             "nifty_above_sma50": bool(float(latest_rows["mkt_above_sma50"].iloc[0]) >= 0.5),
             "capital": float(capital),
@@ -1781,7 +1702,7 @@ def score_latest_swing_universe(
             "vol_targeted_allocation_pct": vol_targeted_alloc_pct,
             "sizing_mode": strategy_sizing_mode,
             "fallback_instrument": "CASH",
-            "ensemble_weights": {"swing_ensemble": w_swing, "deep_pytorch": w_deep},
+            "ensemble_weights": {"swing_ensemble": 1.0, "deep_pytorch": 0.0},
             "recommendations": recommendations,
             "skipped_unaffordable": skipped_unaffordable,
             "skipped_cost_hurdle": skipped_cost_hurdle,

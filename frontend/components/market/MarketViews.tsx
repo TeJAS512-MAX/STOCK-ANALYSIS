@@ -816,6 +816,7 @@ export function TokenSettingsView() {
   const showPermanentEditor = unlockPermanent || (statusData !== undefined && !permanentConfigured)
   const gate = readinessView(readinessError ? undefined : readinessData)
   const model = readinessError ? undefined : readinessData?.swing_15d_model
+  const progress = model?.holdout_progress
   const summary = model?.summary
   const metric = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value.toFixed(3) : 'unavailable'
 
@@ -1050,6 +1051,9 @@ export function TokenSettingsView() {
             {gate.paper.length > 0 && <p className="break-words text-fin-neg">Paper blockers ({gate.paper.length}) · {gate.paper.join(', ')}</p>}
             {gate.live.length > 0 && <p className="break-words text-fin-warn">Additional live blockers ({gate.live.length}) · {gate.live.join(', ')}</p>}
             {!gate.swing && <p>15-session out-of-sample validation has not passed. Model status · {model?.state || 'unavailable'}</p>}
+            {progress && !progress.calendar_locked && (
+              <p>Research only · {progress.labeled_sessions} of {progress.minimum_sessions} required labeled sessions since {progress.start_date}. Each outcome takes 15 trading sessions.</p>
+            )}
             {gate.paper.includes('deflated_sharpe_non_negative') && (
               <p>Deflated Sharpe · {metric(summary?.deflated_sharpe_ratio)} (minimum 0). Probability · {metric(summary?.dsr_probability)} (minimum 0.50).</p>
             )}

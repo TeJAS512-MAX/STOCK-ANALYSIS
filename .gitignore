@@ -98,6 +98,7 @@ status.json
 status2.json
 temp_recent_files.txt
 backend/data/*.json
+backend/data/*.zip
 backend/data/*.jsonl
 backend/data/*.html
 backend/data/*.txt

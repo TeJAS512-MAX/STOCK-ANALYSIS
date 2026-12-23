@@ -23,10 +23,20 @@ A healthy feed cannot establish a trading edge. New swing entries require a dail
 
 ## Evaluate one frozen strategy
 
-1. Build a new schema 8 candidate from complete, licensed daily history with point-in-time membership. Older reports are incompatible. Reserve untouched future sessions before tuning. Previously examined holdouts count as research data.
+1. Build a new schema 9 candidate from complete, licensed daily history with point-in-time membership. Older reports are incompatible. Reserve untouched future sessions before tuning. Previously examined holdouts count as research data.
 2. On a clean instance, use `POST /api/v1/bot/train` with `{"include_swing":true,"include_stress":true,"run_paper_cycle":false,"async_mode":true}`. Poll the returned job URL. Verify history coverage and all stage outcomes. A completed job alone is insufficient.
 3. Inspect `GET /api/v1/bot/readiness`. Record the run ID, model digest, data cutoff, configuration, costs, individual gates and matching stress results. A failed gate limits the candidate to research. Archive the model and reports before any manual retraining. Nightly drift checks do not initiate retraining.
 4. For a supervised simulation use `POST /api/v1/bot/run-cycle` with `{"auto_strategy":"swing_cnc"}`. Inspect entries, exits and skip reasons. A cycle can legitimately produce zero orders. For a monitored paper loop, use `POST /api/v1/bot/start` with `{"market_mode":"stocks","auto_strategy":"swing_cnc"}`. Check `GET /api/v1/bot/journal`, positions and cash. Stop with `POST /api/v1/bot/stop` and verify `is_running=false`.
 5. Keep manual simulations separate. Reconcile each fill and all costs. Track net profit, drawdown, trade count, profit factor, uncertainty and benchmark returns over the same period. Restart the evaluation window if the strategy changes. Verify missed polls, partial fills, restarts and daily loss handling in isolation.
 
 Real-money readiness requires separate authenticated broker reconciliation, independent validation on unseen data, prospective results after costs, and operational review. This procedure does not enable it.
+
+## Local PC workflow
+
+On the V2 branch, with backend requirements installed in your Python environment, double-click `Prepare-Paper-Data.bat` on Windows. Alternatively, run `python backend/prepare_paper.py` from the project root. Existing daily history stays on disk. If the cache is missing, the tool requests daily data using your locally configured Upstox token. It never submits orders. Use `--refresh` to request a fresh download without replacing the app cache.
+
+The only ZIP member is a reconstructed file of timestamps, open, high, low, close and volume for recognized symbols. The ZIP is saved to `backend/data/paper-candles.zip`. Nothing is uploaded. Only share market data if your terms allow it.
+
+To keep prices private, run `python backend/prepare_paper.py --evaluate` with the project environment configured. This uses the existing cache or fetches missing history. Add `--refresh` to explicitly download. The command produces `backend/data/paper-diagnostics.json` containing performance metrics, stress results and failed checks. It does not replace the active model. Only use output from a successful run.
+
+Version 9 reserves sessions from 24 December 2026 onward for evaluation. Each label needs another 15 trading sessions to mature. Until there are 40 labeled dates after the cutoff and sufficient earlier training history, any trailing test is for research only. Do not tune against the reserved sample. The policy uses the primary swing forecast with up to four new entries per five-session rebalance and ten concurrent positions. Paper execution still has additional real-time risk, quote and news checks. Simulation cannot validate the behavior of those checks under real market conditions.

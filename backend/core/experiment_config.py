@@ -21,7 +21,7 @@ EXPERIMENT_LOG_PATH = DATA_DIR / "experiments_log.jsonl"
 class SwingExperimentConfig:
     """Single versioned config controlling research training, labels, risk, and execution."""
 
-    schema_version: int = 8
+    schema_version: int = 9
     horizon_sessions: int = 15
     rebalance_step: int = 5
     max_positions: int = 10
@@ -31,7 +31,7 @@ class SwingExperimentConfig:
     production_allocation_pct: float = 50.0
     ridge_alpha_default: float = 500.0
     entry_edge_buffer_pct: float = 0.25
-    turnover_hysteresis_pct: float = 0.75
+    turnover_hysteresis_pct: float = 0.0
     hard_stop_pct: float = 7.5
     trail_arm_pct: float = 5.5
     trail_lock_pct: float = 2.2
@@ -47,11 +47,18 @@ class SwingExperimentConfig:
     meta_label_min_prob: float = 0.50
     earnings_blackout_sessions: int = 3
     max_promoter_pledge_pct: float = 15.0
-    holdout_start_date: str | None = "2026-01-01"
+    # Earlier market data was already examined during strategy development.
+    holdout_start_date: str | None = "2026-12-24"
     stcg_tax_rate_pct: float = 20.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def swing_batch_limits(max_positions: int, horizon: int, step: int) -> tuple[int, int]:
+    """Return simultaneous tranches and maximum new positions per tranche."""
+    tranches = max(1, math.ceil(horizon / step))
+    return tranches, math.ceil(max_positions / tranches)
 
 
 def is_swing_entry_gap_acceptable(

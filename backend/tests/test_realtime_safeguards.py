@@ -182,3 +182,61 @@ def test_only_previous_weekday_scores_can_drive_entries():
     for value in (None, "bad", "2026-12-18", "2026-12-17T00:00:00+05:30",
                   "2026-12-21T00:00:00+05:30", "2026-12-22T00:00:00+05:30"):
         assert not current_daily_score(value, now=monday)
+
+
+def test_candle_archive_contains_no_private_fields(tmp_path):
+    import json
+    from zipfile import ZipFile
+    from prepare_paper import CACHE, make_zip, clean_history
+    row = {"timestamp": "2025-01-02T00:00:00+05:30", "open": 102, "high": 103,
+           "low": 98, "close": 99, "volume": 1200, "account": "PRIVATE"}
+    partial = {**row, "timestamp": "2025-01-03T00:00:00+05:30"}
+    data = {"TCS": [row, partial], "NIFTY50": [row], "token": "PRIVATE"}
+    now = datetime.fromisoformat("2025-01-03T14:00:00+05:30")
+    archive = tmp_path / "out.zip"
+    make_zip(clean_history(data, {"NIFTY50", "TCS"}, now), archive)
+    with ZipFile(archive) as z:
+        assert z.namelist() == [CACHE.name]
+        blob = z.read(CACHE.name)
+        assert b"PRIVATE" not in blob
+        assert len(json.loads(blob)["TCS"]) == 1
+    data["TCS"] = [row, {**row, "close": 100}]
+    with pytest.raises(ValueError):
+        clean_history(data, {"NIFTY50", "TCS"}, now)
+
+
+@pytest.mark.asyncio
+async def test_failed_market_refresh_never_retrains_on_old_cache(tmp_path, monkeypatch):
+    from intelligence import swing_alpha, training_pipeline
+    path = tmp_path / "cache.json"
+    path.write_text('{"NIFTY50": []}')
+    monkeypatch.setattr(swing_alpha, "DAILY_CACHE_PATH", path)
+
+    async def no_token(**kwargs):
+        return {"status": "skipped", "reason": "no_token", "updated_symbols": 0}
+
+    monkeypatch.setattr(swing_alpha, "refresh_daily_cache_from_upstox", no_token)
+    monkeypatch.setattr(swing_alpha, "train_and_evaluate_swing_alpha", lambda *a, **kw: pytest.fail("refit"))
+    result = await training_pipeline.run_live_training_pipeline()
+    assert result["status"] == "error"
+    assert result["cache_refresh"]["reason"] == "no_token"
+
+
+def test_simulator_rechecks_actual_ticket_after_whole_share_rounding():
+    from intelligence.swing.backtest import _simulate_swing_portfolio_chronological
+    from intelligence.swing_alpha import compute_swing_trade_cost_inr
+    from core.experiment_config import swing_batch_limits
+    batches, slots = swing_batch_limits(10, 15, 5)
+    assert (batches, slots) == (3, 4)
+    budget = 50000 * .5 / (batches * slots)
+    nominal = compute_swing_trade_cost_inr(budget)["total_cost_pct"]
+    actual = compute_swing_trade_cost_inr(1100.55)["total_cost_pct"]
+    assert actual > nominal
+    frame = pd.DataFrame({"dt": pd.date_range("2025-01-01", periods=4), "symbol": "TCS",
+                          "open": 1100., "close": 1100., "high": 1105., "low": 1090.,
+                          "pred_15d": (nominal + actual) / 2, "sector": "IT", "vol_20": 1.,
+                          "mkt_above_sma200": 1., "mkt_vol_20": 12., "addv_20_inr": 1e9})
+    result = _simulate_swing_portfolio_chronological(frame, entry_buffer_pct=0)
+    assert result["trades"] == 0 and result["skipped_cost_hurdle"] == 1
+    frame["pred_15d"] = actual + 1
+    assert _simulate_swing_portfolio_chronological(frame, entry_buffer_pct=0)["trades"] == 1

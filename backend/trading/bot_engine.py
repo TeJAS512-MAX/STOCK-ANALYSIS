@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 import zoneinfo
 
-from core.experiment_config import SwingExperimentConfig, is_swing_entry_gap_acceptable
+from core.experiment_config import SwingExperimentConfig, is_swing_entry_gap_acceptable, swing_batch_limits
 from core.universe import NSE_SYMBOL_SECTORS, SYMBOL_SECTORS
 from intelligence.decision_engine import evaluate_ensemble_consensus
 from risk.risk_manager import RiskManager
@@ -177,7 +177,6 @@ class AITradingEngine:
         self._last_news_sync: float = float("-inf")
         self._last_offhours_log: float = float("-inf")
         self._last_reconciliation: Dict[str, Any] | None = None
-        self.enforce_cnc_cost_hurdle: bool = True
         self._exit_plans: Dict[str, Dict] = {}
         self._entry_times: Dict[str, datetime] = {}
         self._entry_contexts: Dict[str, Dict[str, Any]] = {}
@@ -1129,7 +1128,7 @@ class AITradingEngine:
         # Recompute open tranches after exits
         ledger = _load_ledger()
         open_tranches = [t for t in ledger.get("tranches", []) if t.get("status") == "open"]
-        max_tranches = max(1, SWING_HORIZON_SESSIONS // SWING_REBALANCE_STEP)
+        max_tranches, batch_slots = swing_batch_limits(SWING_MAX_POSITIONS, SWING_HORIZON_SESSIONS, SWING_REBALANCE_STEP)
 
         if len(open_tranches) >= max_tranches:
             summary["skipped_reason"] = f"max_tranches_active ({len(open_tranches)}/{max_tranches})"
@@ -1212,7 +1211,7 @@ class AITradingEngine:
 
         candidates = scored.get("all_ranked") or scored.get("recommendations", [])
         for rec in candidates[: max(SWING_MAX_POSITIONS * 3, 20)]:
-            if len(existing_syms) >= SWING_MAX_POSITIONS:
+            if len(existing_syms) >= SWING_MAX_POSITIONS or len(accepted_recs) >= batch_slots:
                 break
             sym = str(rec.get("symbol", "")).upper()
             pred_net = float(rec.get("predicted_15d_net_pct", 0.0))
@@ -1281,7 +1280,7 @@ class AITradingEngine:
                 )
                 continue
 
-            from trading.paper_broker import estimate_cnc_round_trip_cost
+            from trading.paper_broker import estimate_cnc_round_trip_cost, SLIPPAGE_FRACTION
 
             sector_notional = sum(
                 abs(float(p.get("quantity", 0)) * float(p.get("current_price") or p.get("avg_price") or 0.0))
@@ -1289,36 +1288,32 @@ class AITradingEngine:
                 if SYMBOL_SECTORS.get(str(p.get("symbol", "")).upper(), "OTHER") == sector
             )
             sector_pct = (sector_notional / equity * 100.0) if equity > 0 else 0.0
-            budget = float(rec.get("suggested_budget_inr") or (equity * (SWING_TOTAL_ALLOCATION_PCT / SWING_MAX_POSITIONS / max_tranches) / 100.0))
+            budget = float(rec.get("suggested_budget_inr", equity * allocation_cap_pct / (100 * batch_slots * max_tranches)))
             budget *= float(getattr(self, "_adaptive_size_multiplier", 1.0))
             if not math.isfinite(budget) or budget <= 0:
                 continue
             remaining = max(0.0, equity * allocation_cap_pct / 100 - deployed)
             max_cap_qty = int(min(remaining, equity * settings.max_position_size_pct / 100, cash * 0.97) / exec_price)
-            qty = min(int(budget / exec_price), max_cap_qty)
+            qty = min(int(budget // (exec_price * (1 + SLIPPAGE_FRACTION))), max_cap_qty)
 
             pred_gross_pct = float(
                 rec.get("predicted_15d_gross_pct")
                 or (float(rec.get("predicted_15d_net_pct", 0.0)) + SWING_DELIVERY_RT_COST_PCT)
             )
             est_cost = estimate_cnc_round_trip_cost(qty * exec_price) if qty > 0 else {"total_pct": 999.0, "total_inr": 0.0}
-            if qty > 0 and max_cap_qty > qty and est_cost["total_pct"] >= pred_gross_pct:
-                viable_cap_qty = min(max_cap_qty, int(max(0.0, cash * 0.97) / exec_price)) if exec_price > 0 else qty
-                if viable_cap_qty > qty:
-                    qty = viable_cap_qty
-                    est_cost = estimate_cnc_round_trip_cost(qty * exec_price)
-
             if qty <= 0:
                 continue
-
-            if getattr(self, "enforce_cnc_cost_hurdle", True) and est_cost["total_pct"] >= pred_gross_pct:
+            # Reject an uneconomic order. Never increase exposure to dilute fixed fees.
+            buffer_pct = float(rec.get("entry_buffer_pct", _SWING_RUNTIME_CFG.entry_edge_buffer_pct))
+            if (not math.isfinite(buffer_pct) or buffer_pct < 0
+                    or est_cost["total_pct"] + buffer_pct >= pred_gross_pct):
                 summary.setdefault("skipped_cost", []).append(
                     {"symbol": sym, "est_rt_cost_pct": est_cost["total_pct"], "pred_gross_pct": round(pred_gross_pct, 2)}
                 )
                 self.add_log(
                     "INFO",
                     f"[SWING COST GUARD] Skipped {sym} x{qty} (Rs.{qty * exec_price:.0f}): "
-                    f"est CNC brokerage+DP+STT {est_cost['total_pct']:.2f}% (Rs.{est_cost['total_inr']:.2f}) >= gross pred +{pred_gross_pct:.2f}%.",
+                    f"est CNC brokerage+DP+STT {est_cost['total_pct']:.2f}% (Rs.{est_cost['total_inr']:.2f}) plus buffer {buffer_pct:.2f}% >= gross pred +{pred_gross_pct:.2f}%.",
                 )
                 continue
 

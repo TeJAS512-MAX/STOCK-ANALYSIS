@@ -206,7 +206,7 @@ async def test_cnc_cost_hurdle_guard_skips_uneconomic_micro_ticket(monkeypatch, 
                     "direction": "LONG",
                     "core_eligible": True,
                     "last_close": 1900.0,
-                    "suggested_budget_inr": 1900.0,
+                    "suggested_budget_inr": 2000.0,  # Includes room for entry slippage.
                     "predicted_15d_gross_pct": 1.8,
                     "predicted_15d_net_pct": 1.48,
                     "rsi14": 52.0,
@@ -216,8 +216,7 @@ async def test_cnc_cost_hurdle_guard_skips_uneconomic_micro_ticket(monkeypatch, 
     )
 
     eng = bot_engine.AITradingEngine()
-    eng.enforce_cnc_cost_hurdle = True
-    eng.broker = PaperBroker(initial_capital=20_000.0)
+    eng.broker = PaperBroker(initial_capital=50_000.0)  # A larger order would fit, but must not be substituted.
     res = await eng.run_single_cycle(auto_strategy="swing_cnc")
     assert res["swing_summary"]["entered"] == []
     assert len(res["swing_summary"].get("skipped_cost", [])) == 1

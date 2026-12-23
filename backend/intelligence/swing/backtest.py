@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from core.experiment_config import SwingExperimentConfig, is_swing_entry_gap_acceptable
+from core.experiment_config import SwingExperimentConfig, is_swing_entry_gap_acceptable, swing_batch_limits
 from intelligence.swing.features import normalize_daily_candles as _normalize_daily_candles
 from intelligence.swing.simulator import compute_hrp_weights
 
@@ -259,8 +259,9 @@ def _simulate_swing_portfolio_chronological(
     if not dates:
         return {"start": None, "end": None, "scored_sessions": 0, "net_profit": 0.0}
 
-    n_tranches = max(1, horizon_sessions // max(1, rebalance_step))
-    slots_per_tranche = len(scored_df["symbol"].unique()) if equal_weight_benchmark else max(1, math.ceil(max_positions / n_tranches))
+    n_tranches, slots_per_tranche = swing_batch_limits(max_positions, horizon_sessions, rebalance_step)
+    if equal_weight_benchmark:
+        slots_per_tranche = len(scored_df["symbol"].unique())
     stcg_rate = max(0.0, float(stcg_tax_rate_pct)) / 100.0
     slip_frac = max(0.0, float(slippage_bps)) / 10_000.0
     apply_stops = not equal_weight_benchmark
@@ -409,10 +410,16 @@ def _simulate_swing_portfolio_chronological(
                         qty = buy_notional / exec_buy if exec_buy > 0 else 0.0
                 if qty <= 0 or buy_notional + buy_charges > cash:
                     continue
+                if not equal_weight_benchmark and enforce_rupee_cost_hurdle:
+                    cost = compute_swing_trade_cost_inr(buy_notional, slippage_bps=slippage_bps)
+                    if order["forecast"] <= cost["total_cost_pct"] + float(entry_buffer_pct):
+                        skipped_cost_hurdle += 1
+                        continue
                 cash -= (buy_notional + buy_charges)
                 total_charges_inr += buy_charges
                 positions.append({
                     "symbol": sym,
+                    "sector": order["sector"],
                     "qty": qty,
                     "entry_px": exec_buy,
                     "entry_notional": buy_notional,
@@ -539,11 +546,14 @@ def _simulate_swing_portfolio_chronological(
             n_pick_cap = min(slots_per_tranche, open_slots_left) if not equal_weight_benchmark else len(syms_arr)
 
             if deployed_pct > 0 and n_pick_cap > 0:
-                nominal_slot_inr = eq_close * (deployed_pct / 100.0) / max(1, max_positions if not equal_weight_benchmark else len(syms_arr))
+                nominal_slot_inr = eq_close * (deployed_pct / 100.0) / max(1, n_tranches * slots_per_tranche if not equal_weight_benchmark else len(syms_arr))
                 cost_info = compute_swing_trade_cost_inr(nominal_slot_inr, slippage_bps=slippage_bps)
                 min_hurdle_pct = (cost_info["total_cost_pct"] + float(entry_buffer_pct)) if enforce_rupee_cost_hurdle else float(entry_buffer_pct)
 
                 sec_counts: dict[str, int] = {}
+                for position in positions:
+                    sector = position["sector"]
+                    sec_counts[sector] = sec_counts.get(sector, 0) + 1
                 picked_indices: list[int] = []
                 for c_i in range(len(syms_arr)):
                     sym_u = str(syms_arr[c_i])
@@ -562,6 +572,8 @@ def _simulate_swing_portfolio_chronological(
                             continue
                         if has_conf_w and float(cw_arr[c_i]) > conformal_abstain_width_pct:
                             skipped_meta_conformal += 1
+                            continue
+                        if not np.isfinite(preds_arr[c_i]):
                             continue
                         if float(preds_arr[c_i]) < min_hurdle_pct:
                             skipped_cost_hurdle += 1
@@ -602,9 +614,11 @@ def _simulate_swing_portfolio_chronological(
                             target_inr = min(target_inr, eq_close * (max_position_pct / 100.0))
                         pending_orders.append({
                             "symbol": str(syms_arr[c_i]),
+                            "sector": str(secs_arr[c_i]),
                             "target_inr": target_inr,
                             "sig_close": float(closes_arr[c_i]),
                             "signal_addv": float(addv_arr[c_i]),
+                            "forecast": float(preds_arr[c_i]),
                         })
                     excess_alphas.append(float(np.mean([fwds_arr[k] for k in picked_indices])) - univ_mean)
 

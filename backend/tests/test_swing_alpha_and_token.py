@@ -80,6 +80,8 @@ def test_swing_alpha_trains_evaluates_and_respects_sector_cap(monkeypatch, tmp_p
     )
 
     assert len(report["dev_folds"]) == 5
+    assert report["gates"]["locked_holdout_available"] is False
+    assert report["swing_oos_ready"] is False
     assert "blind_holdout" in report
     assert "combined_oos_net_profit_positive" in report["gates"]
     assert "blind_holdout_all_offsets_profitable" in report["gates"]
@@ -97,6 +99,11 @@ def test_swing_alpha_trains_evaluates_and_respects_sector_cap(monkeypatch, tmp_p
     scored = sa.score_latest_swing_universe(hist, capital=50_000.0)
     assert scored["status"] == "ok"
     assert len(scored["all_ranked"]) == 8
+    assert len(scored["recommendations"]) <= 4
+    assert scored["ensemble_weights"]["swing_ensemble"] == 1.0
+    assert scored["sizing_mode"] == "equal"
+    assert all(r["suggested_budget_inr"] <= 2083.34 for r in scored["all_ranked"])
+    assert all(r["meta_win_probability"] is None for r in scored["all_ranked"])
     sector_counts: dict[str, int] = {}
     for rec in scored["recommendations"]:
         sector_counts[rec["sector"]] = sector_counts.get(rec["sector"], 0) + 1
