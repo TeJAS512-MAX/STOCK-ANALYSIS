@@ -66,8 +66,8 @@ PRODUCTION_SWING_CFG = SwingExperimentConfig(
     max_position_pct=25.0,
     total_allocation_pct=90.0,
     production_allocation_pct=90.0,
-    extreme_vol_threshold_pct=25.0,
-    regime_throttling=True,
+    extreme_vol_threshold_pct=30.0,
+    regime_throttling=False,
     sizing_mode="hrp",
     turnover_hysteresis_pct=2.5,
 )

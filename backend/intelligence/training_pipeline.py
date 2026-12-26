@@ -183,9 +183,18 @@ async def run_live_training_pipeline(
                 if st_path is not None and st_path.is_file():
                     raw_state = json.loads(st_path.read_text(encoding="utf-8"))
                     cash = float(raw_state.get("cash") or 0.0)
+                    raw_positions = raw_state.get("positions") or {}
+                    pos_iter = raw_positions.values() if isinstance(raw_positions, dict) else raw_positions
                     pos_val = sum(
-                        float(p.get("quantity") or 0) * float(p.get("current_price") or p.get("avg_price") or 0.0)
-                        for p in (raw_state.get("positions") or {}).values()
+                        float(p.get("quantity") or 0)
+                        * float(
+                            p.get("last_price")
+                            or p.get("current_price")
+                            or p.get("avg_entry_price")
+                            or p.get("avg_price")
+                            or 0.0
+                        )
+                        for p in pos_iter
                     )
                     if cash + pos_val > 0:
                         eval_capital = round(cash + pos_val, 2)

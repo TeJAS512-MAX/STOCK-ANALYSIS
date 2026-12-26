@@ -56,7 +56,7 @@ SWING_MAX_ENTRY_RSI = 75.0         # Optional caller ceiling; None by default in
 SWING_MAX_SMA20_DIST_PCT = 10.0    # Optional caller ceiling; None by default in honest CV
 SWING_RIDGE_ALPHA = DEFAULT_SWING_CFG.ridge_alpha_default          # Unbiased prior when auto_tune=False; nested inner CV picks alpha
 SWING_RIDGE_ALPHA_GRID: tuple[float, ...] = (500.0, 1000.0, 2000.0, 4000.0)
-SWING_ENTRY_BUFFER_GRID: tuple[float, ...] = (0.0, 0.25, 0.50)
+SWING_ENTRY_BUFFER_GRID: tuple[float, ...] = (0.25, 0.50)
 SWING_TARGET_CLIP_PCT = 25.0
 SWING_PURGE_SESSIONS = DEFAULT_SWING_CFG.horizon_sessions + 2  # Strictly >= H + 2 so zero target overlap across train/OOS
 SWING_HOLDOUT_SESSIONS = 250
@@ -134,9 +134,10 @@ class _StockFeatureMask(BaseEstimator, TransformerMixin):
     """Zero selected columns (e.g. mkt_*) inside a pipeline without altering shape."""
 
     def __init__(self, mask_indices: tuple[int, ...] = ()) -> None:
-        self.mask_indices = tuple(int(i) for i in mask_indices)
+        self.mask_indices = mask_indices
 
     def fit(self, X, y=None):
+        self.n_features_in_ = np.asarray(X).shape[1]
         return self
 
     def transform(self, X):
@@ -203,7 +204,7 @@ class _StockOnlyMLRegressor(RegressorMixin, BaseEstimator):
         denom = float(np.sqrt(np.sum(p_c * p_c) * np.sum(y_c * y_c)))
         return float(np.sum(p_c * y_c) / denom) if denom > 1e-12 else 0.0
 
-    def fit(self, X, y):
+    def fit(self, X, y, *, validation=None):
         arr = np.asarray(X, dtype=float)
         target = np.asarray(y, dtype=float)
         self.n_features_in_ = int(arr.shape[1])
@@ -217,12 +218,16 @@ class _StockOnlyMLRegressor(RegressorMixin, BaseEstimator):
             split = int(n_rows * 0.65)
             X_tr_v, y_tr_v = X_stock[:split], target[:split]
             X_va_v, y_va_v = X_stock[split:], target[split:]
+            if validation is not None:
+                inner, y_tr_v, future, y_va_v = validation
+                X_tr_v = inner[:, self.stock_indices_]
+                X_va_v = future[:, self.stock_indices_]
             try:
                 r_val = Ridge(alpha=float(self.ridge_alpha), random_state=42).fit(X_tr_v, y_tr_v)
                 g_val = self._build_lgbm().fit(X_tr_v, y_tr_v)
                 corr_r = max(0.0, self._pearson_corr(r_val.predict(X_va_v), y_va_v))
                 corr_g = max(0.0, self._pearson_corr(g_val.predict(X_va_v), y_va_v))
-                if (corr_r + corr_g) > 1e-8 and corr_g > corr_r:
+                if (corr_r + corr_g) > 1e-8 and corr_g >= (corr_r + 0.025):
                     w_r = corr_r / (corr_r + corr_g)
                     w_g = corr_g / (corr_r + corr_g)
             except Exception:
@@ -407,7 +412,7 @@ def _make_swing_pipeline(
 ) -> Pipeline:
     alpha_val = SWING_RIDGE_ALPHA if ridge_alpha is None else float(ridge_alpha)
     regressor: Any = Ridge(alpha=alpha_val)
-    if model_family in {"cross_sectional_blend", "stock_only_ml"}:
+    if model_family in {"cross_sectional_blend", "stock_only_ml", "paper_purged_ml"}:
         regressor = _StockOnlyMLRegressor(
             feature_names=tuple(SWING_FEATURE_COLUMNS),
             ridge_alpha=alpha_val,
@@ -531,6 +536,34 @@ def _force_xgb_cpu_inference(estimator: Any) -> None:
                 pass
 
 
+def _model_columns(family):
+    if family == "paper_exit_rank":
+        return ["rank_" + c for c in SWING_FEATURE_COLUMNS if not c.startswith("mkt_")]
+    return SWING_FEATURE_COLUMNS
+
+
+def _add_paper_features(panel, *, training=False, horizon=None):
+    from intelligence.swing.paper_targets import add_ranks, exit_returns
+    add_ranks(panel, [c for c in SWING_FEATURE_COLUMNS if not c.startswith("mkt_")] + ["mom_12_1"])
+    if training:
+        col = f"exit_{horizon}d"
+        panel[col] = exit_returns(panel, horizon, hard_stop=SWING_HARD_STOP_PCT,
+                                  arm=SWING_TRAILING_ARM_PCT, lock=SWING_TRAILING_LOCK_PCT,
+                                  slip_bps=SWING_SLIPPAGE_BPS)
+        panel[col + "_excess"] = panel[col] - panel.groupby("dt")[col].transform("mean")
+
+
+def _inner_dates(frame):
+    """Whole-date split. A training trade must have exited before validation."""
+    dates = sorted(frame["dt"].unique())
+    cutoff = dates[int(len(dates) * 0.65)]
+    train = (frame["dt"] < cutoff) & (frame["label_end"] < cutoff)
+    valid = frame["dt"] >= cutoff
+    if not train.any() or not valid.any():
+        raise ValueError("Insufficient independent dates for paper ensemble validation")
+    return train, valid
+
+
 def _fit_swing_model(
     frame: pd.DataFrame,
     target_column: str = "fwd_15d",
@@ -539,6 +572,8 @@ def _fit_swing_model(
     model_family: str = "default",
     target_mode: str = "absolute_return",
 ) -> Pipeline:
+    if model_family in {"paper_stock_exits", "paper_trend_exits", "paper_soft_entry"}:
+        model_family = "paper_purged_ml"
     target = frame[target_column].clip(-SWING_TARGET_CLIP_PCT, SWING_TARGET_CLIP_PCT)
     if target_mode == "cross_sectional_excess" and target_column.endswith("_excess"):
         gross_col = target_column[: -len("_excess")]
@@ -553,7 +588,20 @@ def _fit_swing_model(
         ensemble,
         model_family=model_family,
         target_mode=target_mode,
-    ).fit(frame[SWING_FEATURE_COLUMNS], target)
+    )
+    X = frame[_model_columns(model_family)]
+    fit_params = {}
+    if model_family == "paper_purged_ml":
+        from sklearn.base import clone
+        train, valid = _inner_dates(frame)
+        # Fit clipping and scaling only on the inner training partition.
+        prep = clone(pipe[:-1])
+        inner = prep.fit_transform(X.loc[train])
+        future = prep.transform(X.loc[valid])
+        # Use excess returns directly. Correlations need no future drift estimate.
+        raw = frame[target_column].clip(-SWING_TARGET_CLIP_PCT, SWING_TARGET_CLIP_PCT)
+        fit_params["regressor__validation"] = (inner, raw.loc[train].to_numpy(), future, raw.loc[valid].to_numpy())
+    pipe.fit(X, target, **fit_params)
     reg = pipe.named_steps.get("regressor")
     for est in getattr(reg, "estimators_", []) or []:
         if hasattr(est, "n_jobs"):
@@ -619,7 +667,7 @@ def _tune_hyperparameters_inner_cv(
     best_buf = SWING_MIN_EDGE_BUFFER_PCT
     trial_sharpes: list[float] = []
     n_trials = 0
-    tune_family = model_family if model_family == "cross_sectional_blend" else "default"
+    tune_family = model_family if model_family in {"cross_sectional_blend", "stock_only_ml"} else "default"
 
     for alpha in SWING_RIDGE_ALPHA_GRID:
         fold_preds: list[pd.DataFrame] = []
@@ -666,7 +714,7 @@ def _tune_hyperparameters_inner_cv(
                 total_allocation_pct=total_allocation_pct,
                 rebalance_offset=0,
             )
-            n_trades = int(sim.get("total_trades") or 0)
+            n_trades = int(sim.get("trades") or sim.get("total_trades") or 0)
             sr = float(sim.get("sharpe_ratio") or 0.0)
             if n_trades >= 5 and math.isfinite(sr):
                 trial_sharpes.append(float(np.clip(sr, -3.0, 5.0)))
@@ -788,7 +836,22 @@ def train_and_evaluate_swing_alpha(
     )
 
     panel = build_swing_panel(combined_data, include_targets=True, horizon_sessions=horizon, pit_filter=apply_pit)
-    required_columns = [*SWING_FEATURE_COLUMNS, fwd_col, target_column]
+    feature_cols = _model_columns(model_family)
+    trend_filter = model_family == "paper_trend_exits"
+    weak_stock_discount = SWING_MIN_EDGE_BUFFER_PCT if model_family == "paper_soft_entry" else None
+    adjust_exits = model_family in {"paper_stock_exits", "paper_trend_exits", "paper_soft_entry"}
+    if adjust_exits:
+        from intelligence.swing.paper_targets import ExitAdjustment
+        if (apply_pit or auto_tune or run_cpcv or evaluate_horizons or run_model_comparison
+                or turnover_hysteresis_pct != 0 or target_mode != "cross_sectional_excess"):
+            raise ValueError("Stock exit calibration requires the fixed maturity paper configuration")
+        _add_paper_features(panel, training=True, horizon=horizon)
+    if model_family == "paper_exit_rank":
+        if apply_pit or auto_tune or run_cpcv or evaluate_horizons or run_model_comparison:
+            raise ValueError("Use the fixed paper research configuration for exit-aware ranks")
+        _add_paper_features(panel, training=True, horizon=horizon)
+        target_column = f"exit_{horizon}d" + ("_excess" if target_mode == "cross_sectional_excess" else "")
+    required_columns = [*feature_cols, fwd_col, target_column]
     clean_all = panel.dropna(subset=required_columns).copy()
 
     pit_meta["filtered_non_constituent_rows"] = int(panel.attrs.get("pit_removed", 0))
@@ -870,7 +933,7 @@ def train_and_evaluate_swing_alpha(
             trial_sharpes.extend(sharpes)
         else:
             alpha = float(SWING_RIDGE_ALPHA if ridge_alpha is None else ridge_alpha)
-            buffer = SWING_MIN_EDGE_BUFFER_PCT if target_mode == "absolute_return" else 0.0
+            buffer = SWING_MIN_EDGE_BUFFER_PCT if target_mode == "absolute_return" or model_family in {"paper_purged_ml", "paper_stock_exits", "paper_trend_exits", "paper_soft_entry"} else 0.0
             n_trials = 1
         tr = pd.concat([base, extra], ignore_index=True) if extra is not None else base
         return tr, alpha, buffer
@@ -900,7 +963,9 @@ def train_and_evaluate_swing_alpha(
         tr, selected_alpha, selected_buffer = _training_window(tr_cutoff, oos_start)
         oos = clean[(clean["dt"] >= oos_start) & (clean["dt"] <= oos_end)].copy()
         model = _fit_swing_model(tr, target_column, selected_alpha, ensemble, model_family=model_family, target_mode=target_mode)
-        oos["pred_15d"] = model.predict(oos[SWING_FEATURE_COLUMNS])
+        oos["pred_15d"] = model.predict(oos[feature_cols])
+        if adjust_exits:
+            ExitAdjustment(trend_filter=trend_filter, weak_stock_discount=weak_stock_discount).fit(tr, horizon).apply(oos)
         oof_dev_frames.append(oos)
 
         fold_res = _simulate_swing_partition_all_offsets(
@@ -951,6 +1016,8 @@ def train_and_evaluate_swing_alpha(
         oos_periods.extend(fold_res.pop("_period_pnls"))
         oos_trades.extend(fold_res.pop("_trade_pnls"))
         all_ics.append(fold_res["mean_daily_spearman_ic"])
+        if adjust_exits:
+            fold_res["exit_prediction"] = ExitAdjustment.metrics(oos, horizon)
         fold_res["fold"] = f"dev_fold_{idx}"
         fold_res["training_label_end"] = tr["label_end"].max().isoformat()
         fold_res["first_test_date"] = pd.Timestamp(oos_start).isoformat()
@@ -967,8 +1034,10 @@ def train_and_evaluate_swing_alpha(
     ho_test = clean[clean["dt"] >= holdout_start].copy()
     ho_end_dt = ho_test["dt"].max()
     ho_model = _fit_swing_model(ho_train, target_column, selected_alpha, ensemble, model_family=model_family, target_mode=target_mode)
-    ho_test["pred_15d"] = ho_model.predict(ho_test[SWING_FEATURE_COLUMNS])
+    ho_test["pred_15d"] = ho_model.predict(ho_test[feature_cols])
 
+    if adjust_exits:
+        ExitAdjustment(trend_filter=trend_filter, weak_stock_discount=weak_stock_discount).fit(ho_train, horizon).apply(ho_test)
     holdout_res = _simulate_swing_partition_all_offsets(
         ho_test,
         initial_capital=initial_capital,
@@ -1017,6 +1086,8 @@ def train_and_evaluate_swing_alpha(
     period_returns.extend(holdout_returns)
     oos_periods.extend(holdout_res.pop("_period_pnls"))
     oos_trades.extend(holdout_res.pop("_trade_pnls"))
+    if adjust_exits:
+        holdout_res["exit_prediction"] = ExitAdjustment.metrics(ho_test, horizon)
     holdout_res["benchmark_equal_weight_profit"] = holdout_ew["net_profit"]
     holdout_res["benchmark_equal_weight_return_pct"] = holdout_ew["return_pct"]
     holdout_res["benchmark_nifty50_buy_hold_profit"] = holdout_nifty["net_profit"]
@@ -1200,7 +1271,7 @@ def train_and_evaluate_swing_alpha(
 
     # PSI feature distribution shift audit (dev train vs blind holdout)
     psi_feature_drift = (
-        evaluate_feature_drift(ho_train, ho_test, SWING_FEATURE_COLUMNS)
+        evaluate_feature_drift(ho_train, ho_test, feature_cols)
         if not ho_train.empty and not ho_test.empty
         else {"drift_detected": False, "max_psi": 0.0, "mean_psi": 0.0}
     )
@@ -1332,7 +1403,7 @@ def train_and_evaluate_swing_alpha(
     coefs = {
         col: round(float(val), 4)
         for col, val in sorted(
-            zip(SWING_FEATURE_COLUMNS, ridge_model.coef_),
+            zip(feature_cols, ridge_model.coef_),
             key=lambda kv: abs(kv[1]),
             reverse=True,
         )
@@ -1353,6 +1424,15 @@ def train_and_evaluate_swing_alpha(
     period_ci = block_bootstrap_mean_ci(oos_periods, block_size=block_sz, decimals=2)
 
     combined_trials = max(1, n_trials + len(model_comparison) + int(cpcv_summary.get("paths") or 0))
+    if adjust_exits:
+        # Four forecasts at two slot counts, three stop adjustments and two sign filters.
+        combined_trials = max(combined_trials, 4 * 2 + 3 + 2)
+        if trend_filter:
+            # Include three entry policies and two additional probability diagnostics.
+            combined_trials += 5
+        if weak_stock_discount is not None:
+            # Earlier trend experiments, six revised entry rules, two sign models.
+            combined_trials += 5 + 6 + 2
     all_trial_sharpes = list(trial_sharpes) + list(cpcv_summary.get("path_sharpes") or [])
     dsr_result = deflated_sharpe_ratio(
         oos_daily_returns,
@@ -1407,9 +1487,9 @@ def train_and_evaluate_swing_alpha(
     )
     report = {
         "schema_version": SWING_SCHEMA_VERSION,
-            "architecture": (
+            "architecture": f"{model_family}_{horizon}d" if adjust_exits else (
                 f"long_only_{horizon}d_cnc_stock_only_ml_staggered_{effective_rebalance_step}d"
-                if model_family in {"cross_sectional_blend", "stock_only_ml"}
+                if model_family in {"cross_sectional_blend", "stock_only_ml", "paper_purged_ml"}
                 else (
                 f"long_only_{horizon}d_cnc_ridge_hgb_xgb_lgbm_ensemble_staggered_{effective_rebalance_step}d"
                 if (ensemble and model_family == "gpu_ensemble")
@@ -1433,7 +1513,7 @@ def train_and_evaluate_swing_alpha(
             "ridge_alpha": selected_alpha,
             "entry_edge_buffer_pct": selected_buffer,
             "inner_cv_trials": combined_trials,
-            "feature_count": len(SWING_FEATURE_COLUMNS),
+            "feature_count": len(feature_cols),
             "config_profile": str(config_profile),
             "ensemble": ensemble,
             "model_family": model_family,
@@ -1523,11 +1603,12 @@ def train_and_evaluate_swing_alpha(
         joblib.dump(
             {
                 "model": final_model,
+                "exit_adjustment": ExitAdjustment(trend_filter=trend_filter, weak_stock_discount=weak_stock_discount).fit(full_train, horizon) if adjust_exits else None,
                 "prediction_policy": "validated_base_only",
                 "run_id": report["run_id"],
                 "pit_filter": apply_pit,
                 "schema_version": SWING_SCHEMA_VERSION,
-                "feature_cols": SWING_FEATURE_COLUMNS,
+                "feature_cols": feature_cols,
                 "model_configuration": report["model_configuration"],
                 "eligible_symbols": sorted(clean["symbol"].unique().tolist()),
                 "generated_at": report["generated_at"],
@@ -1543,17 +1624,33 @@ def train_and_evaluate_swing_alpha(
     return report
 
 
-def get_swing_status() -> dict[str, Any]:
+def swing_artifacts(paper_scan: bool = False) -> tuple[Path, Path]:
+    """Resolve one immutable paper revision for both reads. Live never uses this pointer."""
+    root = DATA_DIR / "paper_swing"
+    if paper_scan and (root / "active").is_file():
+        revision = (root / "active").read_text(encoding="ascii").strip()
+        if len(revision) != 32 or any(c not in "0123456789abcdef" for c in revision):
+            raise ValueError("Invalid paper model revision")
+        return root / revision / "candidate.joblib", root / revision / "report.json"
+    return SWING_MODEL_PATH, SWING_REPORT_PATH
+
+
+def get_swing_status(*, paper_scan: bool = False) -> dict[str, Any]:
     """Return persisted 15-day swing model OOS readiness summary."""
-    if not SWING_MODEL_PATH.is_file() or not SWING_REPORT_PATH.is_file():
+    model_path, report_path = swing_artifacts(paper_scan)
+    if not model_path.is_file() or not report_path.is_file():
         return {"state": "not_trained", "swing_oos_ready": False}
     try:
         from core.experiment_config import get_swing_experiment_config
 
-        report = json.loads(SWING_REPORT_PATH.read_text(encoding="utf-8"))
+        report = json.loads(report_path.read_text(encoding="utf-8"))
         model_cfg = report.get("model_configuration") or {}
         profile = str(model_cfg.get("config_profile") or "default")
         current_cfg = get_swing_experiment_config(profile)
+        if paper_scan and model_path != SWING_MODEL_PATH:
+            # The paper broker always closes at maturity, even for top-ranked names.
+            from dataclasses import replace
+            current_cfg = replace(current_cfg, turnover_hysteresis_pct=0.0)
         report_cfg = report.get("experiment_config") or {}
         execution_fields = (
             "horizon_sessions",
@@ -1583,7 +1680,7 @@ def get_swing_status() -> dict[str, Any]:
             and report_cfg.get("schema_version") == current_cfg.schema_version
         )
         linked_model = bool(report.get("run_id") and report.get("model_sha256")
-                            and hashlib.sha256(SWING_MODEL_PATH.read_bytes()).hexdigest() == report["model_sha256"])
+                            and hashlib.sha256(model_path.read_bytes()).hexdigest() == report["model_sha256"])
         validation_current = schema_matches_runtime and config_matches_runtime and linked_model
         gates = report.get("gates") or {}
         required_gates = {
@@ -1656,7 +1753,8 @@ def score_latest_swing_universe(
     paper_scan: bool = False,
 ) -> dict[str, Any]:
     """Score the NIFTY-50 universe for today's CNC swing rebalance tranche with rupee cost checks."""
-    if not SWING_MODEL_PATH.is_file() or not SWING_REPORT_PATH.is_file():
+    model_path, report_path = swing_artifacts(paper_scan)
+    if not model_path.is_file() or not report_path.is_file():
         return {"status": "not_trained", "recommendations": [], "all_ranked": []}
 
     # Auxiliary models remain separate research outputs. They did not drive
@@ -1667,19 +1765,19 @@ def score_latest_swing_universe(
     if use_cache:
         if not DAILY_CACHE_PATH.is_file():
             return {"status": "no_daily_cache", "recommendations": [], "all_ranked": []}
-        model_mtime_ns = SWING_MODEL_PATH.stat().st_mtime_ns
-        report_mtime_ns = SWING_REPORT_PATH.stat().st_mtime_ns if SWING_REPORT_PATH.is_file() else 0
+        model_mtime_ns = model_path.stat().st_mtime_ns
+        report_mtime_ns = report_path.stat().st_mtime_ns if report_path.is_file() else 0
         daily_mtime_ns = DAILY_CACHE_PATH.stat().st_mtime_ns
         base_key = (
-            str(SWING_MODEL_PATH),
+            str(model_path),
             model_mtime_ns,
             report_mtime_ns,
             str(DAILY_CACHE_PATH),
             daily_mtime_ns,
+            paper_scan,
         )
         cache_key = (
             *base_key,
-            paper_scan,
             round(float(capital), 2),
             round(float(total_allocation_pct), 2),
             frozenset(str(s).upper() for s in (held_symbols or ())),
@@ -1707,9 +1805,7 @@ def score_latest_swing_universe(
         base_hit = _LATEST_PANEL_CACHE.get(base_key) if (use_cache and base_key is not None) else None
         if base_hit is not None:
             data_source = str(base_hit["data_source"])
-            legacy = bool(base_hit["legacy"])
             run_id = base_hit["run_id"]
-            paper_legacy_digest = base_hit["paper_legacy_digest"]
             model_cfg = dict(base_hit["model_cfg"])
             horizon_s = int(base_hit["horizon_s"])
             edge_buf = float(base_hit["edge_buf"])
@@ -1736,25 +1832,16 @@ def score_latest_swing_universe(
                 data_source = str(load_meta.get("source") or "cached_upstox_daily")
 
             import io
-            payload = SWING_MODEL_PATH.read_bytes()
-            manifest = json.loads(SWING_REPORT_PATH.read_text(encoding="utf-8"))
+            payload = model_path.read_bytes()
+            manifest = json.loads(report_path.read_text(encoding="utf-8"))
             if (manifest.get("schema_version") != SWING_SCHEMA_VERSION
                     or hashlib.sha256(payload).hexdigest() != manifest.get("model_sha256")):
                 return {"status": "stale_or_mismatched_artifact", "recommendations": [], "all_ranked": []}
             bundle = joblib.load(io.BytesIO(payload))
-            # The archived schema-9 pair predates run IDs. Only this pinned,
-            # hash-verified pair may use its original feature builder in paper.
-            from intelligence.paper_features_v1 import SWING_FEATURE_COLUMNS as archived_columns
-            legacy = (paper_scan and not bundle.get("run_id") and not manifest.get("run_id")
-                      and manifest["model_sha256"] == "a02994d3150b3bf62ed89ecc7bdb49623ec10608e8ba18af64cff27d19e237c1"
-                      and bundle.get("schema_version") == 9
-                      and bundle.get("feature_cols") == archived_columns
-                      and bundle.get("data_through") == manifest.get("data_through")
-                      and datetime.fromisoformat(str(bundle["generated_at"])) == datetime.fromisoformat(str(manifest["generated_at"])))
-            if not legacy and (not bundle.get("run_id") or bundle["run_id"] != manifest.get("run_id")):
+            # Only linked model/report runs can authorize new signals.
+            if not bundle.get("run_id") or bundle["run_id"] != manifest.get("run_id"):
                 return {"status": "run_mismatch", "recommendations": [], "all_ranked": []}
-            run_id = None if legacy else bundle["run_id"]
-            paper_legacy_digest = manifest["model_sha256"] if legacy else None
+            run_id = bundle["run_id"]
             model = bundle["model"]
             feat_cols = bundle["feature_cols"]
             model_cfg = bundle.get("model_configuration") or {}
@@ -1762,11 +1849,17 @@ def score_latest_swing_universe(
             horizon_s = int(model_cfg.get("horizon_sessions") or SWING_HORIZON_SESSIONS)
             edge_buf = float(model_cfg.get("entry_edge_buffer_pct", SWING_MIN_EDGE_BUFFER_PCT))
             eligible_set = {str(s).upper() for s in (bundle.get("eligible_symbols") or [])}
-            if legacy:
-                from intelligence.paper_features_v1 import build_swing_feature_panel
-                panel = build_swing_feature_panel(historical_data, include_targets=False, horizon_sessions=horizon_s)
-            else:
-                panel = build_swing_panel(historical_data, include_targets=False, horizon_sessions=horizon_s, pit_filter=bundle.get("pit_filter") is True)
+            pit = bundle.get("pit_filter") is True
+            if paper_scan and model_path != SWING_MODEL_PATH:
+                if (run_id != model_path.parent.name or pit or not eligible_set
+                        or manifest.get("training_symbols_count") != len(eligible_set)):
+                    return {"status": "paper_model_mismatch", "recommendations": [], "all_ranked": []}
+                # Use the same cross-section used in fitting, excluding unrelated feed listings.
+                historical_data = {s: bars for s, bars in historical_data.items()
+                                   if s.upper() in eligible_set or s.upper() == "NIFTY50"}
+            panel = build_swing_panel(historical_data, include_targets=False, horizon_sessions=horizon_s, pit_filter=pit)
+            if model_cfg.get("model_family") in {"paper_exit_rank", "paper_stock_exits", "paper_trend_exits", "paper_soft_entry"}:
+                _add_paper_features(panel)
             latest_rows = (
                 panel.dropna(subset=feat_cols)
                 .sort_values("dt")
@@ -1786,6 +1879,8 @@ def score_latest_swing_universe(
                 return {"status": "universe_mismatch", "recommendations": [], "all_ranked": []}
 
             latest_rows["pred_15d"] = model.predict(latest_rows[feat_cols])
+            if model_cfg.get("model_family") in {"paper_stock_exits", "paper_trend_exits", "paper_soft_entry"}:
+                bundle["exit_adjustment"].apply(latest_rows)
             if not np.isfinite(latest_rows["pred_15d"]).all():
                 return {"status": "invalid_predictions", "recommendations": [], "all_ranked": []}
             latest_rows = latest_rows.sort_values("pred_15d", ascending=False).reset_index(drop=True)
@@ -1826,14 +1921,27 @@ def score_latest_swing_universe(
             except Exception:
                 hrp_weights_map = {}
 
+            # Keep the trained universe, cross-sectional ranks and sizing unchanged.
+            # Score other current equities separately for paper observation only.
+            latest_rows["observation_only"] = False
+            if paper_scan and pit:
+                from core.universe import drop_superseded_aliases
+                broad = build_swing_panel(drop_superseded_aliases(historical_data),
+                                          include_targets=False, horizon_sessions=horizon_s, pit_filter=False)
+                extra = broad.loc[(broad["dt"] == latest_dt) &
+                                  ~broad["symbol"].str.upper().isin(present_syms | {"NIFTY50"})].dropna(subset=feat_cols).copy()
+                if not extra.empty:
+                    extra["pred_15d"] = model.predict(extra[feat_cols])
+                    extra = extra.loc[np.isfinite(extra["pred_15d"])].sort_values("pred_15d", ascending=False)
+                    extra["observation_only"] = True
+                    latest_rows = pd.concat([latest_rows, extra], ignore_index=True)
+
             if use_cache and base_key is not None:
                 if len(_LATEST_PANEL_CACHE) > 4:
                     _LATEST_PANEL_CACHE.clear()
                 _LATEST_PANEL_CACHE[base_key] = {
                     "data_source": data_source,
-                    "legacy": legacy,
                     "run_id": run_id,
-                    "paper_legacy_digest": paper_legacy_digest,
                     "model_cfg": dict(model_cfg),
                     "horizon_s": horizon_s,
                     "edge_buf": edge_buf,
@@ -1853,7 +1961,7 @@ def score_latest_swing_universe(
         eff_max_per_sector = int(model_cfg.get("max_per_sector") or SWING_MAX_PER_SECTOR)
         eff_rebalance_step = int(model_cfg.get("rebalance_step") or SWING_REBALANCE_STEP)
         eff_max_pos_pct = float(model_cfg.get("max_position_pct") or SWING_MAX_POSITION_PCT)
-        eff_hyst_pct = float(model_cfg.get("turnover_hysteresis_pct") or SWING_TURNOVER_HYSTERESIS_PCT)
+        eff_hyst_pct = float(model_cfg.get("turnover_hysteresis_pct", SWING_TURNOVER_HYSTERESIS_PCT))
         eff_vol_gate = float(model_cfg.get("max_vol_pct") or SWING_EXTREME_VOL_THRESHOLD_PCT)
         eff_profile = str(model_cfg.get("config_profile") or "default")
         if eff_profile == "production" and abs(float(total_allocation_pct) - SWING_TOTAL_ALLOCATION_PCT) < 1e-6:
@@ -1882,16 +1990,19 @@ def score_latest_swing_universe(
             max_vol_pct=eff_vol_gate,
         )
         if bool(model_cfg.get("regime_throttling", False)):
+            effective_total_allocation_pct = float(vol_targeted_alloc_pct)
+        elif strategy_sizing_mode in {"hrp", "inverse_vol"} and mkt_vol_live > 0:
+            vol_scale = max(0.5, min(1.0, float(DEFAULT_SWING_CFG.target_ann_vol_pct) / max(float(mkt_vol_live), 1.0)))
+            effective_total_allocation_pct = round(float(total_allocation_pct) * vol_scale, 2)
+        else:
+            effective_total_allocation_pct = float(total_allocation_pct)
+
+        if bool(model_cfg.get("regime_throttling", False)) or (strategy_sizing_mode in {"hrp", "inverse_vol"} and mkt_vol_live > 0):
             nominal_slot_pct = min(
-                float(vol_targeted_alloc_pct) / (tranches * batch_slots),
+                float(effective_total_allocation_pct) / (tranches * batch_slots),
                 eff_max_pos_pct,
             )
             base_budget = float(capital) * (nominal_slot_pct / 100.0)
-        effective_total_allocation_pct = (
-            float(vol_targeted_alloc_pct)
-            if bool(model_cfg.get("regime_throttling", False))
-            else float(total_allocation_pct)
-        )
 
         held_upper = {str(s).upper() for s in (held_symbols or set())}
         top_score_live = float(latest_rows["pred_15d"].iloc[0]) if len(latest_rows) else 0.0
@@ -1928,7 +2039,7 @@ def score_latest_swing_universe(
             net_after_cost = round(pred_pct - cost_pct, 3)
             clears_rupee_cost = bool(pred_pct > (cost_pct + edge_buf))
             is_liquid = bool(min_addv_req <= 0 or addv_inr >= min_addv_req)
-            is_core = (legacy and sym_u != "NIFTY50") or sym_u in eligible_set
+            is_core = sym_u in eligible_set and not row["observation_only"]
             factor_prof = get_symbol_factor_profile(sym_u, as_of_date=latest_dt.date(), allow_network=False)
             fund_info = factor_prof.get("fundamentals") or {}
             cal_info = factor_prof.get("calendar") or {}
@@ -1936,6 +2047,11 @@ def score_latest_swing_universe(
             risk_veto = bool(factor_prof.get("entry_risk_veto", False))
             risk_reasons = list(factor_prof.get("entry_risk_reasons") or [])
 
+            if not row.get("trend_entry_allowed", True):
+                risk_veto = True
+                risk_reasons.append("Entry requires a positive 20-session Nifty return and valid stock history"
+                                    if "weak_stock_discount_pct" in row else
+                                    "Entry requires positive 20-session Nifty and 60-session stock returns")
             actionable = is_core and qty > 0 and clears_rupee_cost and is_liquid and not risk_veto and sym_u not in held_upper
             entry = {
                 "rank": rank_idx + 1,
@@ -1945,11 +2061,16 @@ def score_latest_swing_universe(
                 "symbol": sym,
                 "sector": sector,
                 "core_eligible": is_core,
+                "observation_only": bool(row["observation_only"]),
                 "direction": "LONG" if actionable else "NO_TRADE",
                 "product": "D",
                 "horizon_sessions": horizon_s,
                 "last_close": close_px,
                 "predicted_15d_gross_pct": pred_pct,
+                "trend_entry_allowed": bool(row.get("trend_entry_allowed", True)),
+                "weak_stock_discount_pct": row.get("weak_stock_discount_pct"),
+                "exit_effect_pct": row.get("exit_effect_pct"),
+                "positive_exit_probability": row.get("positive_exit_probability"),
                 "predicted_15d_net_pct": net_after_cost,
                 "meta_win_probability": None,
                 "estimated_rt_cost_inr": rt_cost["total_cost_inr"],
@@ -2033,8 +2154,8 @@ def score_latest_swing_universe(
             "as_of": latest_dt.isoformat(),
             "stale_days": stale_days,
             "run_id": run_id,
-            "paper_legacy_digest": paper_legacy_digest,
             "paper_research_only": True,
+            "paper_model": paper_scan and model_path != SWING_MODEL_PATH,
             "config_profile": eff_profile,
             "entry_buffer_pct": edge_buf,
             "nifty_above_sma200": bool(float(latest_rows["mkt_above_sma200"].iloc[0]) >= 0.5),
