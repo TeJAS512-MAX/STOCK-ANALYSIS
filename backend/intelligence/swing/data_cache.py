@@ -134,9 +134,9 @@ async def refresh_daily_cache_from_upstox_to(
     try:
         from core.universe import drop_superseded_aliases
 
-        cache: dict[str, list[dict[str, Any]]] = drop_superseded_aliases(
-            json.loads(daily_cache_path.read_text(encoding="utf-8"))
-        )
+        raw_cache = json.loads(daily_cache_path.read_text(encoding="utf-8"))
+        cache: dict[str, list[dict[str, Any]]] = drop_superseded_aliases(raw_cache)
+        alias_dropped = len(cache) != len(raw_cache)
     except (json.JSONDecodeError, OSError) as exc:
         return {"status": "error", "reason": str(exc), "updated_symbols": 0, "repaired_split_symbols": []}
 
@@ -166,8 +166,10 @@ async def refresh_daily_cache_from_upstox_to(
         elif has_corporate_action_seam(existing_bars, bars) or has_recent_split_jump(existing_bars):
             seam_targets.append(sym)
         else:
-            cache[sym] = merge_candle_series(existing_bars, bars)
-            updated_symbols += 1
+            merged = merge_candle_series(existing_bars, bars)
+            if merged != existing_bars:
+                cache[sym] = merged
+                updated_symbols += 1
 
     if seam_targets:
         repaired_results = await asyncio.gather(*[_fetch_sym(s, 3650) for s in seam_targets])
@@ -182,7 +184,7 @@ async def refresh_daily_cache_from_upstox_to(
     # Never synthesize a daily close from a partial intraday series.
     intraday_today_merged = 0
 
-    if updated_symbols > 0:
+    if updated_symbols > 0 or alias_dropped:
         tmp = daily_cache_path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(cache), encoding="utf-8")
         tmp.replace(daily_cache_path)

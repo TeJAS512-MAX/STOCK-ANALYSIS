@@ -48,6 +48,9 @@ def _reset_singleton_cooldowns():
 
         sig_mod._SIGNALS_CACHE.update({"ts": 0.0, "payload": None})
         sig_mod._SWING_CACHE.clear()
+        from intelligence import swing_alpha as sa_mod
+        sa_mod._LATEST_SWING_CACHE.clear()
+        sa_mod._LATEST_PANEL_CACHE.clear()
     except Exception:
         pass
 

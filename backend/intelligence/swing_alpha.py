@@ -1381,6 +1381,7 @@ def get_swing_status() -> dict[str, Any]:
         return {"state": "unavailable", "swing_oos_ready": False}
 
 
+_LATEST_PANEL_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
 _LATEST_SWING_CACHE: dict[str, Any] = {}
 _LATEST_SWING_LOCK = threading.Lock()
 
@@ -1400,15 +1401,20 @@ def score_latest_swing_universe(
     # the walk-forward portfolio, so they cannot change its forecast or size.
     use_cache = historical_data is None and "PYTEST_CURRENT_TEST" not in os.environ
     cache_key: tuple[Any, ...] | None = None
+    base_key: tuple[Any, ...] | None = None
     if use_cache:
         if not DAILY_CACHE_PATH.is_file():
             return {"status": "no_daily_cache", "recommendations": [], "all_ranked": []}
-        cache_key = (paper_scan,
+        base_key = (
+            paper_scan,
             str(SWING_MODEL_PATH),
             SWING_MODEL_PATH.stat().st_mtime_ns,
             SWING_REPORT_PATH.stat().st_mtime_ns if SWING_REPORT_PATH.is_file() else 0,
             str(DAILY_CACHE_PATH),
             DAILY_CACHE_PATH.stat().st_mtime_ns,
+        )
+        cache_key = (
+            *base_key,
             round(float(capital), 2),
             round(float(total_allocation_pct), 2),
             frozenset(str(s).upper() for s in (held_symbols or ())),
@@ -1433,69 +1439,147 @@ def score_latest_swing_universe(
                     "all_ranked": list(cached_hit["all_ranked"]),
                 }
 
-        data_source = "provided"
-        if historical_data is None:
-            from services.parquet_store import load_validated_daily_universe
-
-            historical_data, load_meta = load_validated_daily_universe(
-                json_fallback_path=DAILY_CACHE_PATH,
-                interval="daily",
-            )
-            if not historical_data:
-                return {"status": "no_daily_cache", "recommendations": [], "all_ranked": []}
-            data_source = str(load_meta.get("source") or "cached_upstox_daily")
-
-        import io
-        payload = SWING_MODEL_PATH.read_bytes()
-        manifest = json.loads(SWING_REPORT_PATH.read_text(encoding="utf-8"))
-        if (manifest.get("schema_version") != SWING_SCHEMA_VERSION
-                or hashlib.sha256(payload).hexdigest() != manifest.get("model_sha256")):
-            return {"status": "stale_or_mismatched_artifact", "recommendations": [], "all_ranked": []}
-        bundle = joblib.load(io.BytesIO(payload))
-        # The archived schema-9 pair predates run IDs. Only this pinned,
-        # hash-verified pair may use its original feature builder in paper.
-        from intelligence.paper_features_v1 import SWING_FEATURE_COLUMNS as archived_columns
-        legacy = (paper_scan and not bundle.get("run_id") and not manifest.get("run_id")
-                  and manifest["model_sha256"] == "a02994d3150b3bf62ed89ecc7bdb49623ec10608e8ba18af64cff27d19e237c1"
-                  and bundle.get("schema_version") == 9
-                  and bundle.get("feature_cols") == archived_columns
-                  and bundle.get("data_through") == manifest.get("data_through")
-                  and datetime.fromisoformat(str(bundle["generated_at"])) == datetime.fromisoformat(str(manifest["generated_at"])))
-        if not legacy and (not bundle.get("run_id") or bundle["run_id"] != manifest.get("run_id")):
-            return {"status": "run_mismatch", "recommendations": [], "all_ranked": []}
-        model = bundle["model"]
-        feat_cols = bundle["feature_cols"]
-        model_cfg = bundle.get("model_configuration") or {}
-        horizon_s = int(model_cfg.get("horizon_sessions") or SWING_HORIZON_SESSIONS)
-        edge_buf = float(model_cfg.get("entry_edge_buffer_pct", SWING_MIN_EDGE_BUFFER_PCT))
-        eligible_set = {str(s).upper() for s in (bundle.get("eligible_symbols") or [])}
-        if legacy:
-            from intelligence.paper_features_v1 import build_swing_feature_panel
-            panel = build_swing_feature_panel(historical_data, include_targets=False, horizon_sessions=horizon_s)
+        base_hit = _LATEST_PANEL_CACHE.get(base_key) if (use_cache and base_key is not None) else None
+        if base_hit is not None:
+            data_source = str(base_hit["data_source"])
+            legacy = bool(base_hit["legacy"])
+            run_id = base_hit["run_id"]
+            paper_legacy_digest = base_hit["paper_legacy_digest"]
+            model_cfg = dict(base_hit["model_cfg"])
+            horizon_s = int(base_hit["horizon_s"])
+            edge_buf = float(base_hit["edge_buf"])
+            eligible_set = set(base_hit["eligible_set"])
+            latest_rows = base_hit["latest_rows"].copy()
+            latest_dt = base_hit["latest_dt"]
+            spark_map = base_hit["spark_map"]
+            strategy_sizing_mode = str(base_hit["strategy_sizing_mode"])
+            med_vol = float(base_hit["med_vol"])
+            mkt_up_live = bool(base_hit["mkt_up_live"])
+            mkt_vol_live = float(base_hit["mkt_vol_live"])
+            hrp_weights_map = dict(base_hit["hrp_weights_map"])
         else:
-            panel = build_swing_panel(historical_data, include_targets=False, horizon_sessions=horizon_s, pit_filter=bundle.get("pit_filter") is True)
-        latest_rows = (
-            panel.dropna(subset=feat_cols)
-            .sort_values("dt")
-            .groupby("symbol", as_index=False)
-            .tail(1)
-            .copy()
-        )
-        if latest_rows.empty:
-            return {"status": "insufficient_history", "recommendations": [], "all_ranked": []}
+            data_source = "provided"
+            if historical_data is None:
+                from services.parquet_store import load_validated_daily_universe
 
-        latest_dt = latest_rows["dt"].max()
-        latest_rows = latest_rows[latest_rows["dt"] == latest_dt].copy()
-        present_syms = {str(s).upper() for s in latest_rows["symbol"]}
-        if "ETERNAL" in present_syms and "ZOMATO" in present_syms:
-            latest_rows = latest_rows[latest_rows["symbol"].str.upper() != "ZOMATO"].copy()
-        if eligible_set and not (eligible_set & present_syms):
-            return {"status": "universe_mismatch", "recommendations": [], "all_ranked": []}
+                historical_data, load_meta = load_validated_daily_universe(
+                    json_fallback_path=DAILY_CACHE_PATH,
+                    interval="daily",
+                )
+                if not historical_data:
+                    return {"status": "no_daily_cache", "recommendations": [], "all_ranked": []}
+                data_source = str(load_meta.get("source") or "cached_upstox_daily")
 
-        latest_rows["pred_15d"] = model.predict(latest_rows[feat_cols])
-        if not np.isfinite(latest_rows["pred_15d"]).all():
-            return {"status": "invalid_predictions", "recommendations": [], "all_ranked": []}
-        latest_rows = latest_rows.sort_values("pred_15d", ascending=False).reset_index(drop=True)
+            import io
+            payload = SWING_MODEL_PATH.read_bytes()
+            manifest = json.loads(SWING_REPORT_PATH.read_text(encoding="utf-8"))
+            if (manifest.get("schema_version") != SWING_SCHEMA_VERSION
+                    or hashlib.sha256(payload).hexdigest() != manifest.get("model_sha256")):
+                return {"status": "stale_or_mismatched_artifact", "recommendations": [], "all_ranked": []}
+            bundle = joblib.load(io.BytesIO(payload))
+            # The archived schema-9 pair predates run IDs. Only this pinned,
+            # hash-verified pair may use its original feature builder in paper.
+            from intelligence.paper_features_v1 import SWING_FEATURE_COLUMNS as archived_columns
+            legacy = (paper_scan and not bundle.get("run_id") and not manifest.get("run_id")
+                      and manifest["model_sha256"] == "a02994d3150b3bf62ed89ecc7bdb49623ec10608e8ba18af64cff27d19e237c1"
+                      and bundle.get("schema_version") == 9
+                      and bundle.get("feature_cols") == archived_columns
+                      and bundle.get("data_through") == manifest.get("data_through")
+                      and datetime.fromisoformat(str(bundle["generated_at"])) == datetime.fromisoformat(str(manifest["generated_at"])))
+            if not legacy and (not bundle.get("run_id") or bundle["run_id"] != manifest.get("run_id")):
+                return {"status": "run_mismatch", "recommendations": [], "all_ranked": []}
+            run_id = None if legacy else bundle["run_id"]
+            paper_legacy_digest = manifest["model_sha256"] if legacy else None
+            model = bundle["model"]
+            feat_cols = bundle["feature_cols"]
+            model_cfg = bundle.get("model_configuration") or {}
+            horizon_s = int(model_cfg.get("horizon_sessions") or SWING_HORIZON_SESSIONS)
+            edge_buf = float(model_cfg.get("entry_edge_buffer_pct", SWING_MIN_EDGE_BUFFER_PCT))
+            eligible_set = {str(s).upper() for s in (bundle.get("eligible_symbols") or [])}
+            if legacy:
+                from intelligence.paper_features_v1 import build_swing_feature_panel
+                panel = build_swing_feature_panel(historical_data, include_targets=False, horizon_sessions=horizon_s)
+            else:
+                panel = build_swing_panel(historical_data, include_targets=False, horizon_sessions=horizon_s, pit_filter=bundle.get("pit_filter") is True)
+            latest_rows = (
+                panel.dropna(subset=feat_cols)
+                .sort_values("dt")
+                .groupby("symbol", as_index=False)
+                .tail(1)
+                .copy()
+            )
+            if latest_rows.empty:
+                return {"status": "insufficient_history", "recommendations": [], "all_ranked": []}
+
+            latest_dt = latest_rows["dt"].max()
+            latest_rows = latest_rows[latest_rows["dt"] == latest_dt].copy()
+            present_syms = {str(s).upper() for s in latest_rows["symbol"]}
+            if "ETERNAL" in present_syms and "ZOMATO" in present_syms:
+                latest_rows = latest_rows[latest_rows["symbol"].str.upper() != "ZOMATO"].copy()
+            if eligible_set and not (eligible_set & present_syms):
+                return {"status": "universe_mismatch", "recommendations": [], "all_ranked": []}
+
+            latest_rows["pred_15d"] = model.predict(latest_rows[feat_cols])
+            if not np.isfinite(latest_rows["pred_15d"]).all():
+                return {"status": "invalid_predictions", "recommendations": [], "all_ranked": []}
+            latest_rows = latest_rows.sort_values("pred_15d", ascending=False).reset_index(drop=True)
+
+            spark_map: dict[str, list[float]] = {}
+            for sym, candles in historical_data.items():
+                s_up = str(sym).upper()
+                if s_up == "NIFTY50" or not candles:
+                    continue
+                spark_map[s_up] = [round(float(c["close"]), 2) for c in candles[-15:]]
+
+            # Use the allocation and sizing policy named by the validated model bundle.
+            strategy_sizing_mode = str(model_cfg.get("sizing_mode") or "equal").lower()
+            if strategy_sizing_mode not in {"hrp", "inverse_vol", "equal"}:
+                strategy_sizing_mode = "equal"
+
+            # Inverse-volatility median anchor for live relative weighting
+            med_vol = float(latest_rows["vol_20"].median()) if len(latest_rows) else 1.5
+            med_vol = max(med_vol, 0.5)
+
+            # Live HRP correlation-aware weights across eligible top-ranked names (matches backtest)
+            from intelligence.swing.simulator import compute_hrp_weights
+
+            mkt_up_live = float(latest_rows["mkt_above_sma200"].iloc[0]) >= 0.5
+            mkt_vol_live = float(latest_rows["mkt_vol_20"].iloc[0])
+            hrp_weights_map: dict[str, float] = {}
+            try:
+                cand_syms = [str(s).upper() for s in latest_rows["symbol"].head(SWING_MAX_POSITIONS * 2)]
+                cand_vols = [max(float(v), 0.5) for v in latest_rows["vol_20"].head(SWING_MAX_POSITIONS * 2)]
+                if len(cand_syms) >= 3 and "ret_1" in panel.columns:
+                    ret_piv = panel[panel["symbol"].str.upper().isin(cand_syms)].pivot_table(
+                        index="dt", columns="symbol", values="ret_1", aggfunc="last"
+                    ).tail(60)
+                    ret_piv.columns = [str(c).upper() for c in ret_piv.columns]
+                    w_arr = compute_hrp_weights(ret_piv, cand_syms, cand_vols)
+                    hrp_weights_map = {s: float(w) * len(cand_syms) for s, w in zip(cand_syms, w_arr)}
+            except Exception:
+                hrp_weights_map = {}
+
+            if use_cache and base_key is not None:
+                if len(_LATEST_PANEL_CACHE) > 4:
+                    _LATEST_PANEL_CACHE.clear()
+                _LATEST_PANEL_CACHE[base_key] = {
+                    "data_source": data_source,
+                    "legacy": legacy,
+                    "run_id": run_id,
+                    "paper_legacy_digest": paper_legacy_digest,
+                    "model_cfg": dict(model_cfg),
+                    "horizon_s": horizon_s,
+                    "edge_buf": edge_buf,
+                    "eligible_set": set(eligible_set),
+                    "latest_rows": latest_rows.copy(),
+                    "latest_dt": latest_dt,
+                    "spark_map": spark_map,
+                    "strategy_sizing_mode": strategy_sizing_mode,
+                    "med_vol": med_vol,
+                    "mkt_up_live": mkt_up_live,
+                    "mkt_vol_live": mkt_vol_live,
+                    "hrp_weights_map": dict(hrp_weights_map),
+                }
 
         min_addv_req = SWING_MIN_ADDV_INR
 
@@ -1515,27 +1599,6 @@ def score_latest_swing_universe(
         all_ranked: list[dict[str, Any]] = []
         sec_counts: dict[str, int] = {}
 
-        spark_map: dict[str, list[float]] = {}
-        for sym, candles in historical_data.items():
-            s_up = str(sym).upper()
-            if s_up == "NIFTY50" or not candles:
-                continue
-            spark_map[s_up] = [round(float(c["close"]), 2) for c in candles[-15:]]
-
-        # Use the allocation and sizing policy named by the validated model bundle.
-        strategy_sizing_mode = str(model_cfg.get("sizing_mode") or "equal").lower()
-        if strategy_sizing_mode not in {"hrp", "inverse_vol", "equal"}:
-            strategy_sizing_mode = "equal"
-
-        # Inverse-volatility median anchor for live relative weighting
-        med_vol = float(latest_rows["vol_20"].median()) if len(latest_rows) else 1.5
-        med_vol = max(med_vol, 0.5)
-
-        # Live HRP correlation-aware weights across eligible top-ranked names (matches backtest)
-        from intelligence.swing.simulator import compute_hrp_weights
-
-        mkt_up_live = float(latest_rows["mkt_above_sma200"].iloc[0]) >= 0.5
-        mkt_vol_live = float(latest_rows["mkt_vol_20"].iloc[0])
         vol_targeted_alloc_pct = _regime_allocation_pct(
             1.0 if mkt_up_live else 0.0,
             mkt_vol_live,
@@ -1552,19 +1615,6 @@ def score_latest_swing_universe(
             if bool(model_cfg.get("regime_throttling", False))
             else float(total_allocation_pct)
         )
-        hrp_weights_map: dict[str, float] = {}
-        try:
-            cand_syms = [str(s).upper() for s in latest_rows["symbol"].head(SWING_MAX_POSITIONS * 2)]
-            cand_vols = [max(float(v), 0.5) for v in latest_rows["vol_20"].head(SWING_MAX_POSITIONS * 2)]
-            if len(cand_syms) >= 3 and "ret_1" in panel.columns:
-                ret_piv = panel[panel["symbol"].str.upper().isin(cand_syms)].pivot_table(
-                    index="dt", columns="symbol", values="ret_1", aggfunc="last"
-                ).tail(60)
-                ret_piv.columns = [str(c).upper() for c in ret_piv.columns]
-                w_arr = compute_hrp_weights(ret_piv, cand_syms, cand_vols)
-                hrp_weights_map = {s: float(w) * len(cand_syms) for s, w in zip(cand_syms, w_arr)}
-        except Exception:
-            hrp_weights_map = {}
 
         held_upper = {str(s).upper() for s in (held_symbols or set())}
         top_score_live = float(latest_rows["pred_15d"].iloc[0]) if len(latest_rows) else 0.0
@@ -1705,8 +1755,8 @@ def score_latest_swing_universe(
             "data_source": data_source,
             "as_of": latest_dt.isoformat(),
             "stale_days": stale_days,
-            "run_id": None if legacy else bundle["run_id"],
-            "paper_legacy_digest": manifest["model_sha256"] if legacy else None,
+            "run_id": run_id,
+            "paper_legacy_digest": paper_legacy_digest,
             "paper_research_only": True,
             "entry_buffer_pct": edge_buf,
             "nifty_above_sma200": bool(float(latest_rows["mkt_above_sma200"].iloc[0]) >= 0.5),

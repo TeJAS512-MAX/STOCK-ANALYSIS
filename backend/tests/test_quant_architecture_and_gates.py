@@ -862,3 +862,137 @@ def test_allocate_swing_entries_broadest_affordable_basket():
     assert expensive == 1
     assert blocked == 1
 
+
+@pytest.mark.asyncio
+async def test_daily_cache_refresh_skips_disk_rewrite_when_bars_unchanged(monkeypatch, tmp_path):
+    """Unchanged weekend/closed-session daily refreshes must not rewrite JSON or bust caches."""
+    from intelligence.swing import data_cache
+    from services.providers import upstox_market_data as umd
+
+    monkeypatch.setenv("UPSTOX_ANALYTICS_TOKEN", "test-tok")
+    monkeypatch.setattr(umd, "INSTRUMENT_KEYS", {"TCS": "NSE_EQ|INE467B01029"})
+    bars = [
+        {"timestamp": "2026-12-23T00:00:00+05:30", "open": 4000.0, "high": 4020.0, "low": 3990.0, "close": 4010.0, "volume": 1000},
+        {"timestamp": "2026-12-24T00:00:00+05:30", "open": 4010.0, "high": 4030.0, "low": 4005.0, "close": 4025.0, "volume": 1100},
+    ]
+    cache_path = tmp_path / "daily.json"
+    cache_path.write_text(json.dumps({"NIFTY50": bars, "TCS": bars}), encoding="utf-8")
+    before_mtime = cache_path.stat().st_mtime_ns
+
+    async def _same_bars(sym: str, days_back: int = 60):
+        return [dict(b) for b in bars]
+
+    monkeypatch.setattr(umd, "get_daily_history_v3", _same_bars)
+    res = await data_cache.refresh_daily_cache_from_upstox_to(cache_path, days_back=60, full_refresh=False)
+    assert res["status"] == "no_updates"
+    assert res["updated_symbols"] == 0
+    assert cache_path.stat().st_mtime_ns == before_mtime
+
+
+def test_score_latest_swing_universe_reuses_panel_cache_across_capital(monkeypatch, tmp_path):
+    """Changing capital across routes (/signals, /ask, /boss) reuses _LATEST_PANEL_CACHE cleanly."""
+    import hashlib
+    import io
+    import joblib
+    import numpy as np
+    import pandas as pd
+    from sklearn.dummy import DummyRegressor
+    from intelligence import swing_alpha as sa_mod
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    sa_mod._LATEST_PANEL_CACHE.clear()
+    sa_mod._LATEST_SWING_CACHE.clear()
+
+    model_path = tmp_path / "model.joblib"
+    report_path = tmp_path / "report.json"
+    daily_path = tmp_path / "daily.json"
+    daily_path.write_text("{}", encoding="utf-8")
+
+    dummy_mdl = DummyRegressor(strategy="constant", constant=2.5).fit([[0.0]], [2.5])
+    buf = io.BytesIO()
+    joblib.dump({
+        "run_id": "run-cache-test",
+        "model": dummy_mdl,
+        "feature_cols": ["ret_20"],
+        "model_configuration": {"horizon_sessions": 15, "sizing_mode": "equal", "regime_throttling": False},
+        "eligible_symbols": ["TCS"],
+    }, buf)
+    payload = buf.getvalue()
+    model_path.write_bytes(payload)
+    report_path.write_text(json.dumps({
+        "schema_version": sa_mod.SWING_SCHEMA_VERSION,
+        "run_id": "run-cache-test",
+        "model_sha256": hashlib.sha256(payload).hexdigest(),
+    }), encoding="utf-8")
+
+    monkeypatch.setattr(sa_mod, "SWING_MODEL_PATH", model_path)
+    monkeypatch.setattr(sa_mod, "SWING_REPORT_PATH", report_path)
+    monkeypatch.setattr(sa_mod, "DAILY_CACHE_PATH", daily_path)
+    monkeypatch.setattr(
+        "services.parquet_store.load_validated_daily_universe",
+        lambda **kw: ({"NIFTY50": [{"close": 24000.0}], "TCS": [{"close": 4000.0}]}, {"source": "mock"}),
+    )
+
+    build_calls = {"n": 0}
+
+    def _fake_panel(*a, **kw):
+        build_calls["n"] += 1
+        return pd.DataFrame([{
+            "dt": pd.Timestamp("2026-12-24", tz="Asia/Kolkata"),
+            "symbol": "TCS",
+            "sector": "IT",
+            "close": 4000.0,
+            "ret_20": 2.0,
+            "vol_20": 1.2,
+            "addv_20_inr": 500_000_000.0,
+            "mkt_above_sma200": 1.0,
+            "mkt_above_sma50": 1.0,
+            "mkt_vol_20": 12.0,
+            "rsi14": 55.0,
+            "sharpe_20": 1.0,
+            "sma200_dist": 4.0,
+            "sma20_dist": 1.5,
+            "dist_20_high": -1.0,
+            "dist_60_high": -2.0,
+        }])
+
+    monkeypatch.setattr(sa_mod, "build_swing_panel", _fake_panel)
+    try:
+        r1 = sa_mod.score_latest_swing_universe(capital=50_000.0)
+        r2 = sa_mod.score_latest_swing_universe(capital=96_846.06)
+        assert r1["status"] == "ok" and r2["status"] == "ok"
+        assert build_calls["n"] == 1
+        assert r1["capital"] == 50_000.0 and r2["capital"] == 96_846.06
+    finally:
+        sa_mod._LATEST_PANEL_CACHE.clear()
+        sa_mod._LATEST_SWING_CACHE.clear()
+
+
+@pytest.mark.asyncio
+async def test_boss_route_uses_broker_total_equity(monkeypatch):
+    from api.routes import agents as agents_route
+    from trading import bot_engine as be_mod
+
+    seen = {}
+
+    class _Broker:
+        async def get_account(self):
+            return {"total_equity": 96846.06, "cash": 77573.06}
+
+    async def _fake_boss(symbol: str, capital: float = 50_000.0, **kw):
+        seen["symbol"] = symbol
+        seen["capital"] = capital
+        return {"symbol": symbol, "decision": "HOLD"}
+
+    orig_broker = be_mod.engine.broker
+    be_mod.engine.broker = _Broker()
+    monkeypatch.setattr("intelligence.boss_agent.evaluate_symbol_boss", _fake_boss)
+    try:
+        res = await agents_route.get_boss_symbol_evaluation("RELIANCE")
+        assert res["symbol"] == "RELIANCE"
+        assert seen == {"symbol": "RELIANCE", "capital": 96846.06}
+    finally:
+        be_mod.engine.broker = orig_broker
+
+
+

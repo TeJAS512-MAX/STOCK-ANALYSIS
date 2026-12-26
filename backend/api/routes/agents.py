@@ -99,7 +99,7 @@ async def get_boss_symbol_evaluation(symbol: str):
     if getattr(engine, "broker", None) is not None:
         try:
             acct = await engine.broker.get_account()
-            cap = float(acct.get("equity") or acct.get("cash") or cap)
+            cap = float(acct.get("total_equity") or acct.get("equity") or acct.get("cash") or cap)
         except Exception:
             pass
     try:
