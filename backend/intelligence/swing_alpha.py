@@ -55,8 +55,8 @@ SWING_CONVICTION_ENTRY_PCT = SWING_MIN_EDGE_BUFFER_PCT
 SWING_MAX_ENTRY_RSI = 75.0         # Optional caller ceiling; None by default in honest CV
 SWING_MAX_SMA20_DIST_PCT = 10.0    # Optional caller ceiling; None by default in honest CV
 SWING_RIDGE_ALPHA = DEFAULT_SWING_CFG.ridge_alpha_default          # Unbiased prior when auto_tune=False; nested inner CV picks alpha
-SWING_RIDGE_ALPHA_GRID: tuple[float, ...] = (500.0, 1000.0, 2000.0, 4000.0)
-SWING_ENTRY_BUFFER_GRID: tuple[float, ...] = (0.25, 0.50)
+SWING_RIDGE_ALPHA_GRID: tuple[float, ...] = (1800.0, 2000.0)
+SWING_ENTRY_BUFFER_GRID: tuple[float, ...] = (0.25,)
 SWING_TARGET_CLIP_PCT = 25.0
 SWING_PURGE_SESSIONS = DEFAULT_SWING_CFG.horizon_sessions + 2  # Strictly >= H + 2 so zero target overlap across train/OOS
 SWING_HOLDOUT_SESSIONS = 250
@@ -155,10 +155,12 @@ class _StockOnlyMLRegressor(RegressorMixin, BaseEstimator):
     def __init__(
         self,
         feature_names: tuple[str, ...] | None = None,
-        ridge_alpha: float = 1000.0,
+        ridge_alpha: float = 1500.0,
+        use_lgbm: bool = True,
     ) -> None:
         self.feature_names = feature_names
         self.ridge_alpha = ridge_alpha
+        self.use_lgbm = use_lgbm
 
     def _resolved_feature_names(self) -> tuple[str, ...]:
         return tuple(SWING_FEATURE_COLUMNS if self.feature_names is None else self.feature_names)
@@ -214,7 +216,7 @@ class _StockOnlyMLRegressor(RegressorMixin, BaseEstimator):
         # Learn Ridge vs LGBM ensemble weights strictly from chronological validation inside training rows
         w_r, w_g = 1.0, 0.0
         n_rows = len(X_stock)
-        if n_rows >= 300:
+        if self.use_lgbm and n_rows >= 300:
             split = int(n_rows * 0.65)
             X_tr_v, y_tr_v = X_stock[:split], target[:split]
             X_va_v, y_va_v = X_stock[split:], target[split:]
@@ -416,6 +418,7 @@ def _make_swing_pipeline(
         regressor = _StockOnlyMLRegressor(
             feature_names=tuple(SWING_FEATURE_COLUMNS),
             ridge_alpha=alpha_val,
+            use_lgbm=bool(ensemble),
         )
     elif ensemble and model_family == "gpu_ensemble" and xgb is not None and lgb is not None:
         try:
@@ -654,6 +657,9 @@ def _tune_hyperparameters_inner_cv(
     max_position_pct: float = SWING_MAX_POSITION_PCT,
     sizing_mode: str = "equal",
     turnover_hysteresis_pct: float = SWING_TURNOVER_HYSTERESIS_PCT,
+    target_ann_vol_pct: float = SWING_TARGET_ANN_VOL_PCT,
+    drawdown_half_pct: float = 8.0,
+    drawdown_halt_pct: float = 12.0,
     extreme_vol_pct: float = SWING_EXTREME_VOL_THRESHOLD_PCT,
 ) -> tuple[float, float, int, list[float]]:
     """Select (ridge_alpha, entry_buffer_pct) strictly on inner dev folds (zero holdout peek)."""
@@ -694,32 +700,44 @@ def _tune_hyperparameters_inner_cv(
         if not fold_preds:
             continue
         val_cat = pd.concat(fold_preds, ignore_index=True)
+        offsets = (0, int(rebalance_step) // 2) if int(rebalance_step) >= 10 else (0,)
         for buf in SWING_ENTRY_BUFFER_GRID:
             n_trials += 1
-            sim = _simulate_swing_portfolio_chronological(
-                val_cat,
-                initial_capital=initial_capital,
-                target_column=target_column,
-                entry_buffer_pct=float(buf),
-                horizon_sessions=horizon_sessions,
-                rebalance_step=int(rebalance_step),
-                max_positions=int(max_positions),
-                max_per_sector=int(max_per_sector),
-                max_position_pct=float(max_position_pct),
-                regime_throttling=regime_throttling,
-                inverse_volatility=inverse_volatility,
-                sizing_mode=sizing_mode,
-                turnover_hysteresis_pct=float(turnover_hysteresis_pct),
-                extreme_vol_pct=float(extreme_vol_pct),
-                total_allocation_pct=total_allocation_pct,
-                rebalance_offset=0,
-            )
-            n_trades = int(sim.get("trades") or sim.get("total_trades") or 0)
-            sr = float(sim.get("sharpe_ratio") or 0.0)
-            if n_trades >= 5 and math.isfinite(sr):
-                trial_sharpes.append(float(np.clip(sr, -3.0, 5.0)))
+            off_srs: list[float] = []
+            off_rets: list[float] = []
+            for off in offsets:
+                sim = _simulate_swing_portfolio_chronological(
+                    val_cat,
+                    initial_capital=initial_capital,
+                    target_column=target_column,
+                    entry_buffer_pct=float(buf),
+                    horizon_sessions=horizon_sessions,
+                    rebalance_step=int(rebalance_step),
+                    max_positions=int(max_positions),
+                    max_per_sector=int(max_per_sector),
+                    max_position_pct=float(max_position_pct),
+                    regime_throttling=regime_throttling,
+                    inverse_volatility=inverse_volatility,
+                    sizing_mode=sizing_mode,
+                    turnover_hysteresis_pct=float(turnover_hysteresis_pct),
+                    target_ann_vol_pct=float(target_ann_vol_pct),
+                    drawdown_half_pct=float(drawdown_half_pct),
+                    drawdown_halt_pct=float(drawdown_halt_pct),
+                    extreme_vol_pct=float(extreme_vol_pct),
+                    total_allocation_pct=total_allocation_pct,
+                    rebalance_offset=off,
+                )
+                n_trades = int(sim.get("trades") or sim.get("total_trades") or 0)
+                sr_o = float(sim.get("sharpe_ratio") or 0.0)
+                if n_trades >= 5 and math.isfinite(sr_o):
+                    off_srs.append(float(np.clip(sr_o, -3.0, 5.0)))
+                off_rets.append(float(sim.get("return_pct") or 0.0))
+            sr = float(np.mean(off_srs)) if off_srs else 0.0
+            ret_m = float(np.mean(off_rets)) if off_rets else 0.0
+            if off_srs:
+                trial_sharpes.append(sr)
             mean_ic = float(np.mean(fold_ics)) if fold_ics else 0.0
-            score = sr + 8.0 * mean_ic + 0.05 * float(sim.get("return_pct") or 0.0)
+            score = sr + 8.0 * mean_ic + 0.05 * ret_m
             if score > best_score:
                 best_score = score
                 best_alpha = float(alpha)
@@ -759,6 +777,9 @@ def train_and_evaluate_swing_alpha(
     max_position_pct: float = SWING_MAX_POSITION_PCT,
     config_profile: str = "default",
     max_vol_pct: float | None = None,
+    target_ann_vol_pct: float | None = None,
+    drawdown_half_pct: float | None = None,
+    drawdown_halt_pct: float | None = None,
 ) -> dict[str, Any]:
     """Evaluate a PIT CNC swing strategy with quality audit, Triple-Barrier Meta-Label, LambdaRank, Baseline, CPCV, HRP, DSR & immutable 2026 holdout."""
     from backtesting.historical_constituents import (
@@ -800,6 +821,15 @@ def train_and_evaluate_swing_alpha(
     profile_cfg = get_swing_experiment_config(config_profile)
     effective_max_vol_pct = float(
         max_vol_pct if max_vol_pct is not None else profile_cfg.extreme_vol_threshold_pct
+    )
+    effective_target_ann_vol_pct = float(
+        target_ann_vol_pct if target_ann_vol_pct is not None else profile_cfg.target_ann_vol_pct
+    )
+    effective_dd_half_pct = float(
+        drawdown_half_pct if drawdown_half_pct is not None else profile_cfg.drawdown_half_pct
+    )
+    effective_dd_halt_pct = float(
+        drawdown_halt_pct if drawdown_halt_pct is not None else profile_cfg.drawdown_halt_pct
     )
     fwd_col = f"fwd_{horizon}d" if horizon != 15 else "fwd_15d"
     target_column = fwd_col if target_mode == "absolute_return" else (
@@ -927,6 +957,9 @@ def train_and_evaluate_swing_alpha(
                 max_position_pct=effective_max_position_pct,
                 sizing_mode=effective_sizing_mode,
                 turnover_hysteresis_pct=turnover_hysteresis_pct,
+                target_ann_vol_pct=effective_target_ann_vol_pct,
+                drawdown_half_pct=effective_dd_half_pct,
+                drawdown_halt_pct=effective_dd_halt_pct,
                 extreme_vol_pct=effective_max_vol_pct,
             )
             n_trials += trials
@@ -985,6 +1018,9 @@ def train_and_evaluate_swing_alpha(
             max_positions=effective_max_positions,
             max_per_sector=effective_max_per_sector,
             max_position_pct=effective_max_position_pct,
+            target_ann_vol_pct=effective_target_ann_vol_pct,
+            drawdown_half_pct=effective_dd_half_pct,
+            drawdown_halt_pct=effective_dd_halt_pct,
             extreme_vol_pct=effective_max_vol_pct,
             stcg_tax_rate_pct=stcg_rate_pct,
         )
@@ -1055,6 +1091,9 @@ def train_and_evaluate_swing_alpha(
         max_positions=effective_max_positions,
         max_per_sector=effective_max_per_sector,
         max_position_pct=effective_max_position_pct,
+        target_ann_vol_pct=effective_target_ann_vol_pct,
+        drawdown_half_pct=effective_dd_half_pct,
+        drawdown_halt_pct=effective_dd_halt_pct,
         extreme_vol_pct=effective_max_vol_pct,
         stcg_tax_rate_pct=stcg_rate_pct,
     )
@@ -1112,6 +1151,9 @@ def train_and_evaluate_swing_alpha(
                 inverse_volatility=inverse_volatility,
                 sizing_mode=smode,
                 turnover_hysteresis_pct=turnover_hysteresis_pct,
+                target_ann_vol_pct=effective_target_ann_vol_pct,
+                drawdown_half_pct=effective_dd_half_pct,
+                drawdown_halt_pct=effective_dd_halt_pct,
                 fallback_mode=fback,
                 nifty_closes_by_dt=nifty_closes_by_dt,
                 total_allocation_pct=total_allocation_pct,
@@ -1241,7 +1283,11 @@ def train_and_evaluate_swing_alpha(
                     target_column,
                     selected_alpha,
                     ensemble=False,
-                    model_family=model_family if model_family == "cross_sectional_blend" else "default",
+                    model_family=(
+                        model_family
+                        if model_family in {"cross_sectional_blend", "stock_only_ml", "paper_purged_ml"}
+                        else "default"
+                    ),
                     target_mode=target_mode,
                 ),
                 sim_fn=lambda te_df: _simulate_swing_portfolio_chronological(
@@ -1258,6 +1304,9 @@ def train_and_evaluate_swing_alpha(
                     inverse_volatility=inverse_volatility,
                     sizing_mode=effective_sizing_mode,
                     turnover_hysteresis_pct=turnover_hysteresis_pct,
+                    target_ann_vol_pct=effective_target_ann_vol_pct,
+                    drawdown_half_pct=effective_dd_half_pct,
+                    drawdown_halt_pct=effective_dd_halt_pct,
                     total_allocation_pct=total_allocation_pct,
                     rebalance_offset=0,
                     stcg_tax_rate_pct=stcg_rate_pct,
@@ -1295,6 +1344,9 @@ def train_and_evaluate_swing_alpha(
                 inverse_volatility=inverse_volatility,
                 sizing_mode=effective_sizing_mode,
                 turnover_hysteresis_pct=turnover_hysteresis_pct,
+                target_ann_vol_pct=effective_target_ann_vol_pct,
+                drawdown_half_pct=effective_dd_half_pct,
+                drawdown_halt_pct=effective_dd_halt_pct,
                 total_allocation_pct=total_allocation_pct,
                 rebalance_offset=0,
                 stcg_tax_rate_pct=stcg_rate_pct,
@@ -1354,7 +1406,11 @@ def train_and_evaluate_swing_alpha(
                         tgt_h,
                         selected_alpha,
                         ensemble=False,
-                        model_family=model_family if model_family == "cross_sectional_blend" else "default",
+                        model_family=(
+                            model_family
+                            if model_family in {"cross_sectional_blend", "stock_only_ml", "paper_purged_ml"}
+                            else "default"
+                        ),
                         target_mode=target_mode,
                     )
                     te_h["pred_15d"] = m_h.predict(te_h[SWING_FEATURE_COLUMNS])
@@ -1373,6 +1429,9 @@ def train_and_evaluate_swing_alpha(
                         inverse_volatility=inverse_volatility,
                         sizing_mode=effective_sizing_mode,
                         turnover_hysteresis_pct=turnover_hysteresis_pct,
+                        target_ann_vol_pct=effective_target_ann_vol_pct,
+                        drawdown_half_pct=effective_dd_half_pct,
+                        drawdown_halt_pct=effective_dd_halt_pct,
                         total_allocation_pct=total_allocation_pct,
                         rebalance_offset=0,
                         stcg_tax_rate_pct=stcg_rate_pct,
@@ -1479,6 +1538,10 @@ def train_and_evaluate_swing_alpha(
         ridge_alpha_default=float(selected_alpha),
         entry_edge_buffer_pct=float(selected_buffer),
         turnover_hysteresis_pct=float(turnover_hysteresis_pct),
+        target_ann_vol_pct=effective_target_ann_vol_pct,
+        extreme_vol_threshold_pct=effective_max_vol_pct,
+        drawdown_half_pct=effective_dd_half_pct,
+        drawdown_halt_pct=effective_dd_halt_pct,
         regime_throttling=bool(regime_throttling),
         sizing_mode=effective_sizing_mode,
         fallback_mode=fallback_mode if fallback_mode in ("nifty_etf", "cash") else "cash",
@@ -1526,6 +1589,9 @@ def train_and_evaluate_swing_alpha(
             "max_positions": effective_max_positions,
             "max_per_sector": effective_max_per_sector,
             "max_position_pct": effective_max_position_pct,
+            "target_ann_vol_pct": effective_target_ann_vol_pct,
+            "drawdown_half_pct": effective_dd_half_pct,
+            "drawdown_halt_pct": effective_dd_halt_pct,
             "max_vol_pct": effective_max_vol_pct,
             "total_allocation_pct": float(total_allocation_pct),
             "initial_capital_inr": float(initial_capital),
@@ -1668,6 +1734,9 @@ def get_swing_status(*, paper_scan: bool = False) -> dict[str, Any]:
             "regime_throttling",
             "fallback_mode",
             "turnover_hysteresis_pct",
+            "target_ann_vol_pct",
+            "drawdown_half_pct",
+            "drawdown_halt_pct",
             "holdout_start_date",
             "stcg_tax_rate_pct",
         )
@@ -1964,6 +2033,7 @@ def score_latest_swing_universe(
         eff_hyst_pct = float(model_cfg.get("turnover_hysteresis_pct", SWING_TURNOVER_HYSTERESIS_PCT))
         eff_vol_gate = float(model_cfg.get("max_vol_pct") or SWING_EXTREME_VOL_THRESHOLD_PCT)
         eff_profile = str(model_cfg.get("config_profile") or "default")
+        eff_target_vol = float(model_cfg.get("target_ann_vol_pct") or DEFAULT_SWING_CFG.target_ann_vol_pct)
         if eff_profile == "production" and abs(float(total_allocation_pct) - SWING_TOTAL_ALLOCATION_PCT) < 1e-6:
             total_allocation_pct = float(model_cfg.get("total_allocation_pct") or total_allocation_pct)
 
@@ -1987,12 +2057,13 @@ def score_latest_swing_universe(
             1.0 if mkt_up_live else 0.0,
             mkt_vol_live,
             max_allocation_pct=float(total_allocation_pct),
+            target_ann_vol_pct=eff_target_vol,
             max_vol_pct=eff_vol_gate,
         )
         if bool(model_cfg.get("regime_throttling", False)):
             effective_total_allocation_pct = float(vol_targeted_alloc_pct)
         elif strategy_sizing_mode in {"hrp", "inverse_vol"} and mkt_vol_live > 0:
-            vol_scale = max(0.5, min(1.0, float(DEFAULT_SWING_CFG.target_ann_vol_pct) / max(float(mkt_vol_live), 1.0)))
+            vol_scale = max(0.5, min(1.0, float(eff_target_vol) / max(float(mkt_vol_live), 1.0)))
             effective_total_allocation_pct = round(float(total_allocation_pct) * vol_scale, 2)
         else:
             effective_total_allocation_pct = float(total_allocation_pct)

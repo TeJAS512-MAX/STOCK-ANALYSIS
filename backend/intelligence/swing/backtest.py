@@ -244,6 +244,9 @@ def _simulate_swing_portfolio_chronological(
         lows_arr = ordered["low"].to_numpy(float) if has_ohl else closes_arr
         addv_arr = ordered["addv_20_inr"].to_numpy(float) if has_addv else np.full(len(ordered), 1e10)
         preds_arr = ordered[pred_col].to_numpy(float)
+        if not equal_weight_benchmark and "trend_entry_allowed" in ordered:
+            # The entry loop skips nonfinite scores. Do not drop OHLC bars for held stocks.
+            preds_arr = np.where(ordered["trend_entry_allowed"].fillna(False), preds_arr, np.nan)
         secs_arr = ordered["sector"].astype(str).to_numpy()
         vols_arr = ordered["vol_20"].to_numpy(float)
         rsi_arr = ordered["rsi14"].to_numpy(float) if "rsi14" in ordered.columns else np.full(len(ordered), 50.0)
@@ -720,6 +723,9 @@ def _simulate_swing_partition_all_offsets(
     max_positions: int = SWING_MAX_POSITIONS,
     max_per_sector: int = SWING_MAX_PER_SECTOR,
     max_position_pct: float = SWING_MAX_POSITION_PCT,
+    target_ann_vol_pct: float = SWING_TARGET_ANN_VOL_PCT,
+    drawdown_half_pct: float = SWING_DRAWDOWN_HALF_PCT,
+    drawdown_halt_pct: float = SWING_DRAWDOWN_HALT_PCT,
     extreme_vol_pct: float = SWING_EXTREME_VOL_THRESHOLD_PCT,
     stcg_tax_rate_pct: float = 20.0,
 ) -> dict[str, Any]:
@@ -751,6 +757,9 @@ def _simulate_swing_partition_all_offsets(
         max_positions=max_positions,
         max_per_sector=max_per_sector,
         max_position_pct=max_position_pct,
+        target_ann_vol_pct=target_ann_vol_pct,
+        drawdown_half_pct=drawdown_half_pct,
+        drawdown_halt_pct=drawdown_halt_pct,
         extreme_vol_pct=extreme_vol_pct,
         stcg_tax_rate_pct=stcg_tax_rate_pct,
     )

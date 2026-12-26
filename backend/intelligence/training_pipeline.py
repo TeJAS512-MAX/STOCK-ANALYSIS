@@ -211,7 +211,7 @@ async def run_live_training_pipeline(
                 save_artifacts=True,
                 target_mode="cross_sectional_excess",
                 ridge_alpha=None,
-                ensemble=True,
+                ensemble=False,
                 regime_throttling=prod_cfg.regime_throttling,
                 inverse_volatility=prod_cfg.sizing_mode != "equal",
                 sizing_mode=prod_cfg.sizing_mode,
@@ -225,6 +225,9 @@ async def run_live_training_pipeline(
                 max_position_pct=prod_cfg.max_position_pct,
                 turnover_hysteresis_pct=prod_cfg.turnover_hysteresis_pct,
                 max_vol_pct=prod_cfg.extreme_vol_threshold_pct,
+                target_ann_vol_pct=prod_cfg.target_ann_vol_pct,
+                drawdown_half_pct=prod_cfg.drawdown_half_pct,
+                drawdown_halt_pct=prod_cfg.drawdown_halt_pct,
                 auto_tune=True,
             )
             swing_summary = _summarize_swing_report(swing_report)
