@@ -55,6 +55,25 @@ class SwingExperimentConfig:
         return asdict(self)
 
 
+DEFAULT_SWING_CFG = SwingExperimentConfig()
+PRODUCTION_SWING_CFG = SwingExperimentConfig(
+    rebalance_step=15,
+    max_positions=5,
+    max_per_sector=2,
+    max_position_pct=25.0,
+    total_allocation_pct=90.0,
+    production_allocation_pct=90.0,
+    regime_throttling=True,
+    sizing_mode="hrp",
+    turnover_hysteresis_pct=2.5,
+)
+
+
+def get_swing_experiment_config(profile: str = "default") -> SwingExperimentConfig:
+    """Return the versioned experiment config for 'default' or 'production'."""
+    return PRODUCTION_SWING_CFG if str(profile).lower() == "production" else DEFAULT_SWING_CFG
+
+
 def swing_batch_limits(max_positions: int, horizon: int, step: int) -> tuple[int, int]:
     """Return simultaneous tranches (capped at max_positions) and max new positions per tranche."""
     cap = max(1, int(max_positions))

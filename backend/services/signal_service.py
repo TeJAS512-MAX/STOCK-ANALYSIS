@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from core.experiment_config import SwingExperimentConfig
+from core.experiment_config import PRODUCTION_SWING_CFG, SwingExperimentConfig
 from intelligence.swing_alpha import score_latest_swing_universe
 from trading.event_log import record_event_sync
 
@@ -24,7 +24,7 @@ def generate_daily_target_portfolio(
     log_event: bool = True,
 ) -> dict[str, Any]:
     """Generate a daily target portfolio strictly decoupled from execution/order APIs."""
-    cfg = config or SwingExperimentConfig()
+    cfg = config or PRODUCTION_SWING_CFG
     scored = score_latest_swing_universe(
         historical_data=historical_data,
         capital=float(capital),

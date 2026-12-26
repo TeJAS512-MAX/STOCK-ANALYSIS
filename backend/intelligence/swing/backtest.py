@@ -531,13 +531,17 @@ def _simulate_swing_portfolio_chronological(
                 closes_arr, addv_arr, fwds_arr, meta_arr, cw_arr, univ_mean, mkt_up, mkt_v,
             ) = scored_by_dt[dt_val]
 
-            deployed_pct = _regime_allocation_pct(mkt_up, mkt_v) if regime_throttling else float(total_allocation_pct)
+            deployed_pct = (
+                _regime_allocation_pct(mkt_up, mkt_v, max_allocation_pct=float(total_allocation_pct))
+                if regime_throttling
+                else float(total_allocation_pct)
+            )
             if not equal_weight_benchmark:
                 if cur_dd_pct >= 12.0:
                     deployed_pct = 0.0
                 elif cur_dd_pct >= 8.0:
                     deployed_pct *= 0.5
-                elif (inverse_volatility or sizing_mode == "hrp") and mkt_v > 0:
+                elif not regime_throttling and (inverse_volatility or sizing_mode == "hrp") and mkt_v > 0:
                     vol_scale = min(1.0, 16.0 / max(mkt_v, 1.0))
                     deployed_pct *= max(0.5, vol_scale)
 
@@ -699,6 +703,7 @@ def _simulate_swing_partition_all_offsets(
     rebalance_step: int = SWING_REBALANCE_STEP,
     max_positions: int = SWING_MAX_POSITIONS,
     max_per_sector: int = SWING_MAX_PER_SECTOR,
+    max_position_pct: float = SWING_MAX_POSITION_PCT,
     stcg_tax_rate_pct: float = 20.0,
 ) -> dict[str, Any]:
     """Run primary chronological Offset-0 daily-MTM sim + separate non-pooled weekday offset sensitivity."""
@@ -728,13 +733,16 @@ def _simulate_swing_partition_all_offsets(
         total_allocation_pct=total_allocation_pct,
         max_positions=max_positions,
         max_per_sector=max_per_sector,
+        max_position_pct=max_position_pct,
         stcg_tax_rate_pct=stcg_tax_rate_pct,
     )
     primary = _simulate_swing_portfolio_chronological(scored_df, rebalance_offset=0, **common_kw)
+    step_n = max(1, rebalance_step)
+    stride = max(1, step_n // 5)
     off_runs = [primary] + [
         _simulate_swing_portfolio_chronological(scored_df, rebalance_offset=off, **common_kw)
-        for off in range(1, max(1, rebalance_step))
-    ]
+        for off in range(stride, step_n, stride)
+    ][:4]
     off_pnls = [r["net_profit"] for r in off_runs]
     off_dd_pcts = [r["max_drawdown_pct"] for r in off_runs]
     off_dd_inrs = [r["max_drawdown_inr"] for r in off_runs]

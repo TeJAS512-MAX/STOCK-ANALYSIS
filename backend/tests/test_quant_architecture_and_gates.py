@@ -995,4 +995,59 @@ async def test_boss_route_uses_broker_total_equity(monkeypatch):
         be_mod.engine.broker = orig_broker
 
 
+def test_cross_sectional_blend_and_production_config_profile(monkeypatch, tmp_path):
+    """cross_sectional_blend zeros mkt_* exposure and PRODUCTION_SWING_CFG validates cleanly."""
+    import hashlib
+    from core.experiment_config import PRODUCTION_SWING_CFG, get_swing_experiment_config
+    from intelligence import swing_alpha as sa
+
+    assert get_swing_experiment_config("production") == PRODUCTION_SWING_CFG
+    assert PRODUCTION_SWING_CFG.total_allocation_pct == pytest.approx(90.0)
+    assert PRODUCTION_SWING_CFG.max_positions == 5
+    assert PRODUCTION_SWING_CFG.rebalance_step == 15
+    assert PRODUCTION_SWING_CFG.sizing_mode == "hrp"
+
+    rng = np.random.default_rng(11)
+    n_rows = 120
+    X = pd.DataFrame(rng.normal(0.0, 1.0, size=(n_rows, len(SWING_FEATURE_COLUMNS))), columns=SWING_FEATURE_COLUMNS)
+    y = pd.Series(0.5 - 0.8 * X["sector_rel_mom_60"] + rng.normal(0.0, 1.0, size=n_rows))
+    pipe = sa._make_swing_pipeline(ridge_alpha=200.0, ensemble=True, model_family="cross_sectional_blend")
+    pipe.fit(X, y)
+    preds = pipe.predict(X)
+    assert np.isfinite(preds).all()
+
+    ridge_est = pipe.named_steps["regressor"].named_estimators_["ridge"]
+    mkt_indices = [i for i, c in enumerate(SWING_FEATURE_COLUMNS) if c.startswith("mkt_")]
+    assert mkt_indices and all(ridge_est.coef_[i] == 0.0 for i in mkt_indices)
+
+    model_p = tmp_path / "swing_15d_model.joblib"
+    rep_p = tmp_path / "swing_15d_report.json"
+    model_p.write_bytes(b"prod-blend-model")
+    sha = hashlib.sha256(b"prod-blend-model").hexdigest()
+    rep_p.write_text(json.dumps({
+        "schema_version": sa.SWING_SCHEMA_VERSION,
+        "run_id": "prod-run-1",
+        "model_sha256": sha,
+        "swing_oos_ready": True,
+        "model_configuration": {"config_profile": "production"},
+        "experiment_config": PRODUCTION_SWING_CFG.to_dict(),
+        "gates": {
+            "locked_holdout_available": True, "data_quality_passed": True, "point_in_time_membership": True,
+            "combined_oos_net_profit_positive": True, "combined_oos_profit_factor_ge_1_25": True,
+            "combined_excess_alpha_95pct_ci_positive": True, "combined_period_pnl_95pct_ci_positive": True,
+            "blind_holdout_net_profit_positive": True, "blind_holdout_all_offsets_profitable": True,
+            "blind_holdout_excess_alpha_ci_positive": True, "blind_holdout_max_dd_within_10pct": True,
+            "beats_nifty50_after_tax": True, "beats_equal_weight_after_tax": True, "deflated_sharpe_positive": True,
+        },
+        "summary": {},
+        "dev_folds": [],
+    }), encoding="utf-8")
+    monkeypatch.setattr(sa, "SWING_MODEL_PATH", model_p)
+    monkeypatch.setattr(sa, "SWING_REPORT_PATH", rep_p)
+    status = sa.get_swing_status()
+    assert status["state"] == "validated_oos"
+    assert status["validation_current"] is True
+    assert status["swing_oos_ready"] is True
+
+
 

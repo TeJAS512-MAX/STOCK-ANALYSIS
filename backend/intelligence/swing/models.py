@@ -136,13 +136,11 @@ class MonotonicSimpleGBDT:
         self.ridge_.fit(X, y)
 
         if lgb is not None and len(df) >= 80:
-            # Constrain prior directions: volatility negative (-1), sector relative momentum positive (+1)
+            # Constrain volatility monotonically negative (-1); avoid inverted sector_rel_mom priors
             mono = []
             for c in self.feature_cols:
                 if c in {"vol_20", "vol_60"}:
                     mono.append(-1)
-                elif c in {"sector_rel_mom_20", "sector_rel_mom_60"}:
-                    mono.append(1)
                 else:
                     mono.append(0)
             self.gbdt_ = lgb.LGBMRegressor(

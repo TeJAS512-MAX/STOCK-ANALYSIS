@@ -129,6 +129,172 @@ class _QuantileWinsorizer(BaseEstimator, TransformerMixin):
         return np.clip(arr, self.lower_bounds_, self.upper_bounds_)
 
 
+class _StockFeatureMask(BaseEstimator, TransformerMixin):
+    """Zero selected columns (e.g. mkt_*) inside a pipeline without altering shape."""
+
+    def __init__(self, mask_indices: tuple[int, ...] = ()) -> None:
+        self.mask_indices = tuple(int(i) for i in mask_indices)
+
+    def fit(self, X, y=None):
+        return self
+
+    def transform(self, X):
+        arr = np.array(X, dtype=float, copy=True)
+        if self.mask_indices and arr.ndim == 2:
+            cols = [i for i in self.mask_indices if 0 <= i < arr.shape[1]]
+            if cols:
+                arr[:, cols] = 0.0
+        return arr
+
+
+class _StockAlphaBlendRegressor(RegressorMixin, BaseEstimator):
+    """Stock-only Ridge + LGBM + quality-reversal composite regressor."""
+
+    def __init__(
+        self,
+        feature_names: tuple[str, ...] | None = None,
+        ridge_alpha: float = 500.0,
+        quality_blend: float = 0.80,
+        bull_drift_cap_pct: float = 1.25,
+    ) -> None:
+        self.feature_names = feature_names
+        self.ridge_alpha = ridge_alpha
+        self.quality_blend = quality_blend
+        self.bull_drift_cap_pct = bull_drift_cap_pct
+
+    def _resolved_feature_names(self) -> tuple[str, ...]:
+        return tuple(SWING_FEATURE_COLUMNS if self.feature_names is None else self.feature_names)
+
+    def _stock_col_indices(self, n_features: int) -> list[int]:
+        names = self._resolved_feature_names()
+        if len(names) == n_features:
+            return [
+                i for i, col in enumerate(names)
+                if not str(col).startswith("mkt_") and str(col) != "quality_reversal"
+            ]
+        return list(range(n_features))
+
+    def _compute_quality_reversal(self, arr: np.ndarray) -> np.ndarray:
+        """Compute deterministic stock-only reversal & quality signal from standardized inputs."""
+        names = self._resolved_feature_names()
+        if len(names) != arr.shape[1]:
+            return np.zeros(arr.shape[0], dtype=float)
+        idx = {name: i for i, name in enumerate(names)}
+        if "quality_reversal" in idx:
+            return np.nan_to_num(arr[:, idx["quality_reversal"]], nan=0.0, posinf=0.0, neginf=0.0)
+        # Use sector/cross-sectional neutral features + relative momentum spreads + low-vol quality
+        # so the composite never shifts with uniform index bull/bear swings.
+        direct_spec = (
+            ("sector_rel_mom_60", -0.35),
+            ("sector_rel_mom_20", -0.15),
+            ("amihud_illiq_20", +0.12),
+            ("turnover_rank", +0.08),
+            ("pead_surprise_proxy", +0.10),
+            ("vol_60", -0.12),
+            ("vol_20", -0.08),
+            ("rsi14", -0.08),
+            ("dist_60_high", -0.08),
+        )
+        score = np.zeros(arr.shape[0], dtype=float)
+        w_sum = 0.0
+        for name, weight in direct_spec:
+            col_i = idx.get(name)
+            if col_i is not None:
+                score += float(weight) * np.nan_to_num(arr[:, col_i], nan=0.0, posinf=0.0, neginf=0.0)
+                w_sum += abs(float(weight))
+        # Relative medium-vs-long return reversal spread cancels broad market level shifts
+        if "ret_60" in idx and "ret_120" in idx:
+            r60 = np.nan_to_num(arr[:, idx["ret_60"]], nan=0.0, posinf=0.0, neginf=0.0)
+            r120 = np.nan_to_num(arr[:, idx["ret_120"]], nan=0.0, posinf=0.0, neginf=0.0)
+            score += -0.15 * (r60 - 0.5 * r120)
+            w_sum += 0.15
+        if "ret_20" in idx and "sma200_dist" in idx:
+            r20 = np.nan_to_num(arr[:, idx["ret_20"]], nan=0.0, posinf=0.0, neginf=0.0)
+            s200 = np.nan_to_num(arr[:, idx["sma200_dist"]], nan=0.0, posinf=0.0, neginf=0.0)
+            score += -0.10 * (r20 + 0.5 * s200)
+            w_sum += 0.10
+        return score / max(w_sum, 1.0)
+
+    def fit(self, X, y):
+        from sklearn.ensemble import HistGradientBoostingRegressor
+        from sklearn.linear_model import Ridge
+
+        arr = np.asarray(X, dtype=float)
+        target = np.asarray(y, dtype=float)
+        self.n_features_in_ = int(arr.shape[1])
+        self.stock_indices_ = self._stock_col_indices(arr.shape[1])
+        X_stock = arr[:, self.stock_indices_]
+
+        self.ridge_ = Ridge(alpha=float(self.ridge_alpha), random_state=42).fit(X_stock, target)
+        try:
+            from lightgbm import LGBMRegressor
+
+            self.lgbm_ = LGBMRegressor(
+                n_estimators=120,
+                learning_rate=0.03,
+                max_depth=3,
+                num_leaves=7,
+                min_child_samples=80,
+                subsample=0.8,
+                colsample_bytree=0.8,
+                reg_alpha=1.0,
+                reg_lambda=5.0,
+                random_state=42,
+                n_jobs=1,
+                verbosity=-1,
+            ).fit(X_stock, target)
+        except Exception:
+            self.lgbm_ = HistGradientBoostingRegressor(
+                max_iter=120,
+                max_depth=3,
+                learning_rate=0.03,
+                min_samples_leaf=80,
+                l2_regularization=5.0,
+                random_state=42,
+            ).fit(X_stock, target)
+
+        ml_tr = 0.65 * self.ridge_.predict(X_stock) + 0.35 * self.lgbm_.predict(X_stock)
+        self.ml_mean_ = float(np.mean(ml_tr))
+        self.ml_std_ = float(max(np.std(ml_tr), 1e-6))
+        ml_z = (ml_tr - self.ml_mean_) / self.ml_std_
+
+        q_raw = self._compute_quality_reversal(arr)
+        self.q_mean_ = float(np.mean(q_raw))
+        self.q_std_ = float(max(np.std(q_raw), 1e-6))
+        q_z = (q_raw - self.q_mean_) / self.q_std_
+
+        qb = float(np.clip(self.quality_blend, 0.0, 1.0))
+        blend = (1.0 - qb) * ml_z + qb * q_z
+        self.blend_mean_ = float(np.mean(blend))
+        self.blend_std_ = float(max(np.std(blend), 1e-6))
+
+        self.bull_drift_ = float(np.clip(np.mean(target), -0.5, self.bull_drift_cap_pct))
+        self.signal_scale_ = float(
+            np.clip(max(self.ml_std_, 0.16 * float(np.std(target))), 0.80, 1.50)
+        )
+
+        full_coef = np.zeros(arr.shape[1], dtype=float)
+        for pos, col_i in enumerate(self.stock_indices_):
+            full_coef[col_i] = float(self.ridge_.coef_[pos])
+        proxy_ridge = Ridge(alpha=float(self.ridge_alpha))
+        proxy_ridge.coef_ = full_coef
+        proxy_ridge.intercept_ = float(self.ridge_.intercept_)
+        self.named_estimators_ = {"ridge": proxy_ridge, "lgbm": self.lgbm_}
+        self.estimators_ = [self.ridge_, self.lgbm_]
+        return self
+
+    def predict(self, X):
+        arr = np.asarray(X, dtype=float)
+        X_stock = arr[:, self.stock_indices_]
+        ml = 0.65 * self.ridge_.predict(X_stock) + 0.35 * self.lgbm_.predict(X_stock)
+        ml_z = (ml - self.ml_mean_) / self.ml_std_
+        q_raw = self._compute_quality_reversal(arr)
+        q_z = (q_raw - self.q_mean_) / self.q_std_
+        qb = float(np.clip(self.quality_blend, 0.0, 1.0))
+        blend_z = ((1.0 - qb) * ml_z + qb * q_z - self.blend_mean_) / self.blend_std_
+        return self.bull_drift_ + self.signal_scale_ * blend_z
+
+
 from intelligence.swing.features import (
     SWING_FEATURE_COLUMNS as _SWING_FEATURE_COLUMNS,
     build_swing_feature_panel,
@@ -277,10 +443,16 @@ def _make_swing_pipeline(
     ridge_alpha: float = SWING_RIDGE_ALPHA,
     ensemble: bool = False,
     model_family: str = "default",
+    target_mode: str = "absolute_return",
 ) -> Pipeline:
     alpha_val = SWING_RIDGE_ALPHA if ridge_alpha is None else float(ridge_alpha)
-    regressor = Ridge(alpha=alpha_val)
-    if ensemble and model_family == "gpu_ensemble" and xgb is not None and lgb is not None:
+    regressor: Any = Ridge(alpha=alpha_val)
+    if model_family == "cross_sectional_blend":
+        regressor = _StockAlphaBlendRegressor(
+            feature_names=tuple(SWING_FEATURE_COLUMNS),
+            ridge_alpha=alpha_val,
+        )
+    elif ensemble and model_family == "gpu_ensemble" and xgb is not None and lgb is not None:
         try:
             probe_x = np.array([[0.0, 1.0], [1.0, 0.0], [0.5, 0.5], [1.5, -0.5]], dtype=np.float32)
             probe_y = np.array([0.1, -0.1, 0.2, -0.2], dtype=np.float32)
@@ -372,13 +544,16 @@ def _make_swing_pipeline(
             ],
             weights=[0.7, 0.3],
         )
-    return Pipeline(
-        [
-            ("winsor", _QuantileWinsorizer(0.01, 0.99)),
-            ("scaler", StandardScaler()),
-            ("regressor", regressor),
-        ]
-    )
+    steps: list[tuple[str, Any]] = [
+        ("winsor", _QuantileWinsorizer(0.01, 0.99)),
+        ("scaler", StandardScaler()),
+    ]
+    if target_mode == "cross_sectional_excess":
+        mkt_mask = tuple(i for i, col in enumerate(SWING_FEATURE_COLUMNS) if str(col).startswith("mkt_"))
+        if mkt_mask:
+            steps.append(("mask", _StockFeatureMask(mkt_mask)))
+    steps.append(("regressor", regressor))
+    return Pipeline(steps)
 
 
 def _force_xgb_cpu_inference(estimator: Any) -> None:
@@ -402,11 +577,15 @@ def _fit_swing_model(
     ridge_alpha: float = SWING_RIDGE_ALPHA,
     ensemble: bool = True,
     model_family: str = "default",
+    target_mode: str = "absolute_return",
 ) -> Pipeline:
     target = frame[target_column].clip(-SWING_TARGET_CLIP_PCT, SWING_TARGET_CLIP_PCT)
-    pipe = _make_swing_pipeline(ridge_alpha, ensemble, model_family=model_family).fit(
-        frame[SWING_FEATURE_COLUMNS], target
-    )
+    pipe = _make_swing_pipeline(
+        ridge_alpha,
+        ensemble,
+        model_family=model_family,
+        target_mode=target_mode,
+    ).fit(frame[SWING_FEATURE_COLUMNS], target)
     reg = pipe.named_steps.get("regressor")
     for est in getattr(reg, "estimators_", []) or []:
         if hasattr(est, "n_jobs"):
@@ -421,9 +600,10 @@ def _regime_allocation_pct(
     *,
     max_allocation_pct: float = SWING_TOTAL_ALLOCATION_PCT,
     target_ann_vol_pct: float = SWING_TARGET_ANN_VOL_PCT,
+    max_vol_pct: float = SWING_EXTREME_VOL_THRESHOLD_PCT,
 ) -> float:
     """Continuous volatility-targeted exposure gated by long-term market regime."""
-    if mkt_above_sma200 < 0.5 or mkt_vol_20 >= SWING_EXTREME_VOL_THRESHOLD_PCT:
+    if mkt_above_sma200 < 0.5 or mkt_vol_20 >= float(max_vol_pct):
         return 0.0
     vol_eff = max(float(mkt_vol_20), float(target_ann_vol_pct), 1.0)
     scale = min(1.0, max(0.25, float(target_ann_vol_pct) / vol_eff))
@@ -451,6 +631,13 @@ def _tune_hyperparameters_inner_cv(
     horizon_sessions: int,
     purge_sessions: int,
     extra_clean: pd.DataFrame | None = None,
+    target_mode: str = "absolute_return",
+    rebalance_step: int = SWING_REBALANCE_STEP,
+    max_positions: int = SWING_MAX_POSITIONS,
+    max_per_sector: int = SWING_MAX_PER_SECTOR,
+    max_position_pct: float = SWING_MAX_POSITION_PCT,
+    sizing_mode: str = "equal",
+    turnover_hysteresis_pct: float = SWING_TURNOVER_HYSTERESIS_PCT,
 ) -> tuple[float, float, int, list[float]]:
     """Select (ridge_alpha, entry_buffer_pct) strictly on inner dev folds (zero holdout peek)."""
     usable = [d for d in dev_dates if d >= dev_dates[min(len(dev_dates) - 1, min(350, len(dev_dates) // 3))]]
@@ -463,6 +650,7 @@ def _tune_hyperparameters_inner_cv(
     best_buf = SWING_MIN_EDGE_BUFFER_PCT
     trial_sharpes: list[float] = []
     n_trials = 0
+    tune_family = model_family if model_family == "cross_sectional_blend" else "default"
 
     for alpha in SWING_RIDGE_ALPHA_GRID:
         fold_preds: list[pd.DataFrame] = []
@@ -478,7 +666,9 @@ def _tune_hyperparameters_inner_cv(
             val = clean_dev[(clean_dev["dt"] >= oos_s) & (clean_dev["dt"] <= oos_e)].copy()
             if len(tr) < 100 or val.empty:
                 continue
-            mdl = _fit_swing_model(tr, target_column, float(alpha), ensemble=False, model_family="default")
+            mdl = _fit_swing_model(
+                tr, target_column, float(alpha), ensemble=False, model_family=tune_family, target_mode=target_mode
+            )
             val["pred_15d"] = mdl.predict(val[SWING_FEATURE_COLUMNS])
             fold_preds.append(val)
             ic_vals = val.groupby("dt").apply(lambda g: g["pred_15d"].rank().corr(g[target_column].rank()), include_groups=False)
@@ -495,13 +685,21 @@ def _tune_hyperparameters_inner_cv(
                 target_column=target_column,
                 entry_buffer_pct=float(buf),
                 horizon_sessions=horizon_sessions,
+                rebalance_step=int(rebalance_step),
+                max_positions=int(max_positions),
+                max_per_sector=int(max_per_sector),
+                max_position_pct=float(max_position_pct),
                 regime_throttling=regime_throttling,
                 inverse_volatility=inverse_volatility,
+                sizing_mode=sizing_mode,
+                turnover_hysteresis_pct=float(turnover_hysteresis_pct),
                 total_allocation_pct=total_allocation_pct,
                 rebalance_offset=0,
             )
+            n_trades = int(sim.get("total_trades") or 0)
             sr = float(sim.get("sharpe_ratio") or 0.0)
-            trial_sharpes.append(sr)
+            if n_trades >= 5 and math.isfinite(sr):
+                trial_sharpes.append(float(np.clip(sr, -3.0, 5.0)))
             mean_ic = float(np.mean(fold_ics)) if fold_ics else 0.0
             score = sr + 8.0 * mean_ic + 0.05 * float(sim.get("return_pct") or 0.0)
             if score > best_score:
@@ -537,6 +735,12 @@ def train_and_evaluate_swing_alpha(
     fallback_mode: str = "cash",
     run_cpcv: bool = True,
     run_model_comparison: bool = True,
+    rebalance_step: int = SWING_REBALANCE_STEP,
+    max_positions: int = SWING_MAX_POSITIONS,
+    max_per_sector: int = SWING_MAX_PER_SECTOR,
+    max_position_pct: float = SWING_MAX_POSITION_PCT,
+    config_profile: str = "default",
+    max_vol_pct: float | None = None,
 ) -> dict[str, Any]:
     """Evaluate a PIT CNC swing strategy with quality audit, Triple-Barrier Meta-Label, LambdaRank, Baseline, CPCV, HRP, DSR & immutable 2026 holdout."""
     from backtesting.historical_constituents import (
@@ -571,6 +775,15 @@ def train_and_evaluate_swing_alpha(
         else "inverse_vol"
     )
     purge_sessions = max(SWING_PURGE_SESSIONS, horizon + 2)
+    effective_rebalance_step = max(1, int(rebalance_step))
+    effective_max_positions = max(1, int(max_positions))
+    effective_max_per_sector = max(1, int(max_per_sector))
+    effective_max_position_pct = float(max_position_pct)
+    effective_max_vol_pct = float(
+        max_vol_pct
+        if max_vol_pct is not None
+        else (25.0 if str(config_profile).lower() == "production" else SWING_EXTREME_VOL_THRESHOLD_PCT)
+    )
     fwd_col = f"fwd_{horizon}d" if horizon != 15 else "fwd_15d"
     target_column = fwd_col if target_mode == "absolute_return" else (
         f"fwd_{horizon}d_excess" if horizon != 15 else "fwd_15d_excess"
@@ -675,6 +888,13 @@ def train_and_evaluate_swing_alpha(
                 regime_throttling=regime_throttling, inverse_volatility=inverse_volatility,
                 total_allocation_pct=total_allocation_pct, horizon_sessions=horizon,
                 purge_sessions=purge_sessions, extra_clean=extra,
+                target_mode=target_mode,
+                rebalance_step=effective_rebalance_step,
+                max_positions=effective_max_positions,
+                max_per_sector=effective_max_per_sector,
+                max_position_pct=effective_max_position_pct,
+                sizing_mode=effective_sizing_mode,
+                turnover_hysteresis_pct=turnover_hysteresis_pct,
             )
             n_trials += trials
             trial_sharpes.extend(sharpes)
@@ -709,7 +929,7 @@ def train_and_evaluate_swing_alpha(
         tr_cutoff = dev_dates[max(0, oos_idx - purge_sessions)]
         tr, selected_alpha, selected_buffer = _training_window(tr_cutoff, oos_start)
         oos = clean[(clean["dt"] >= oos_start) & (clean["dt"] <= oos_end)].copy()
-        model = _fit_swing_model(tr, target_column, selected_alpha, ensemble, model_family=model_family)
+        model = _fit_swing_model(tr, target_column, selected_alpha, ensemble, model_family=model_family, target_mode=target_mode)
         oos["pred_15d"] = model.predict(oos[SWING_FEATURE_COLUMNS])
         oof_dev_frames.append(oos)
 
@@ -720,12 +940,16 @@ def train_and_evaluate_swing_alpha(
             entry_threshold=selected_buffer,
             regime_throttling=regime_throttling,
             inverse_volatility=inverse_volatility,
-            sizing_mode=sizing_mode if inverse_volatility else "equal",
+            sizing_mode=effective_sizing_mode,
             turnover_hysteresis_pct=turnover_hysteresis_pct,
             fallback_mode=fallback_mode,
             nifty_closes_by_dt=nifty_closes_by_dt,
             total_allocation_pct=total_allocation_pct,
             horizon_sessions=horizon,
+            rebalance_step=effective_rebalance_step,
+            max_positions=effective_max_positions,
+            max_per_sector=effective_max_per_sector,
+            max_position_pct=effective_max_position_pct,
             stcg_tax_rate_pct=stcg_rate_pct,
         )
         bench_ew = _simulate_swing_portfolio_chronological(
@@ -735,6 +959,7 @@ def train_and_evaluate_swing_alpha(
             target_column=target_column,
             total_allocation_pct=total_allocation_pct,
             horizon_sessions=horizon,
+            rebalance_step=effective_rebalance_step,
             stcg_tax_rate_pct=stcg_rate_pct,
             rebalance_offset=0,
         )
@@ -750,7 +975,7 @@ def train_and_evaluate_swing_alpha(
         fold_res["signal_alpha_ci_pct"] = fold_res["excess_alpha_95pct_ci_pct"]
         fold_res["mean_excess_alpha_pct"] = float(np.mean(fold_excess)) if fold_excess else 0.0
         fold_res["excess_alpha_95pct_ci_pct"] = block_bootstrap_mean_ci(
-            fold_excess, block_size=max(1, horizon // SWING_REBALANCE_STEP), decimals=3)
+            fold_excess, block_size=max(1, horizon // effective_rebalance_step), decimals=3)
         period_returns.extend(returns_from_pnl(fold_res["_period_pnls"]))
         oos_periods.extend(fold_res.pop("_period_pnls"))
         oos_trades.extend(fold_res.pop("_trade_pnls"))
@@ -770,7 +995,7 @@ def train_and_evaluate_swing_alpha(
     ho_train, selected_alpha, selected_buffer = _training_window(holdout_train_cutoff, holdout_start)
     ho_test = clean[clean["dt"] >= holdout_start].copy()
     ho_end_dt = ho_test["dt"].max()
-    ho_model = _fit_swing_model(ho_train, target_column, selected_alpha, ensemble, model_family=model_family)
+    ho_model = _fit_swing_model(ho_train, target_column, selected_alpha, ensemble, model_family=model_family, target_mode=target_mode)
     ho_test["pred_15d"] = ho_model.predict(ho_test[SWING_FEATURE_COLUMNS])
 
     holdout_res = _simulate_swing_partition_all_offsets(
@@ -780,12 +1005,16 @@ def train_and_evaluate_swing_alpha(
         entry_threshold=selected_buffer,
         regime_throttling=regime_throttling,
         inverse_volatility=inverse_volatility,
-        sizing_mode=sizing_mode if inverse_volatility else "equal",
+        sizing_mode=effective_sizing_mode,
         turnover_hysteresis_pct=turnover_hysteresis_pct,
         fallback_mode=fallback_mode,
         nifty_closes_by_dt=nifty_closes_by_dt,
         total_allocation_pct=total_allocation_pct,
         horizon_sessions=horizon,
+        rebalance_step=effective_rebalance_step,
+        max_positions=effective_max_positions,
+        max_per_sector=effective_max_per_sector,
+        max_position_pct=effective_max_position_pct,
         stcg_tax_rate_pct=stcg_rate_pct,
     )
     holdout_ew = _simulate_swing_portfolio_chronological(
@@ -795,6 +1024,7 @@ def train_and_evaluate_swing_alpha(
         target_column=target_column,
         total_allocation_pct=total_allocation_pct,
         horizon_sessions=horizon,
+        rebalance_step=effective_rebalance_step,
         stcg_tax_rate_pct=stcg_rate_pct,
         rebalance_offset=0,
     )
@@ -810,7 +1040,7 @@ def train_and_evaluate_swing_alpha(
     holdout_res["signal_alpha_ci_pct"] = holdout_res["excess_alpha_95pct_ci_pct"]
     holdout_res["mean_excess_alpha_pct"] = float(np.mean(ho_excess)) if ho_excess else 0.0
     holdout_res["excess_alpha_95pct_ci_pct"] = block_bootstrap_mean_ci(
-        ho_excess, block_size=max(1, horizon // SWING_REBALANCE_STEP), decimals=3)
+        ho_excess, block_size=max(1, horizon // effective_rebalance_step), decimals=3)
     holdout_returns = returns_from_pnl(holdout_res["_period_pnls"])
     period_returns.extend(holdout_returns)
     oos_periods.extend(holdout_res.pop("_period_pnls"))
@@ -831,6 +1061,10 @@ def train_and_evaluate_swing_alpha(
                 target_column=target_column,
                 entry_buffer_pct=selected_buffer,
                 horizon_sessions=horizon,
+                rebalance_step=effective_rebalance_step,
+                max_positions=effective_max_positions,
+                max_per_sector=effective_max_per_sector,
+                max_position_pct=effective_max_position_pct,
                 regime_throttling=regime_throttling,
                 inverse_volatility=inverse_volatility,
                 sizing_mode=smode,
@@ -959,16 +1193,28 @@ def train_and_evaluate_swing_alpha(
                 dev_clean,
                 feature_cols=SWING_FEATURE_COLUMNS,
                 target_column=target_column,
-                fit_fn=lambda tr_df: _fit_swing_model(tr_df, target_column, selected_alpha, ensemble=False, model_family="default"),
+                fit_fn=lambda tr_df: _fit_swing_model(
+                    tr_df,
+                    target_column,
+                    selected_alpha,
+                    ensemble=False,
+                    model_family=model_family if model_family == "cross_sectional_blend" else "default",
+                    target_mode=target_mode,
+                ),
                 sim_fn=lambda te_df: _simulate_swing_portfolio_chronological(
                     te_df,
                     initial_capital=initial_capital,
                     target_column=target_column,
                     entry_buffer_pct=selected_buffer,
                     horizon_sessions=horizon,
+                    rebalance_step=effective_rebalance_step,
+                    max_positions=effective_max_positions,
+                    max_per_sector=effective_max_per_sector,
+                    max_position_pct=effective_max_position_pct,
                     regime_throttling=regime_throttling,
                     inverse_volatility=inverse_volatility,
-                    sizing_mode="inverse_vol" if inverse_volatility else "equal",
+                    sizing_mode=effective_sizing_mode,
+                    turnover_hysteresis_pct=turnover_hysteresis_pct,
                     total_allocation_pct=total_allocation_pct,
                     rebalance_offset=0,
                     stcg_tax_rate_pct=stcg_rate_pct,
@@ -998,8 +1244,14 @@ def train_and_evaluate_swing_alpha(
                 target_column=target_column,
                 entry_buffer_pct=selected_buffer,
                 horizon_sessions=horizon,
+                rebalance_step=effective_rebalance_step,
+                max_positions=effective_max_positions,
+                max_per_sector=effective_max_per_sector,
+                max_position_pct=effective_max_position_pct,
                 regime_throttling=regime_throttling,
                 inverse_volatility=inverse_volatility,
+                sizing_mode=effective_sizing_mode,
+                turnover_hysteresis_pct=turnover_hysteresis_pct,
                 total_allocation_pct=total_allocation_pct,
                 rebalance_offset=0,
                 stcg_tax_rate_pct=stcg_rate_pct,
@@ -1054,7 +1306,14 @@ def train_and_evaluate_swing_alpha(
                 tr_h = c_h[(c_h["dt"] <= p_cut) & (c_h["label_end"] < holdout_start)]
                 te_h = c_h[c_h["dt"] >= holdout_start].copy()
                 if len(tr_h) >= 200 and not te_h.empty:
-                    m_h = _fit_swing_model(tr_h, tgt_h, selected_alpha, ensemble=False, model_family="default")
+                    m_h = _fit_swing_model(
+                        tr_h,
+                        tgt_h,
+                        selected_alpha,
+                        ensemble=False,
+                        model_family=model_family if model_family == "cross_sectional_blend" else "default",
+                        target_mode=target_mode,
+                    )
                     te_h["pred_15d"] = m_h.predict(te_h[SWING_FEATURE_COLUMNS])
                     ic_h = te_h.groupby("dt").apply(lambda g: g["pred_15d"].rank().corr(g[tgt_h].rank()), include_groups=False)
                     sim_h = _simulate_swing_portfolio_chronological(
@@ -1063,8 +1322,14 @@ def train_and_evaluate_swing_alpha(
                         target_column=tgt_h,
                         entry_buffer_pct=selected_buffer,
                         horizon_sessions=int(h_days),
+                        rebalance_step=effective_rebalance_step,
+                        max_positions=effective_max_positions,
+                        max_per_sector=effective_max_per_sector,
+                        max_position_pct=effective_max_position_pct,
                         regime_throttling=regime_throttling,
                         inverse_volatility=inverse_volatility,
+                        sizing_mode=effective_sizing_mode,
+                        turnover_hysteresis_pct=turnover_hysteresis_pct,
                         total_allocation_pct=total_allocation_pct,
                         rebalance_offset=0,
                         stcg_tax_rate_pct=stcg_rate_pct,
@@ -1083,9 +1348,15 @@ def train_and_evaluate_swing_alpha(
 
     # Fit production artifact on full labeled dataset
     full_train = pd.concat([clean, extra_clean], ignore_index=True) if extra_clean is not None else clean
-    final_model = _fit_swing_model(full_train, target_column, selected_alpha, ensemble, model_family=model_family)
+    final_model = _fit_swing_model(
+        full_train, target_column, selected_alpha, ensemble, model_family=model_family, target_mode=target_mode
+    )
     final_regressor = final_model.named_steps["regressor"]
-    ridge_model = final_regressor.named_estimators_["ridge"] if ensemble else final_regressor
+    ridge_model = (
+        final_regressor.named_estimators_["ridge"]
+        if hasattr(final_regressor, "named_estimators_") and "ridge" in final_regressor.named_estimators_
+        else final_regressor
+    )
     coefs = {
         col: round(float(val), 4)
         for col, val in sorted(
@@ -1105,7 +1376,7 @@ def train_and_evaluate_swing_alpha(
     gw = sum(x for x in oos_trades if x > 0)
     gl = abs(sum(x for x in oos_trades if x <= 0))
     combined_pf = round(gw / gl, 2) if gl > 0 else None
-    block_sz = max(1, horizon // SWING_REBALANCE_STEP)
+    block_sz = max(1, horizon // effective_rebalance_step)
     excess_ci = block_bootstrap_mean_ci(oos_excess, block_size=block_sz, decimals=3)
     period_ci = block_bootstrap_mean_ci(oos_periods, block_size=block_sz, decimals=2)
 
@@ -1147,7 +1418,12 @@ def train_and_evaluate_swing_alpha(
     exp_cfg = SwingExperimentConfig(
         schema_version=SWING_SCHEMA_VERSION,
         horizon_sessions=horizon,
+        rebalance_step=effective_rebalance_step,
+        max_positions=effective_max_positions,
+        max_per_sector=effective_max_per_sector,
+        max_position_pct=effective_max_position_pct,
         total_allocation_pct=float(total_allocation_pct),
+        production_allocation_pct=float(total_allocation_pct),
         ridge_alpha_default=float(selected_alpha),
         entry_edge_buffer_pct=float(selected_buffer),
         turnover_hysteresis_pct=float(turnover_hysteresis_pct),
@@ -1160,12 +1436,16 @@ def train_and_evaluate_swing_alpha(
     report = {
         "schema_version": SWING_SCHEMA_VERSION,
         "architecture": (
-            f"long_only_{horizon}d_cnc_ridge_hgb_xgb_lgbm_ensemble_staggered_5d"
-            if (ensemble and model_family == "gpu_ensemble")
+            f"long_only_{horizon}d_cnc_stock_blend_staggered_{effective_rebalance_step}d"
+            if model_family == "cross_sectional_blend"
             else (
-                f"long_only_{horizon}d_cnc_ridge_hgb_ensemble_staggered_5d"
-                if ensemble
-                else f"long_only_{horizon}d_cnc_ridge_staggered_5d"
+                f"long_only_{horizon}d_cnc_ridge_hgb_xgb_lgbm_ensemble_staggered_{effective_rebalance_step}d"
+                if (ensemble and model_family == "gpu_ensemble")
+                else (
+                    f"long_only_{horizon}d_cnc_ridge_hgb_ensemble_staggered_{effective_rebalance_step}d"
+                    if ensemble
+                    else f"long_only_{horizon}d_cnc_ridge_staggered_{effective_rebalance_step}d"
+                )
             )
         ),
         "experiment_config": exp_cfg.to_dict(),
@@ -1182,6 +1462,7 @@ def train_and_evaluate_swing_alpha(
             "entry_edge_buffer_pct": selected_buffer,
             "inner_cv_trials": combined_trials,
             "feature_count": len(SWING_FEATURE_COLUMNS),
+            "config_profile": str(config_profile),
             "ensemble": ensemble,
             "model_family": model_family,
             "regime_throttling": regime_throttling,
@@ -1189,6 +1470,11 @@ def train_and_evaluate_swing_alpha(
             "sizing_mode": effective_sizing_mode,
             "turnover_hysteresis_pct": float(turnover_hysteresis_pct),
             "fallback_mode": fallback_mode,
+            "rebalance_step": effective_rebalance_step,
+            "max_positions": effective_max_positions,
+            "max_per_sector": effective_max_per_sector,
+            "max_position_pct": effective_max_position_pct,
+            "max_vol_pct": effective_max_vol_pct,
             "total_allocation_pct": float(total_allocation_pct),
             "initial_capital_inr": float(initial_capital),
             "stcg_tax_rate_pct": stcg_rate_pct,
@@ -1201,11 +1487,11 @@ def train_and_evaluate_swing_alpha(
         "symbols_count": int(clean["symbol"].nunique()),
         "strategy_rules": {
             "holding_horizon_sessions": horizon,
-            "rebalance_step_sessions": SWING_REBALANCE_STEP,
-            "max_positions_concurrent": SWING_MAX_POSITIONS,
-            "max_positions_per_tranche": SWING_MAX_POSITIONS,
-            "max_per_sector": SWING_MAX_PER_SECTOR,
-            "max_position_pct": SWING_MAX_POSITION_PCT,
+            "rebalance_step_sessions": effective_rebalance_step,
+            "max_positions_concurrent": effective_max_positions,
+            "max_positions_per_tranche": effective_max_positions,
+            "max_per_sector": effective_max_per_sector,
+            "max_position_pct": effective_max_position_pct,
             "total_deployed_pct": float(total_allocation_pct),
             "hard_stop_pct": SWING_HARD_STOP_PCT,
             "trailing_arm_pct": SWING_TRAILING_ARM_PCT,
@@ -1290,8 +1576,12 @@ def get_swing_status() -> dict[str, Any]:
     if not SWING_MODEL_PATH.is_file() or not SWING_REPORT_PATH.is_file():
         return {"state": "not_trained", "swing_oos_ready": False}
     try:
+        from core.experiment_config import get_swing_experiment_config
+
         report = json.loads(SWING_REPORT_PATH.read_text(encoding="utf-8"))
-        current_cfg = DEFAULT_SWING_CFG
+        model_cfg = report.get("model_configuration") or {}
+        profile = str(model_cfg.get("config_profile") or "default")
+        current_cfg = get_swing_experiment_config(profile)
         report_cfg = report.get("experiment_config") or {}
         execution_fields = (
             "horizon_sessions",
@@ -1405,16 +1695,19 @@ def score_latest_swing_universe(
     if use_cache:
         if not DAILY_CACHE_PATH.is_file():
             return {"status": "no_daily_cache", "recommendations": [], "all_ranked": []}
+        model_mtime_ns = SWING_MODEL_PATH.stat().st_mtime_ns
+        report_mtime_ns = SWING_REPORT_PATH.stat().st_mtime_ns if SWING_REPORT_PATH.is_file() else 0
+        daily_mtime_ns = DAILY_CACHE_PATH.stat().st_mtime_ns
         base_key = (
-            paper_scan,
             str(SWING_MODEL_PATH),
-            SWING_MODEL_PATH.stat().st_mtime_ns,
-            SWING_REPORT_PATH.stat().st_mtime_ns if SWING_REPORT_PATH.is_file() else 0,
+            model_mtime_ns,
+            report_mtime_ns,
             str(DAILY_CACHE_PATH),
-            DAILY_CACHE_PATH.stat().st_mtime_ns,
+            daily_mtime_ns,
         )
         cache_key = (
             *base_key,
+            paper_scan,
             round(float(capital), 2),
             round(float(total_allocation_pct), 2),
             frozenset(str(s).upper() for s in (held_symbols or ())),
@@ -1493,6 +1786,7 @@ def score_latest_swing_universe(
             model = bundle["model"]
             feat_cols = bundle["feature_cols"]
             model_cfg = bundle.get("model_configuration") or {}
+            eff_max_pos_for_hrp = int(model_cfg.get("max_positions") or SWING_MAX_POSITIONS)
             horizon_s = int(model_cfg.get("horizon_sessions") or SWING_HORIZON_SESSIONS)
             edge_buf = float(model_cfg.get("entry_edge_buffer_pct", SWING_MIN_EDGE_BUFFER_PCT))
             eligible_set = {str(s).upper() for s in (bundle.get("eligible_symbols") or [])}
@@ -1547,8 +1841,9 @@ def score_latest_swing_universe(
             mkt_vol_live = float(latest_rows["mkt_vol_20"].iloc[0])
             hrp_weights_map: dict[str, float] = {}
             try:
-                cand_syms = [str(s).upper() for s in latest_rows["symbol"].head(SWING_MAX_POSITIONS * 2)]
-                cand_vols = [max(float(v), 0.5) for v in latest_rows["vol_20"].head(SWING_MAX_POSITIONS * 2)]
+                eff_max_pos_for_hrp = int(model_cfg.get("max_positions") or SWING_MAX_POSITIONS)
+                cand_syms = [str(s).upper() for s in latest_rows["symbol"].head(eff_max_pos_for_hrp * 2)]
+                cand_vols = [max(float(v), 0.5) for v in latest_rows["vol_20"].head(eff_max_pos_for_hrp * 2)]
                 if len(cand_syms) >= 3 and "ret_1" in panel.columns:
                     ret_piv = panel[panel["symbol"].str.upper().isin(cand_syms)].pivot_table(
                         index="dt", columns="symbol", values="ret_1", aggfunc="last"
@@ -1582,11 +1877,20 @@ def score_latest_swing_universe(
                 }
 
         min_addv_req = SWING_MIN_ADDV_INR
+        eff_max_positions = int(model_cfg.get("max_positions") or SWING_MAX_POSITIONS)
+        eff_max_per_sector = int(model_cfg.get("max_per_sector") or SWING_MAX_PER_SECTOR)
+        eff_rebalance_step = int(model_cfg.get("rebalance_step") or SWING_REBALANCE_STEP)
+        eff_max_pos_pct = float(model_cfg.get("max_position_pct") or SWING_MAX_POSITION_PCT)
+        eff_hyst_pct = float(model_cfg.get("turnover_hysteresis_pct") or SWING_TURNOVER_HYSTERESIS_PCT)
+        eff_vol_gate = float(model_cfg.get("max_vol_pct") or SWING_EXTREME_VOL_THRESHOLD_PCT)
+        eff_profile = str(model_cfg.get("config_profile") or "default")
+        if eff_profile == "production" and abs(float(total_allocation_pct) - SWING_TOTAL_ALLOCATION_PCT) < 1e-6:
+            total_allocation_pct = float(model_cfg.get("total_allocation_pct") or total_allocation_pct)
 
         # Target per-position rupee allocation across diversified concurrent slots
-        tranches, batch_slots = swing_batch_limits(SWING_MAX_POSITIONS, horizon_s, SWING_REBALANCE_STEP)
+        tranches, batch_slots = swing_batch_limits(eff_max_positions, horizon_s, eff_rebalance_step)
         nominal_slot_pct = float(total_allocation_pct) / (tranches * batch_slots)
-        nominal_slot_pct = min(nominal_slot_pct, SWING_MAX_POSITION_PCT)
+        nominal_slot_pct = min(nominal_slot_pct, eff_max_pos_pct)
         base_budget = float(capital) * (nominal_slot_pct / 100.0)
 
         from intelligence.indian_factors import get_symbol_factor_profile
@@ -1603,11 +1907,12 @@ def score_latest_swing_universe(
             1.0 if mkt_up_live else 0.0,
             mkt_vol_live,
             max_allocation_pct=float(total_allocation_pct),
+            max_vol_pct=eff_vol_gate,
         )
         if bool(model_cfg.get("regime_throttling", False)):
             nominal_slot_pct = min(
                 float(vol_targeted_alloc_pct) / (tranches * batch_slots),
-                SWING_MAX_POSITION_PCT,
+                eff_max_pos_pct,
             )
             base_budget = float(capital) * (nominal_slot_pct / 100.0)
         effective_total_allocation_pct = (
@@ -1636,12 +1941,12 @@ def score_latest_swing_universe(
             vol_mult = float(np.clip(vol_mult, 0.5, 1.5))
             eff_budget = min(
                 base_budget * vol_mult,
-                float(capital) * (SWING_MAX_POSITION_PCT / 100.0),
+                float(capital) * (eff_max_pos_pct / 100.0),
             )
             if min_addv_req > 0 and addv_inr > 0:
                 eff_budget = min(eff_budget, addv_inr * SWING_MAX_ADDV_PARTICIPATION)
             is_incumbent_hold = bool(
-                sym_u in held_upper and pred_pct >= (top_score_live - SWING_TURNOVER_HYSTERESIS_PCT)
+                sym_u in held_upper and pred_pct >= (top_score_live - eff_hyst_pct)
             )
 
             qty = int(eff_budget // (close_px * (1 + SWING_SLIPPAGE_BPS / 10000))) if close_px > 0 else 0
@@ -1729,7 +2034,7 @@ def score_latest_swing_universe(
             if qty <= 0:
                 skipped_unaffordable.append({
                     **entry,
-                    "reason": f"1 share Rs.{close_px:.2f} exceeds {SWING_MAX_POSITION_PCT:.0f}% position cap / slot budget Rs.{eff_budget:.0f}",
+                    "reason": f"1 share Rs.{close_px:.2f} exceeds {eff_max_pos_pct:.0f}% position cap / slot budget Rs.{eff_budget:.0f}",
                 })
                 continue
             if not clears_rupee_cost:
@@ -1738,7 +2043,7 @@ def score_latest_swing_universe(
                     "reason": f"Predicted +{pred_pct:.2f}% < rupee cost {cost_pct:.2f}% (Rs.{rt_cost['total_cost_inr']:.1f}) + buffer {edge_buf:.2f}%",
                 })
                 continue
-            if sec_counts.get(sector, 0) < SWING_MAX_PER_SECTOR and len(recommendations) < batch_slots:
+            if sec_counts.get(sector, 0) < eff_max_per_sector and len(recommendations) < batch_slots:
                 recommendations.append(
                     {
                         **entry,
@@ -1758,12 +2063,18 @@ def score_latest_swing_universe(
             "run_id": run_id,
             "paper_legacy_digest": paper_legacy_digest,
             "paper_research_only": True,
+            "config_profile": eff_profile,
             "entry_buffer_pct": edge_buf,
             "nifty_above_sma200": bool(float(latest_rows["mkt_above_sma200"].iloc[0]) >= 0.5),
             "nifty_above_sma50": bool(float(latest_rows["mkt_above_sma50"].iloc[0]) >= 0.5),
             "capital": float(capital),
             "tranche_slot_pct": round(nominal_slot_pct, 2),
             "effective_total_allocation_pct": round(effective_total_allocation_pct, 2),
+            "effective_max_positions": eff_max_positions,
+            "effective_max_per_sector": eff_max_per_sector,
+            "effective_rebalance_step": eff_rebalance_step,
+            "effective_max_position_pct": eff_max_pos_pct,
+            "turnover_hysteresis_pct": eff_hyst_pct,
             "vol_targeted_allocation_pct": vol_targeted_alloc_pct,
             "sizing_mode": strategy_sizing_mode,
             "fallback_instrument": "CASH",

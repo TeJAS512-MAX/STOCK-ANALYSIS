@@ -785,6 +785,7 @@ class AITradingEngine:
             SWING_TOTAL_ALLOCATION_PCT,
             _load_ledger,
             _save_ledger,
+            get_swing_status,
             record_swing_paper_tranche,
             refresh_daily_cache_from_upstox,
             resolve_swing_paper_tranche,
@@ -1147,11 +1148,24 @@ class AITradingEngine:
 
         # Check every ranked name, even when the tranche cadence or caps
         # preclude new entries. Protective exits above never depend on research.
+        eff_max_positions = SWING_MAX_POSITIONS
+        eff_rebalance_step = SWING_REBALANCE_STEP
+        eff_max_per_sector = SWING_MAX_PER_SECTOR
         if is_paper_broker:
             scored, reviews, forecasts, allocation, managed = await review_account(False)
             if mismatches or allocation["mismatches"]:
                 summary["skipped_reason"] = "paper_ledger_quantity_mismatch"
                 return summary
+            eff_max_positions = int(scored.get("effective_max_positions") or SWING_MAX_POSITIONS)
+            eff_rebalance_step = int(scored.get("effective_rebalance_step") or SWING_REBALANCE_STEP)
+            eff_max_per_sector = int(scored.get("effective_max_per_sector") or SWING_MAX_PER_SECTOR)
+        else:
+            st_snap = get_swing_status()
+            exp_snap = (st_snap.get("experiment_config") or {}) if st_snap.get("validation_current") else {}
+            eff_max_positions = int(exp_snap.get("max_positions") or SWING_MAX_POSITIONS)
+            eff_rebalance_step = int(exp_snap.get("rebalance_step") or SWING_REBALANCE_STEP)
+            eff_max_per_sector = int(exp_snap.get("max_per_sector") or SWING_MAX_PER_SECTOR)
+
         # Keep assessing all other exits, but block any new exposure.
         if exit_order_pending:
             return summary
@@ -1159,7 +1173,7 @@ class AITradingEngine:
         # Recompute open tranches after exits
         ledger = _load_ledger()
         open_tranches = [t for t in ledger.get("tranches", []) if t.get("status") == "open"]
-        max_tranches, batch_slots = swing_batch_limits(SWING_MAX_POSITIONS, SWING_HORIZON_SESSIONS, SWING_REBALANCE_STEP)
+        max_tranches, batch_slots = swing_batch_limits(eff_max_positions, SWING_HORIZON_SESSIONS, eff_rebalance_step)
 
         if len(open_tranches) >= max_tranches:
             summary["skipped_reason"] = f"max_tranches_active ({len(open_tranches)}/{max_tranches})"
@@ -1169,11 +1183,11 @@ class AITradingEngine:
         if open_tranches:
             latest_entry = max(str(t.get("entry_date", "")) for t in open_tranches)
             sessions_since_last = _trading_sessions_elapsed(latest_entry, now_dt)
-            if sessions_since_last < SWING_REBALANCE_STEP:
-                summary["skipped_reason"] = f"waiting_rebalance_cadence ({sessions_since_last}/{SWING_REBALANCE_STEP} sessions)"
+            if sessions_since_last < eff_rebalance_step:
+                summary["skipped_reason"] = f"waiting_rebalance_cadence ({sessions_since_last}/{eff_rebalance_step} sessions)"
                 self.add_log(
                     "INFO",
-                    f"[SWING AI] Holding {len(open_tranches)}/{max_tranches} tranches | next scheduled tranche in {SWING_REBALANCE_STEP - sessions_since_last} session(s).",
+                    f"[SWING AI] Holding {len(open_tranches)}/{max_tranches} tranches | next scheduled tranche in {eff_rebalance_step - sessions_since_last} session(s).",
                 )
                 return summary
 
@@ -1201,6 +1215,8 @@ class AITradingEngine:
             scored = await asyncio.to_thread(
                 score_latest_swing_universe, capital=equity, total_allocation_pct=SWING_TOTAL_ALLOCATION_PCT,
             )
+            eff_max_positions = int(scored.get("effective_max_positions") or eff_max_positions)
+            eff_max_per_sector = int(scored.get("effective_max_per_sector") or eff_max_per_sector)
         if scored.get("status") != "ok":
             summary["skipped_reason"] = f"score_status={scored.get('status')}"
             self.add_log("WARN", f"[SWING AI] Scoring unavailable ({scored.get('status')}).")
@@ -1248,9 +1264,9 @@ class AITradingEngine:
 
         candidates = scored.get("all_ranked") or scored.get("recommendations", [])
         if not is_paper_broker:
-            candidates = candidates[: max(SWING_MAX_POSITIONS * 3, 20)]
+            candidates = candidates[: max(eff_max_positions * 3, 20)]
         for index, rec in enumerate(candidates):
-            if len(current_positions) >= SWING_MAX_POSITIONS or len(accepted_recs) >= batch_slots:
+            if len(current_positions) >= eff_max_positions or len(accepted_recs) >= batch_slots:
                 break
             if is_paper_broker and (reviews[index]["decision"] != "BUY" or
                                     any(x["symbol"] == rec["symbol"] for x in summary["exited"])):
@@ -1290,7 +1306,7 @@ class AITradingEngine:
                 if SYMBOL_SECTORS.get(str(position.get("symbol", "")).upper(), "OTHER")
                 == sector
             )
-            if held_in_sector >= SWING_MAX_PER_SECTOR:
+            if held_in_sector >= eff_max_per_sector:
                 continue
 
             last_close = float(rec.get("last_close") or 0.0)

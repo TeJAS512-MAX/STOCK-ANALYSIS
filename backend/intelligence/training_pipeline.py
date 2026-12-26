@@ -143,7 +143,9 @@ async def run_live_training_pipeline(
             full_refresh=full_refresh,
         )
 
-        if cache_refresh.get("status") != "ok" or not cache_refresh.get("updated_symbols"):
+        if cache_refresh.get("status") not in {"ok", "no_updates"} or (
+            cache_refresh.get("status") == "ok" and not cache_refresh.get("updated_symbols")
+        ):
             return {"status": "error", "error": "No fresh market history. Existing candidate preserved.",
                     "cache_refresh": cache_refresh}
 
@@ -169,17 +171,23 @@ async def run_live_training_pipeline(
             swing_report = await asyncio.to_thread(
                 train_and_evaluate_swing_alpha,
                 historical_data,
-                initial_capital=50_000.0,
+                initial_capital=100_000.0,
                 holdout_sessions=SWING_HOLDOUT_SESSIONS,
                 save_artifacts=True,
-                target_mode="absolute_return",
+                target_mode="cross_sectional_excess",
                 ridge_alpha=None,
                 ensemble=True,
-                regime_throttling=DEFAULT_SWING_CFG.regime_throttling,
-                inverse_volatility=DEFAULT_SWING_CFG.sizing_mode != "equal",
-                sizing_mode=DEFAULT_SWING_CFG.sizing_mode,
-                model_family="gpu_ensemble",
-                total_allocation_pct=SWING_TOTAL_ALLOCATION_PCT,
+                regime_throttling=True,
+                inverse_volatility=True,
+                sizing_mode="hrp",
+                model_family="cross_sectional_blend",
+                config_profile="production",
+                total_allocation_pct=90.0,
+                rebalance_step=15,
+                max_positions=5,
+                max_per_sector=2,
+                max_position_pct=25.0,
+                turnover_hysteresis_pct=2.5,
                 auto_tune=True,
             )
             swing_summary = _summarize_swing_report(swing_report)
