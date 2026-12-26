@@ -65,13 +65,8 @@ async def _analyze_symbol(
 ) -> dict | None:
     """Run the shared technical, ML, and AI-arbiter pipeline."""
     try:
-        from services.providers.upstox_market_data import compute_features, get_candles
+        from services.providers.upstox_market_data import compute_features
         from intelligence.decision_engine import analyze_setup
-        from intelligence.stock_direction import (
-            MODEL_PATH,
-            candidate_supports_symbol,
-            predict_next_session,
-        )
 
         features = await compute_features(symbol, interval="30m")
         decision = analyze_setup(features)
