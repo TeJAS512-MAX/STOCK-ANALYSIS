@@ -177,7 +177,7 @@ async def test_cnc_delivery_order_charges_brokerage_stt_and_dp_once_per_day() ->
 
 
 @pytest.mark.asyncio
-async def test_cnc_cost_hurdle_guard_skips_uneconomic_micro_ticket(monkeypatch, tmp_path) -> None:
+async def test_cnc_cost_hurdle_guard_skips_uneconomic_micro_ticket(qualifying_neural_inputs, monkeypatch, tmp_path) -> None:
     from intelligence import readiness, swing_alpha
     from trading import bot_engine
 
@@ -194,7 +194,7 @@ async def test_cnc_cost_hurdle_guard_skips_uneconomic_micro_ticket(monkeypatch, 
     monkeypatch.setattr(
         swing_alpha,
         "score_latest_swing_universe",
-        lambda capital, total_allocation_pct=None: {
+        lambda capital, total_allocation_pct=None, **kwargs: {
             "status": "ok",
             "as_of": f"{prior_weekday()}T00:00:00+05:30",
             "nifty_above_sma200": True,

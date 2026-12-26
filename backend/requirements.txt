@@ -53,3 +53,4 @@ beautifulsoup4==4.12.3
 lxml==5.2.2
 aiohttp==3.9.5
 requests==2.32.2
+catboost==1.2.10

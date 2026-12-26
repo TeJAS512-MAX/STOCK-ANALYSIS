@@ -7,7 +7,7 @@ source of truth without cross-layer imports.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Dict
 from zoneinfo import ZoneInfo
 
@@ -34,10 +34,23 @@ def drop_superseded_aliases(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# Regular CNC sessions only. Update annually from NSE CMTR circulars
+# 65587, 71775, 72260 (election), 78111. Special evening sessions are excluded.
+_NSE_CLOSURES = {
+    2025: {226, 314, 331, 410, 414, 418, 501, 815, 827, 1002, 1021, 1022, 1105, 1225},
+    2026: {115, 126, 303, 326, 331, 403, 414, 501, 528, 626, 914, 1002, 1020, 1110, 1124, 1225},
+    2027: {126, 310, 322, 326, 414, 415, 419, 517, 616, 1029},
+}
+
+
+def is_nse_session_day(day: date) -> bool:
+    return day.weekday() < 5 and day.month * 100 + day.day not in _NSE_CLOSURES.get(day.year, ())
+
+
 def is_nse_equity_session_open(now_dt: datetime) -> bool:
     """Return True during NSE equity CNC session (Mon-Fri, 09:15-15:30 IST)."""
     ist = now_dt.astimezone(IST_ZONE)
-    if ist.weekday() >= 5:
+    if not is_nse_session_day(ist.date()):
         return False
     hm = ist.hour * 60 + ist.minute
     return (9 * 60 + 15) <= hm < (15 * 60 + 30)
@@ -127,6 +140,8 @@ NSE_SYMBOL_SECTORS: Dict[str, str] = {
     "DLF": "REALTY",
     "INDIGO": "AVIATION",
     "BHARTIARTL": "TELECOM",
+    "TMPV": "AUTO",
+    "TMCV": "AUTO",
 }
 
 SYMBOL_SECTORS: Dict[str, str] = {**PIT_SYMBOL_SECTORS, **NSE_SYMBOL_SECTORS}

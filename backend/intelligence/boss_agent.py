@@ -150,7 +150,8 @@ async def evaluate_symbol_boss(
     so BotEngine & Chatbot can invoke BossAgent with zero duplicate network I/O.
     """
     from trading.bot_engine import engine
-    from intelligence.deep_quant_net import predict_deep_swing_for_universe
+    if "deep_map" not in (preloaded or {}):
+        from intelligence.deep_quant_net import predict_deep_swing_for_universe
     from intelligence.event_radar import event_radar
     from intelligence.options_regime_agent import fetch_live_options_regime
     from intelligence.rss_ingester import fetch_live_headlines, score_headlines_sentiment
@@ -158,7 +159,7 @@ async def evaluate_symbol_boss(
     from services.providers.upstox_market_data import get_candles, get_live_quote
     from trading.paper_broker import estimate_cnc_round_trip_cost
 
-    if "PYTEST_CURRENT_TEST" not in os.environ and not (os.environ.get("UPSTOX_ANALYTICS_TOKEN") or os.environ.get("UPSTOX_ACCESS_TOKEN")):
+    if not preloaded and "PYTEST_CURRENT_TEST" not in os.environ and not (os.environ.get("UPSTOX_ANALYTICS_TOKEN") or os.environ.get("UPSTOX_ACCESS_TOKEN")):
         try:
             from dotenv import find_dotenv, load_dotenv
             load_dotenv(find_dotenv(), override=False)
@@ -202,7 +203,7 @@ async def evaluate_symbol_boss(
     async def _fetch_news():
         try:
             rss_items, radar_events = await asyncio.gather(
-                asyncio.to_thread(fetch_live_headlines, sym, 6),
+                asyncio.sleep(0, result=pre["headlines"]) if "headlines" in pre else asyncio.to_thread(fetch_live_headlines, sym, 6),
                 asyncio.to_thread(event_radar.fetch_recent_events, sym, False),
                 return_exceptions=True,
             )
@@ -222,7 +223,7 @@ async def evaluate_symbol_boss(
         _fetch_news(),
     )
 
-    if not candles_30m and "PYTEST_CURRENT_TEST" not in os.environ:
+    if not candles_30m and "candles_30m" not in pre and "PYTEST_CURRENT_TEST" not in os.environ:
         try:
             from services.parquet_store import load_symbol_candles_parquet
             candles_30m = load_symbol_candles_parquet(sym, interval="30m")[-200:]
@@ -252,7 +253,7 @@ async def evaluate_symbol_boss(
     exec_penalty = round(max(0.0, min(1.0, rt_pct / 1.0)), 4)
 
     # 3. Risk state
-    risk_summary = engine.risk_manager.get_metrics_summary()
+    risk_summary = pre["risk_summary"] if "risk_summary" in pre else engine.risk_manager.get_metrics_summary()
     trading_halted = bool(risk_summary.get("trading_halted", False))
 
     base_conf = compute_base_confidence(
@@ -267,7 +268,21 @@ async def evaluate_symbol_boss(
     options_score = float(options_data.get("options_score") or 0.0)
     news_score = float(news_data.get("score") or 0.0)
 
+    sequence = None
+    if "paper_sequence" in pre:
+        import math
+        signals = pre["paper_sequence"]
+        values = {key: [float(x) for x in signals[key]] for key in ("lstm", "transformer")}
+        if any(len(v) != 4 or not all(math.isfinite(x) for x in v) for v in values.values()):
+            raise ValueError("Incomplete sequence forecasts")
+        # Research networks can reduce conviction, never manufacture a buy.
+        # Only the matching 15-session horizon votes on the swing entry.
+        negatives = sum(v[-1] < 0 for v in values.values())
+        sequence = {**values, "joint_veto": negatives == 2, "negative_votes": negatives}
+        trend_score = swing_unit - max(0.0, swing_unit) * .15 * negatives
+        exec_penalty = 0.0  # Swing prediction already subtracts delivery costs.
     fusion = fuse_specialist_signals(
+        decision_threshold=.20 if sequence is not None else .75,
         micro_score=0.0,
         trend_score=trend_score,
         news_score=news_score,
@@ -283,6 +298,7 @@ async def evaluate_symbol_boss(
         "ltp": round(ltp, 2),
         "fusion": fusion,
         "specialists": {
+            "sequence": sequence,
             "trend_composite": {
                 "score": trend_score,
                 "swing_pred_15d_net_pct": round(swing_pred, 3),

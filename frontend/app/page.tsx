@@ -10,6 +10,8 @@ import {
 } from 'lucide-react'
 import clsx from 'clsx'
 import useSWR, { mutate } from 'swr'
+import PaperReview from '@/components/market/PaperReview'
+import { NeuralResearchPanel } from '@/components/market/ForecastComparison'
 import ExecutiveDeck from '@/components/finance/ExecutiveDeck'
 import { API_BASE, WS_BASE } from '@/lib/config'
 import {
@@ -410,6 +412,7 @@ export default function DashboardPage() {
               </button>
             </div>
           )}
+          {(activePage === 'dashboard' || activePage === 'bot') && (engineStatus?.last_paper_scan?.timestamp ? <PaperReview scan={engineStatus.last_paper_scan} /> : <NeuralResearchPanel />)}
           {activePage === 'dashboard' && (
             <>
               {/* ── Core Institutional Metrics ── */}

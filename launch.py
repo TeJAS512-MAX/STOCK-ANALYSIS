@@ -81,7 +81,11 @@ def _stream_output(name: str, pipe, stop_event: threading.Event) -> None:
                 break
             line = raw_line.rstrip("\r\n")
             if line:
-                print(f"[{name}] {line}", flush=True)
+                try:
+                    print(f"[{name}] {line}", flush=True)
+                except UnicodeEncodeError:
+                    # Keep draining Next output on legacy Windows consoles.
+                    print(f"[{name}] {line}".encode("ascii", "backslashreplace").decode(), flush=True)
             if stop_event.is_set():
                 break
     except ValueError:

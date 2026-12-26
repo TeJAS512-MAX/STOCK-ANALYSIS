@@ -461,7 +461,7 @@ def test_signals_quote_endpoint_unknown_returns_404_and_valid_returns_200(open_c
 def test_swing_includes_sparkline_15d_and_manual_paper_order_roundtrip(open_client, monkeypatch):
     from intelligence import swing_alpha
 
-    def fake_swing_score(capital: float = 50_000.0):
+    def fake_swing_score(capital: float = 50_000.0, **kwargs):
         ranked = {
             "symbol": "WIPRO",
             "rank": 1,
@@ -502,7 +502,7 @@ def test_swing_includes_sparkline_15d_and_manual_paper_order_roundtrip(open_clie
     assert sell_resp.json()["order"]["status"] == "FILLED"
 
 
-def test_auto_mode_cycle_allocates_protects_and_exits_swing_positions(open_client, monkeypatch, tmp_path):
+def test_auto_mode_cycle_allocates_protects_and_exits_swing_positions(qualifying_neural_inputs, open_client, monkeypatch, tmp_path):
     from intelligence import swing_alpha
     from intelligence import readiness
     from services.providers import upstox_market_data
@@ -717,7 +717,7 @@ def test_bot_engine_opening_gap_guard_and_trailing_stop_logic():
 
 
 @pytest.mark.asyncio
-async def test_swing_cycle_skips_gapped_and_vetoed_candidates_and_backfills(monkeypatch, tmp_path):
+async def test_swing_cycle_skips_gapped_and_vetoed_candidates_and_backfills(qualifying_neural_inputs, monkeypatch, tmp_path):
     from trading import bot_engine
     from trading.paper_broker import PaperBroker
     from intelligence import swing_alpha, event_radar as er_mod
@@ -738,7 +738,7 @@ async def test_swing_cycle_skips_gapped_and_vetoed_candidates_and_backfills(monk
     ]
     score_calls = []
 
-    def fake_score_latest_swing_universe(capital, total_allocation_pct):
+    def fake_score_latest_swing_universe(capital, total_allocation_pct, **kwargs):
         score_calls.append((capital, total_allocation_pct))
         return {"status": "ok", "as_of": f"{prior_weekday()}T00:00:00+05:30", "nifty_above_sma200": True, "all_ranked": ranked_recs}
 
@@ -761,7 +761,9 @@ async def test_swing_cycle_skips_gapped_and_vetoed_candidates_and_backfills(monk
     assert summary["entered"][0]["qty"] == 3  # Three shares plus slippage fit the planned budget.
     entry = swing_alpha._load_ledger()["tranches"][0]["entry_date"]
     assert datetime.fromisoformat(entry).date() == datetime.now(bot_engine.IST_ZONE).date()
-    assert "TCS" in summary["skipped_veto"]
+    # The full paper review vetoes TCS before the execution shortlist.
+    tcs = next(r for r in eng.last_paper_scan["reviews"] if r["symbol"] == "TCS")
+    assert tcs["decision"] == "HOLD" and tcs["reason"] == "News veto"
     assert any(g["symbol"] == "INFY" for g in summary["skipped_gap"])
     assert summary["validation_mode"] == "forward_paper_only"
     assert score_calls and score_calls[0][1] == swing_alpha.SWING_TOTAL_ALLOCATION_PCT
@@ -883,7 +885,7 @@ def test_signals_ask_post_and_get_returns_exact_levels(open_client, monkeypatch)
 
     monkeypatch.setattr(umd, "get_live_quote", fake_quote)
     monkeypatch.setattr(umd, "compute_features", fake_features)
-    monkeypatch.setattr(sa_mod, "score_latest_swing_universe", lambda capital=50_000.0: ranked_payload)
+    monkeypatch.setattr(sa_mod, "score_latest_swing_universe", lambda capital=50_000.0, **kwargs: ranked_payload)
     # The route contract is independent of optional Torch inference. Avoid
     # loading/running the full universe model twice in this deterministic API test.
     monkeypatch.setattr(dq_mod, "predict_deep_swing_for_universe", lambda: {})

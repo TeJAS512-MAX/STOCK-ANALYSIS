@@ -56,6 +56,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     warmup_task = None
     live_stream_task = None
     nightly_scheduler_task = None
+    sequence_task = None
     if "PYTEST_CURRENT_TEST" not in os.environ:
         async def _warm_quant_caches() -> None:
             try:
@@ -163,13 +164,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     logger.debug("Live tick poll cycle skipped: %s", exc)
                 await asyncio.sleep(6)
 
+        sequence_task = asyncio.create_task(sequence_research.refresh_worker())
         warmup_task = asyncio.create_task(_warm_quant_caches())
         live_stream_task = asyncio.create_task(_live_market_stream_loop())
         nightly_scheduler_task = asyncio.create_task(_nightly_meta_scheduler())
 
     yield  # Application is running
 
-    for bg_task in (warmup_task, live_stream_task, nightly_scheduler_task):
+    for bg_task in (warmup_task, live_stream_task, nightly_scheduler_task, sequence_task):
         if bg_task is not None and not bg_task.done():
             bg_task.cancel()
     try:
@@ -219,6 +221,8 @@ app.include_router(health.router, tags=["Health"])
 app.include_router(auth_router, prefix="/api/v1/auth", tags=["Auth"])
 app.include_router(signals.router, prefix="/api/v1/signals", tags=["Signals"])
 app.include_router(portfolio.router, prefix="/api/v1/portfolio", tags=["Portfolio"])
+from api.routes import sequence_research
+app.include_router(sequence_research.router, prefix="/api/v1/bot", tags=["Research"])
 app.include_router(bot.router, prefix="/api/v1/bot", tags=["Bot"])
 app.include_router(orders.router, prefix="/api/v1/orders", tags=["Orders"])
 app.include_router(news.router, prefix="/api/v1/news", tags=["News"])

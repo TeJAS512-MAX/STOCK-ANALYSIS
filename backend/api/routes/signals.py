@@ -20,8 +20,8 @@ _SIGNALS_LOCK = asyncio.Lock()
 _SIGNALS_CACHE: dict[str, object] = {"ts": 0.0, "payload": None}
 _SWING_LOCK = asyncio.Lock()
 _SWING_CACHE: dict[float, tuple[float, dict]] = {}
-_SIGNALS_TTL_SECONDS = 5.0
-_SWING_TTL_SECONDS = 8.0
+_SIGNALS_TTL_SECONDS = 20.0
+_SWING_TTL_SECONDS = 20.0
 _BG_DAILY_REFRESH_LOCK = asyncio.Lock()
 _BG_DAILY_REFRESH_TS = float("-inf")
 _DATA_QUALITY_LOCK = asyncio.Lock()
@@ -142,7 +142,7 @@ async def list_signals():
                     cap = await _active_paper_capital()
                     swing_res, deep_res = await asyncio.gather(
                         asyncio.to_thread(score_latest_swing_universe, capital=cap),
-                        asyncio.to_thread(predict_deep_swing_for_universe),
+                        asyncio.wait_for(asyncio.to_thread(predict_deep_swing_for_universe), timeout=4.0),
                         return_exceptions=True,
                     )
                     if isinstance(swing_res, dict):
@@ -275,7 +275,9 @@ async def list_swing_signals(capital: Annotated[float | None, Query(gt=0.0, le=1
         if use_cache and cached is not None and (monotonic() - cached[0]) < _SWING_TTL_SECONDS:
             return cached[1]
 
-        scored = await asyncio.to_thread(score_latest_swing_universe, capital=effective_capital)
+        from core.config import get_settings
+        scored = await asyncio.to_thread(score_latest_swing_universe, capital=effective_capital,
+                                         paper_scan=not get_settings().live_trading_enabled)
         ranked = [dict(row) for row in (scored.get("all_ranked") or [])]
         recs = [dict(row) for row in (scored.get("recommendations") or [])]
         skipped_cost = [dict(row) for row in (scored.get("skipped_cost_hurdle") or [])]

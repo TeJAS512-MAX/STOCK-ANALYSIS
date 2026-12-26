@@ -50,7 +50,7 @@ def _build_trending_candles(symbol: str, n: int = 160, base_price: float = 1000.
     return bars
 
 
-async def test_full_end_to_end_multi_agent_communication_and_profit(tmp_path, monkeypatch) -> None:
+async def test_full_end_to_end_multi_agent_communication_and_profit(qualifying_neural_inputs, tmp_path, monkeypatch) -> None:
     import intelligence.boss_agent as boss_mod
     import intelligence.deep_quant_net as dq_mod
     import intelligence.feature_store as fs_mod
@@ -232,7 +232,7 @@ async def test_full_end_to_end_multi_agent_communication_and_profit(tmp_path, mo
     assert boss_live["specialists"]["options_regime"]["score"] == 0.65
 
 
-async def test_e2e_news_hard_veto_blocks_swing_entry(tmp_path, monkeypatch) -> None:
+async def test_e2e_news_hard_veto_blocks_swing_entry(qualifying_neural_inputs, tmp_path, monkeypatch) -> None:
     import intelligence.deep_quant_net as dq_mod
     import intelligence.feature_store as fs_mod
     import intelligence.options_regime_agent as opt_mod

@@ -10,15 +10,16 @@ _IST = ZoneInfo("Asia/Kolkata")
 def prior_weekday(now: datetime | None = None) -> date:
     """Conservative cutoff during an open session, including Monday rollovers."""
     day = (now or datetime.now(timezone.utc)).astimezone(_IST).date() - timedelta(days=1)
-    while day.weekday() >= 5:
+    from core.universe import is_nse_session_day
+    while not is_nse_session_day(day):
         day -= timedelta(days=1)
     return day
 
 
 def current_daily_score(as_of: object, *, now: datetime | None = None) -> bool:
-    """Skip new exposure when the previous weekday's completed candle is missing.
+    """Skip new exposure when the previous trading session's completed candle is missing.
 
-    A holiday gap is deliberately skipped until an exchange calendar is available.
+    Use the same holiday calendar as the swing holding clock.
     """
     try:
         timestamp = datetime.fromisoformat(str(as_of).replace("Z", "+00:00"))

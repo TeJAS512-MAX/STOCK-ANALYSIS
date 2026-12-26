@@ -1,0 +1,21 @@
+.paper-review {
+  width: 100%; min-width: 0; margin: 6px 0 12px; padding: 10px 16px;
+  border: 1px solid #d0e0da; border-radius: 8px; background: #f8fbfa;
+  color: #24423f; font: 12px/1.55 system-ui; font-variant-numeric: tabular-nums;
+}
+.paper-review summary { font-weight: 650; cursor: pointer; color: #09645e; }
+.paper-review p { margin-top: 8px; }
+.paper-review input { margin: 10px 0; width: min(100%, 320px); border: 1px solid #a8c3bd; padding: 6px 10px; background: white; color: #193939; border-radius: 6px; }
+.paper-review ol { max-height: 300px; overflow-y: auto; }
+.paper-review li { display: grid; grid-template-columns: 140px 1fr 1.3fr; gap: 8px; padding: 9px 4px; border-top: 1px solid #dfebe6; }
+.paper-review li:hover { background: #eaf4f0; }
+@media (max-width: 800px) { .paper-review li { grid-template-columns: 1fr; gap: 2px; } }
+
+.forecast-study { text-align: left; padding: 12px; background: #fff; border: 1px solid #d5e4e2; border-radius: 10px; }
+.paper-review .forecast-days { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.paper-review .forecast-days button { padding: 5px 12px; border: 1px solid #b6d3cd; border-radius: 16px; color: #175b55; background: white; font-size: 12px; cursor: pointer; }
+.paper-review .forecast-days button[aria-pressed=true] { background: #125852; color: white; }
+.forecast-study details { border-top: 1px solid #dfebe6; padding: 9px 0; margin-top: 6px; }
+.forecast-study details[open] { background: #eff8f5; padding: 10px; }
+.forecast-list { max-height: 330px; overflow: auto; margin-top: 10px; }
+.forecast-study summary:hover { color: #172e2a; }

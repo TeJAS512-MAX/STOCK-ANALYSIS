@@ -50,3 +50,15 @@ def _reset_singleton_cooldowns():
         sig_mod._SWING_CACHE.clear()
     except Exception:
         pass
+
+@pytest.fixture
+def qualifying_neural_inputs(monkeypatch):
+    """Existing execution scenarios require a complete matched paper research feed."""
+    from trading import paper_coordinator
+    from intelligence import rss_ingester
+    monkeypatch.setattr(paper_coordinator, "neural_snapshot", lambda scores: {
+        r["symbol"]: {"forecasts": {"lstm": [0.1, 0.5, 1, 2], "transformer": [0.2, 0.4, 1, 1.5]}}
+        for r in scores["all_ranked"]
+    })
+    monkeypatch.setattr(rss_ingester, "fetch_live_headlines", lambda *a, **k: [])
+

@@ -823,3 +823,42 @@ async def test_swing_route_overlays_live_quotes_on_skipped_rows(monkeypatch):
         assert res["skipped_risk_veto"][0]["live_ltp"] == 190.0
     finally:
         sig_routes._SWING_CACHE.clear()
+
+
+def test_demerged_tata_motors_entities_registered():
+    """Post-demerger Tata Motors entities (TMPV, TMCV) are registered while TATAMOTORS stays unmapped."""
+    from core.universe import SYMBOL_SECTORS
+    from services.providers.upstox_market_data import INSTRUMENT_KEYS
+
+    assert INSTRUMENT_KEYS["TMPV"] == "NSE_EQ|INE155A01022"
+    assert INSTRUMENT_KEYS["TMCV"] == "NSE_EQ|INE1TAE01010"
+    assert SYMBOL_SECTORS["TMPV"] == "AUTO"
+    assert SYMBOL_SECTORS["TMCV"] == "AUTO"
+    assert "TATAMOTORS" not in INSTRUMENT_KEYS
+
+
+def test_allocate_swing_entries_broadest_affordable_basket():
+    """Swing allocator picks the widest affordable basket while respecting sector caps and fee hurdle."""
+    from intelligence.swing.allocation import EntryCandidate, allocate_swing_entries
+
+    rows = [
+        EntryCandidate(0, "B", 200.0, 9.0),
+        EntryCandidate(1, "A", 5_100.0, 8.0),
+        EntryCandidate(2, "A", 100.0, 2.7),
+        EntryCandidate(3, "A", 200.0, 2.6),
+        EntryCandidate(4, "C", 200.0, 1.5),
+    ]
+    budgets, expensive, blocked = allocate_swing_entries(
+        rows,
+        tranche_budget=25_000 / 3,
+        position_cap=5_000,
+        slots=4,
+        held_sectors=["B", "B", "B"],
+        sector_limit=3,
+        edge_buffer=0.25,
+        slippage_bps=5.0,
+    )
+    assert budgets == {2: pytest.approx(25_000 / 6), 3: pytest.approx(25_000 / 6)}
+    assert expensive == 1
+    assert blocked == 1
+

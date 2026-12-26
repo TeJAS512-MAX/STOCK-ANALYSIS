@@ -40,12 +40,12 @@ def _trading_sessions_elapsed(entry_iso: str, now_dt: datetime) -> int:
         end_d = now_dt.astimezone(IST_ZONE).date()
         if end_d <= start_d:
             return 0
-        # Walk calendar days excluding Saturday/Sunday
+        from core.universe import is_nse_session_day
         sessions = 0
         cursor = start_d
         while cursor < end_d:
             cursor = cursor.fromordinal(cursor.toordinal() + 1)
-            if cursor.weekday() < 5:
+            if is_nse_session_day(cursor):
                 sessions += 1
         return sessions
     except Exception:
@@ -162,6 +162,8 @@ def _is_swing_entry_gap_acceptable(current_price: float, reference_close: float)
 class AITradingEngine:
     def __init__(self):
         self._cycle_lock = asyncio.Lock()
+        self.last_paper_scan = {}
+        self.last_review = {}
         self.is_running = False
         self.logs: List[Dict[str, Any]] = []
         self.trade_journal: List[Dict[str, Any]] = []
@@ -845,6 +847,22 @@ class AITradingEngine:
             self.add_log("ERROR", f"[KILL RULE HALT] Cycle blocked: {kr_now.get('reason')}")
             return summary
 
+        from trading import paper_coordinator as coordinator
+
+        async def review_account(preview):
+            all_positions = await broker.get_positions()
+            snapshot, owned = coordinator.paper_account(await broker.get_account(), all_positions, _load_ledger())
+            scores = await asyncio.to_thread(
+                score_latest_swing_universe, capital=snapshot["equity"],
+                total_allocation_pct=SWING_TOTAL_ALLOCATION_PCT, paper_scan=True,
+            )
+            snapshot["cap_pct"] = scores.get("effective_total_allocation_pct", SWING_TOTAL_ALLOCATION_PCT)
+            votes, forecasts = await coordinator.review(self, scores, all_positions, snapshot, preview=preview)
+            summary["ranked"] = len(votes)
+            summary["reviewed"] = self.last_paper_scan["reviewed"]
+            self.add_log("INFO", f"[PAPER] Coordinator and neural reviews {summary['reviewed']}/{len(votes)}")
+            return scores, votes, forecasts, snapshot, owned
+
         # Refresh daily Upstox V3 cache at most once every 30 minutes outside pytest
         now_mono = asyncio.get_running_loop().time()
         if not os.environ.get("PYTEST_CURRENT_TEST") and (now_mono - self._last_cache_refresh) > 1800:
@@ -859,6 +877,8 @@ class AITradingEngine:
         if "PYTEST_CURRENT_TEST" not in os.environ and not _is_nse_swing_session_open(now_dt):
             summary["skipped_reason"] = "nse_market_closed"
             if (now_mono - self._last_offhours_log) > 1800 or self.cycle_count <= 1:
+                if is_paper_broker:
+                    await review_account(True)
                 self._last_offhours_log = now_mono
                 self.add_log(
                     "INFO",
@@ -947,6 +967,8 @@ class AITradingEngine:
         pos_by_sym = {str(p.get("symbol", "")).upper(): p for p in positions}
         ledger = _load_ledger()
         open_tranches = [t for t in ledger.get("tranches", []) if t.get("status") == "open"]
+        expected = coordinator.managed_quantities(ledger) if is_paper_broker else {}
+        mismatches = {s for s, qty in expected.items() if qty <= 0 or pos_by_sym.get(s, {}).get("quantity") != qty}
         ledger_changed = False
         exit_order_pending = False
 
@@ -961,6 +983,8 @@ class AITradingEngine:
                 if tpos.get("result") is not None:
                     continue
                 sym = str(tpos.get("symbol", "")).upper()
+                if sym in mismatches:
+                    continue
                 broker_pos = pos_by_sym.get(sym)
                 if not broker_pos or abs(float(broker_pos.get("quantity", 0))) <= 0:
                     continue
@@ -1121,6 +1145,13 @@ class AITradingEngine:
                 )
                 tranche.update(updated_tranche)
 
+        # Check every ranked name, even when the tranche cadence or caps
+        # preclude new entries. Protective exits above never depend on research.
+        if is_paper_broker:
+            scored, reviews, forecasts, allocation, managed = await review_account(False)
+            if mismatches or allocation["mismatches"]:
+                summary["skipped_reason"] = "paper_ledger_quantity_mismatch"
+                return summary
         # Keep assessing all other exits, but block any new exposure.
         if exit_order_pending:
             return summary
@@ -1161,11 +1192,15 @@ class AITradingEngine:
             self.is_running = False
             summary["skipped_reason"] = "rapid_drawdown"
             return summary
-        scored = await asyncio.to_thread(
-            score_latest_swing_universe,
-            capital=equity,
-            total_allocation_pct=SWING_TOTAL_ALLOCATION_PCT,
-        )
+        if is_paper_broker:
+            equity, deployed = allocation["equity"], allocation["invested"]
+            if equity <= 0:
+                summary["skipped_reason"] = "no_strategy_equity"
+                return summary
+        else:
+            scored = await asyncio.to_thread(
+                score_latest_swing_universe, capital=equity, total_allocation_pct=SWING_TOTAL_ALLOCATION_PCT,
+            )
         if scored.get("status") != "ok":
             summary["skipped_reason"] = f"score_status={scored.get('status')}"
             self.add_log("WARN", f"[SWING AI] Scoring unavailable ({scored.get('status')}).")
@@ -1193,6 +1228,8 @@ class AITradingEngine:
 
         current_positions = await broker.get_positions()
         existing_syms = {str(p.get("symbol", "")).upper() for p in current_positions}
+        if is_paper_broker:
+            current_positions = managed
         positions_map = {p.get("ticker", p.get("symbol")): p for p in current_positions}
         accepted_recs: List[dict] = []
 
@@ -1210,9 +1247,14 @@ class AITradingEngine:
             return summary
 
         candidates = scored.get("all_ranked") or scored.get("recommendations", [])
-        for rec in candidates[: max(SWING_MAX_POSITIONS * 3, 20)]:
-            if len(existing_syms) >= SWING_MAX_POSITIONS or len(accepted_recs) >= batch_slots:
+        if not is_paper_broker:
+            candidates = candidates[: max(SWING_MAX_POSITIONS * 3, 20)]
+        for index, rec in enumerate(candidates):
+            if len(current_positions) >= SWING_MAX_POSITIONS or len(accepted_recs) >= batch_slots:
                 break
+            if is_paper_broker and (reviews[index]["decision"] != "BUY" or
+                                    any(x["symbol"] == rec["symbol"] for x in summary["exited"])):
+                continue
             sym = str(rec.get("symbol", "")).upper()
             pred_net = float(rec.get("predicted_15d_net_pct", 0.0))
             pred_gross = float(
@@ -1491,7 +1533,20 @@ class AITradingEngine:
                 continue
 
             boss_res: Dict[str, Any] = {}
-            if "PYTEST_CURRENT_TEST" not in os.environ or getattr(self, "_enable_boss_in_tests", False):
+            if is_paper_broker:
+                try:
+                    boss_res, final = await coordinator.assess(
+                        rec, equity, self._latest_market_regime, self.risk_manager.get_metrics_summary(),
+                        forecasts[sym]["forecasts"], quote=q)
+                    reviews[index].update(final)
+                    if final["decision"] != "BUY":
+                        summary["skipped_veto"].append(sym)
+                        continue
+                except Exception as exc:
+                    reviews[index].update(decision="HOLD", reason="Final specialist review unavailable")
+                    self.add_log("WARN", f"[PAPER] {sym} final review failed: {exc}")
+                    continue
+            elif "PYTEST_CURRENT_TEST" not in os.environ or getattr(self, "_enable_boss_in_tests", False):
                 try:
                     from intelligence.boss_agent import evaluate_symbol_boss
 
@@ -1521,6 +1576,9 @@ class AITradingEngine:
             except (ValueError, TypeError, OverflowError):
                 summary.setdefault("skipped_stale", []).append(sym)
                 continue
+            if is_paper_broker and "PYTEST_CURRENT_TEST" not in os.environ and not _is_nse_swing_session_open(datetime.now(timezone.utc)):
+                summary["skipped_reason"] = "nse_market_closed"
+                break
             order_res = await submit_swing_order(
                 ticker=sym,
                 side="BUY",
@@ -1735,6 +1793,7 @@ class AITradingEngine:
         swing_summary: Dict[str, Any] = {}
         if self.auto_strategy in ("swing_cnc", "hybrid"):
             swing_summary = await self._run_swing_cycle(broker, instruments, live_quotes)
+            self.last_review = {**swing_summary, "cycle": self.cycle_count, "timestamp": self.last_cycle_at}
 
         protected_swing = self.get_protected_swing_symbols()
         if self.auto_strategy in ("hybrid", "intraday"):
