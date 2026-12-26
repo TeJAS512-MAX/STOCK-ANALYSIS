@@ -40,6 +40,9 @@ class SwingExperimentConfig:
     triple_barrier_tp_pct: float = 8.0
     triple_barrier_sl_pct: float = 7.5
     target_ann_vol_pct: float = 16.0
+    extreme_vol_threshold_pct: float = 30.0
+    drawdown_half_pct: float = 8.0
+    drawdown_halt_pct: float = 12.0
     regime_throttling: bool = False
     sizing_mode: Literal["hrp", "inverse_vol", "equal"] = "equal"
     fallback_mode: Literal["nifty_etf", "cash"] = "cash"
@@ -63,6 +66,7 @@ PRODUCTION_SWING_CFG = SwingExperimentConfig(
     max_position_pct=25.0,
     total_allocation_pct=90.0,
     production_allocation_pct=90.0,
+    extreme_vol_threshold_pct=25.0,
     regime_throttling=True,
     sizing_mode="hrp",
     turnover_hysteresis_pct=2.5,

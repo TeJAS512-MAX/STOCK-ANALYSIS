@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import hashlib
-import uuid
+import json
 import logging
+import math
 import os
 import threading
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -54,7 +55,7 @@ SWING_CONVICTION_ENTRY_PCT = SWING_MIN_EDGE_BUFFER_PCT
 SWING_MAX_ENTRY_RSI = 75.0         # Optional caller ceiling; None by default in honest CV
 SWING_MAX_SMA20_DIST_PCT = 10.0    # Optional caller ceiling; None by default in honest CV
 SWING_RIDGE_ALPHA = DEFAULT_SWING_CFG.ridge_alpha_default          # Unbiased prior when auto_tune=False; nested inner CV picks alpha
-SWING_RIDGE_ALPHA_GRID: tuple[float, ...] = (200.0, 500.0, 1000.0, 2000.0)
+SWING_RIDGE_ALPHA_GRID: tuple[float, ...] = (500.0, 1000.0, 2000.0, 4000.0)
 SWING_ENTRY_BUFFER_GRID: tuple[float, ...] = (0.0, 0.25, 0.50)
 SWING_TARGET_CLIP_PCT = 25.0
 SWING_PURGE_SESSIONS = DEFAULT_SWING_CFG.horizon_sessions + 2  # Strictly >= H + 2 so zero target overlap across train/OOS
@@ -147,20 +148,16 @@ class _StockFeatureMask(BaseEstimator, TransformerMixin):
         return arr
 
 
-class _StockAlphaBlendRegressor(RegressorMixin, BaseEstimator):
-    """Stock-only Ridge + LGBM + quality-reversal composite regressor."""
+class _StockOnlyMLRegressor(RegressorMixin, BaseEstimator):
+    """Pure data-driven stock-only Ridge + LGBM regressor with chronological validation weighting."""
 
     def __init__(
         self,
         feature_names: tuple[str, ...] | None = None,
-        ridge_alpha: float = 500.0,
-        quality_blend: float = 0.80,
-        bull_drift_cap_pct: float = 1.25,
+        ridge_alpha: float = 1000.0,
     ) -> None:
         self.feature_names = feature_names
         self.ridge_alpha = ridge_alpha
-        self.quality_blend = quality_blend
-        self.bull_drift_cap_pct = bull_drift_cap_pct
 
     def _resolved_feature_names(self) -> tuple[str, ...]:
         return tuple(SWING_FEATURE_COLUMNS if self.feature_names is None else self.feature_names)
@@ -168,68 +165,13 @@ class _StockAlphaBlendRegressor(RegressorMixin, BaseEstimator):
     def _stock_col_indices(self, n_features: int) -> list[int]:
         names = self._resolved_feature_names()
         if len(names) == n_features:
-            return [
-                i for i, col in enumerate(names)
-                if not str(col).startswith("mkt_") and str(col) != "quality_reversal"
-            ]
+            return [i for i, col in enumerate(names) if not str(col).startswith("mkt_")]
         return list(range(n_features))
 
-    def _compute_quality_reversal(self, arr: np.ndarray) -> np.ndarray:
-        """Compute deterministic stock-only reversal & quality signal from standardized inputs."""
-        names = self._resolved_feature_names()
-        if len(names) != arr.shape[1]:
-            return np.zeros(arr.shape[0], dtype=float)
-        idx = {name: i for i, name in enumerate(names)}
-        if "quality_reversal" in idx:
-            return np.nan_to_num(arr[:, idx["quality_reversal"]], nan=0.0, posinf=0.0, neginf=0.0)
-        # Use sector/cross-sectional neutral features + relative momentum spreads + low-vol quality
-        # so the composite never shifts with uniform index bull/bear swings.
-        direct_spec = (
-            ("sector_rel_mom_60", -0.35),
-            ("sector_rel_mom_20", -0.15),
-            ("amihud_illiq_20", +0.12),
-            ("turnover_rank", +0.08),
-            ("pead_surprise_proxy", +0.10),
-            ("vol_60", -0.12),
-            ("vol_20", -0.08),
-            ("rsi14", -0.08),
-            ("dist_60_high", -0.08),
-        )
-        score = np.zeros(arr.shape[0], dtype=float)
-        w_sum = 0.0
-        for name, weight in direct_spec:
-            col_i = idx.get(name)
-            if col_i is not None:
-                score += float(weight) * np.nan_to_num(arr[:, col_i], nan=0.0, posinf=0.0, neginf=0.0)
-                w_sum += abs(float(weight))
-        # Relative medium-vs-long return reversal spread cancels broad market level shifts
-        if "ret_60" in idx and "ret_120" in idx:
-            r60 = np.nan_to_num(arr[:, idx["ret_60"]], nan=0.0, posinf=0.0, neginf=0.0)
-            r120 = np.nan_to_num(arr[:, idx["ret_120"]], nan=0.0, posinf=0.0, neginf=0.0)
-            score += -0.15 * (r60 - 0.5 * r120)
-            w_sum += 0.15
-        if "ret_20" in idx and "sma200_dist" in idx:
-            r20 = np.nan_to_num(arr[:, idx["ret_20"]], nan=0.0, posinf=0.0, neginf=0.0)
-            s200 = np.nan_to_num(arr[:, idx["sma200_dist"]], nan=0.0, posinf=0.0, neginf=0.0)
-            score += -0.10 * (r20 + 0.5 * s200)
-            w_sum += 0.10
-        return score / max(w_sum, 1.0)
-
-    def fit(self, X, y):
-        from sklearn.ensemble import HistGradientBoostingRegressor
-        from sklearn.linear_model import Ridge
-
-        arr = np.asarray(X, dtype=float)
-        target = np.asarray(y, dtype=float)
-        self.n_features_in_ = int(arr.shape[1])
-        self.stock_indices_ = self._stock_col_indices(arr.shape[1])
-        X_stock = arr[:, self.stock_indices_]
-
-        self.ridge_ = Ridge(alpha=float(self.ridge_alpha), random_state=42).fit(X_stock, target)
-        try:
-            from lightgbm import LGBMRegressor
-
-            self.lgbm_ = LGBMRegressor(
+    @staticmethod
+    def _build_lgbm():
+        if lgb is not None:
+            return lgb.LGBMRegressor(
                 n_estimators=120,
                 learning_rate=0.03,
                 max_depth=3,
@@ -238,40 +180,58 @@ class _StockAlphaBlendRegressor(RegressorMixin, BaseEstimator):
                 subsample=0.8,
                 colsample_bytree=0.8,
                 reg_alpha=1.0,
-                reg_lambda=5.0,
+                reg_lambda=8.0,
                 random_state=42,
                 n_jobs=1,
                 verbosity=-1,
-            ).fit(X_stock, target)
-        except Exception:
-            self.lgbm_ = HistGradientBoostingRegressor(
-                max_iter=120,
-                max_depth=3,
-                learning_rate=0.03,
-                min_samples_leaf=80,
-                l2_regularization=5.0,
-                random_state=42,
-            ).fit(X_stock, target)
-
-        ml_tr = 0.65 * self.ridge_.predict(X_stock) + 0.35 * self.lgbm_.predict(X_stock)
-        self.ml_mean_ = float(np.mean(ml_tr))
-        self.ml_std_ = float(max(np.std(ml_tr), 1e-6))
-        ml_z = (ml_tr - self.ml_mean_) / self.ml_std_
-
-        q_raw = self._compute_quality_reversal(arr)
-        self.q_mean_ = float(np.mean(q_raw))
-        self.q_std_ = float(max(np.std(q_raw), 1e-6))
-        q_z = (q_raw - self.q_mean_) / self.q_std_
-
-        qb = float(np.clip(self.quality_blend, 0.0, 1.0))
-        blend = (1.0 - qb) * ml_z + qb * q_z
-        self.blend_mean_ = float(np.mean(blend))
-        self.blend_std_ = float(max(np.std(blend), 1e-6))
-
-        self.bull_drift_ = float(np.clip(np.mean(target), -0.5, self.bull_drift_cap_pct))
-        self.signal_scale_ = float(
-            np.clip(max(self.ml_std_, 0.16 * float(np.std(target))), 0.80, 1.50)
+            )
+        return HistGradientBoostingRegressor(
+            max_iter=120,
+            max_depth=3,
+            learning_rate=0.03,
+            min_samples_leaf=80,
+            l2_regularization=8.0,
+            random_state=42,
         )
+
+    @staticmethod
+    def _pearson_corr(pred: np.ndarray, target: np.ndarray) -> float:
+        p = np.asarray(pred, dtype=float)
+        y = np.asarray(target, dtype=float)
+        p_c = p - np.mean(p)
+        y_c = y - np.mean(y)
+        denom = float(np.sqrt(np.sum(p_c * p_c) * np.sum(y_c * y_c)))
+        return float(np.sum(p_c * y_c) / denom) if denom > 1e-12 else 0.0
+
+    def fit(self, X, y):
+        arr = np.asarray(X, dtype=float)
+        target = np.asarray(y, dtype=float)
+        self.n_features_in_ = int(arr.shape[1])
+        self.stock_indices_ = self._stock_col_indices(arr.shape[1])
+        X_stock = arr[:, self.stock_indices_]
+
+        # Learn Ridge vs LGBM ensemble weights strictly from chronological validation inside training rows
+        w_r, w_g = 1.0, 0.0
+        n_rows = len(X_stock)
+        if n_rows >= 300:
+            split = int(n_rows * 0.65)
+            X_tr_v, y_tr_v = X_stock[:split], target[:split]
+            X_va_v, y_va_v = X_stock[split:], target[split:]
+            try:
+                r_val = Ridge(alpha=float(self.ridge_alpha), random_state=42).fit(X_tr_v, y_tr_v)
+                g_val = self._build_lgbm().fit(X_tr_v, y_tr_v)
+                corr_r = max(0.0, self._pearson_corr(r_val.predict(X_va_v), y_va_v))
+                corr_g = max(0.0, self._pearson_corr(g_val.predict(X_va_v), y_va_v))
+                if (corr_r + corr_g) > 1e-8 and corr_g > corr_r:
+                    w_r = corr_r / (corr_r + corr_g)
+                    w_g = corr_g / (corr_r + corr_g)
+            except Exception:
+                w_r, w_g = 1.0, 0.0
+
+        self.w_ridge_ = float(w_r)
+        self.w_lgbm_ = float(w_g)
+        self.ridge_ = Ridge(alpha=float(self.ridge_alpha), random_state=42).fit(X_stock, target)
+        self.lgbm_ = self._build_lgbm().fit(X_stock, target) if self.w_lgbm_ > 0.0 else None
 
         full_coef = np.zeros(arr.shape[1], dtype=float)
         for pos, col_i in enumerate(self.stock_indices_):
@@ -279,20 +239,20 @@ class _StockAlphaBlendRegressor(RegressorMixin, BaseEstimator):
         proxy_ridge = Ridge(alpha=float(self.ridge_alpha))
         proxy_ridge.coef_ = full_coef
         proxy_ridge.intercept_ = float(self.ridge_.intercept_)
-        self.named_estimators_ = {"ridge": proxy_ridge, "lgbm": self.lgbm_}
-        self.estimators_ = [self.ridge_, self.lgbm_]
+        self.named_estimators_ = {"ridge": proxy_ridge}
+        self.estimators_ = [self.ridge_]
+        if self.lgbm_ is not None:
+            self.named_estimators_["lgbm"] = self.lgbm_
+            self.estimators_.append(self.lgbm_)
         return self
 
     def predict(self, X):
         arr = np.asarray(X, dtype=float)
         X_stock = arr[:, self.stock_indices_]
-        ml = 0.65 * self.ridge_.predict(X_stock) + 0.35 * self.lgbm_.predict(X_stock)
-        ml_z = (ml - self.ml_mean_) / self.ml_std_
-        q_raw = self._compute_quality_reversal(arr)
-        q_z = (q_raw - self.q_mean_) / self.q_std_
-        qb = float(np.clip(self.quality_blend, 0.0, 1.0))
-        blend_z = ((1.0 - qb) * ml_z + qb * q_z - self.blend_mean_) / self.blend_std_
-        return self.bull_drift_ + self.signal_scale_ * blend_z
+        pred = self.ridge_.predict(X_stock)
+        if self.lgbm_ is not None and self.w_lgbm_ > 0.0:
+            pred = self.w_ridge_ * pred + self.w_lgbm_ * self.lgbm_.predict(X_stock)
+        return pred
 
 
 from intelligence.swing.features import (
@@ -447,8 +407,8 @@ def _make_swing_pipeline(
 ) -> Pipeline:
     alpha_val = SWING_RIDGE_ALPHA if ridge_alpha is None else float(ridge_alpha)
     regressor: Any = Ridge(alpha=alpha_val)
-    if model_family == "cross_sectional_blend":
-        regressor = _StockAlphaBlendRegressor(
+    if model_family in {"cross_sectional_blend", "stock_only_ml"}:
+        regressor = _StockOnlyMLRegressor(
             feature_names=tuple(SWING_FEATURE_COLUMNS),
             ridge_alpha=alpha_val,
         )
@@ -580,6 +540,14 @@ def _fit_swing_model(
     target_mode: str = "absolute_return",
 ) -> Pipeline:
     target = frame[target_column].clip(-SWING_TARGET_CLIP_PCT, SWING_TARGET_CLIP_PCT)
+    if target_mode == "cross_sectional_excess" and target_column.endswith("_excess"):
+        gross_col = target_column[: -len("_excess")]
+        if gross_col in frame.columns:
+            empirical_drift = float(
+                frame[gross_col].clip(-SWING_TARGET_CLIP_PCT, SWING_TARGET_CLIP_PCT).mean()
+            )
+            if math.isfinite(empirical_drift):
+                target = (target + empirical_drift).clip(-SWING_TARGET_CLIP_PCT, SWING_TARGET_CLIP_PCT)
     pipe = _make_swing_pipeline(
         ridge_alpha,
         ensemble,
@@ -638,6 +606,7 @@ def _tune_hyperparameters_inner_cv(
     max_position_pct: float = SWING_MAX_POSITION_PCT,
     sizing_mode: str = "equal",
     turnover_hysteresis_pct: float = SWING_TURNOVER_HYSTERESIS_PCT,
+    extreme_vol_pct: float = SWING_EXTREME_VOL_THRESHOLD_PCT,
 ) -> tuple[float, float, int, list[float]]:
     """Select (ridge_alpha, entry_buffer_pct) strictly on inner dev folds (zero holdout peek)."""
     usable = [d for d in dev_dates if d >= dev_dates[min(len(dev_dates) - 1, min(350, len(dev_dates) // 3))]]
@@ -693,6 +662,7 @@ def _tune_hyperparameters_inner_cv(
                 inverse_volatility=inverse_volatility,
                 sizing_mode=sizing_mode,
                 turnover_hysteresis_pct=float(turnover_hysteresis_pct),
+                extreme_vol_pct=float(extreme_vol_pct),
                 total_allocation_pct=total_allocation_pct,
                 rebalance_offset=0,
             )
@@ -750,7 +720,7 @@ def train_and_evaluate_swing_alpha(
     )
     from backtesting.metrics import deflated_sharpe_ratio
     from core.config import get_settings
-    from core.experiment_config import SwingExperimentConfig, log_experiment_run
+    from core.experiment_config import SwingExperimentConfig, get_swing_experiment_config, log_experiment_run
     from intelligence.swing.labels import compute_triple_barrier_labels
     from intelligence.swing.models import (
         LambdaRankCrossSectionalModel,
@@ -779,10 +749,9 @@ def train_and_evaluate_swing_alpha(
     effective_max_positions = max(1, int(max_positions))
     effective_max_per_sector = max(1, int(max_per_sector))
     effective_max_position_pct = float(max_position_pct)
+    profile_cfg = get_swing_experiment_config(config_profile)
     effective_max_vol_pct = float(
-        max_vol_pct
-        if max_vol_pct is not None
-        else (25.0 if str(config_profile).lower() == "production" else SWING_EXTREME_VOL_THRESHOLD_PCT)
+        max_vol_pct if max_vol_pct is not None else profile_cfg.extreme_vol_threshold_pct
     )
     fwd_col = f"fwd_{horizon}d" if horizon != 15 else "fwd_15d"
     target_column = fwd_col if target_mode == "absolute_return" else (
@@ -895,6 +864,7 @@ def train_and_evaluate_swing_alpha(
                 max_position_pct=effective_max_position_pct,
                 sizing_mode=effective_sizing_mode,
                 turnover_hysteresis_pct=turnover_hysteresis_pct,
+                extreme_vol_pct=effective_max_vol_pct,
             )
             n_trials += trials
             trial_sharpes.extend(sharpes)
@@ -950,6 +920,7 @@ def train_and_evaluate_swing_alpha(
             max_positions=effective_max_positions,
             max_per_sector=effective_max_per_sector,
             max_position_pct=effective_max_position_pct,
+            extreme_vol_pct=effective_max_vol_pct,
             stcg_tax_rate_pct=stcg_rate_pct,
         )
         bench_ew = _simulate_swing_portfolio_chronological(
@@ -1015,6 +986,7 @@ def train_and_evaluate_swing_alpha(
         max_positions=effective_max_positions,
         max_per_sector=effective_max_per_sector,
         max_position_pct=effective_max_position_pct,
+        extreme_vol_pct=effective_max_vol_pct,
         stcg_tax_rate_pct=stcg_rate_pct,
     )
     holdout_ew = _simulate_swing_portfolio_chronological(
@@ -1435,10 +1407,10 @@ def train_and_evaluate_swing_alpha(
     )
     report = {
         "schema_version": SWING_SCHEMA_VERSION,
-        "architecture": (
-            f"long_only_{horizon}d_cnc_stock_blend_staggered_{effective_rebalance_step}d"
-            if model_family == "cross_sectional_blend"
-            else (
+            "architecture": (
+                f"long_only_{horizon}d_cnc_stock_only_ml_staggered_{effective_rebalance_step}d"
+                if model_family in {"cross_sectional_blend", "stock_only_ml"}
+                else (
                 f"long_only_{horizon}d_cnc_ridge_hgb_xgb_lgbm_ensemble_staggered_{effective_rebalance_step}d"
                 if (ensemble and model_family == "gpu_ensemble")
                 else (

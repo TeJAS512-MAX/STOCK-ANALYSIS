@@ -119,13 +119,13 @@ async def run_live_training_pipeline(
     training_mode: Literal["standard", "aggressive"] = "standard",
 ) -> dict[str, Any]:
     """Refresh live Upstox candles, retrain Swing + PyTorch models, and update OOS readiness."""
+    from core.config import get_settings
+    from core.experiment_config import get_swing_experiment_config
     from intelligence.readiness import evaluate_system_readiness
     from intelligence.swing_alpha import (
         DAILY_CACHE_PATH,
         SWING_HOLDOUT_SESSIONS,
-        SWING_TOTAL_ALLOCATION_PCT,
         DEFAULT_SWING_CFG,
-        SWING_RIDGE_ALPHA,
         refresh_daily_cache_from_upstox,
         score_latest_swing_universe,
         train_and_evaluate_swing_alpha,
@@ -166,28 +166,56 @@ async def run_live_training_pipeline(
                 "cache_refresh": cache_refresh,
             }
 
+        prod_cfg = get_swing_experiment_config("production")
+        settings = get_settings()
+        eval_capital = float(settings.paper_trading_initial_capital)
+        try:
+            from trading.bot_engine import engine
+            from trading.paper_broker import default_paper_state_path
+
+            if engine.broker is not None:
+                acct = await engine.broker.get_account()
+                eq = float(acct.get("total_equity") or 0.0)
+                if eq > 0:
+                    eval_capital = eq
+            else:
+                st_path = default_paper_state_path()
+                if st_path is not None and st_path.is_file():
+                    raw_state = json.loads(st_path.read_text(encoding="utf-8"))
+                    cash = float(raw_state.get("cash") or 0.0)
+                    pos_val = sum(
+                        float(p.get("quantity") or 0) * float(p.get("current_price") or p.get("avg_price") or 0.0)
+                        for p in (raw_state.get("positions") or {}).values()
+                    )
+                    if cash + pos_val > 0:
+                        eval_capital = round(cash + pos_val, 2)
+        except Exception:
+            pass
+
         swing_summary: dict[str, Any] | None = None
         if include_swing:
             swing_report = await asyncio.to_thread(
                 train_and_evaluate_swing_alpha,
                 historical_data,
-                initial_capital=100_000.0,
+                initial_capital=eval_capital,
                 holdout_sessions=SWING_HOLDOUT_SESSIONS,
                 save_artifacts=True,
                 target_mode="cross_sectional_excess",
                 ridge_alpha=None,
                 ensemble=True,
-                regime_throttling=True,
-                inverse_volatility=True,
-                sizing_mode="hrp",
-                model_family="cross_sectional_blend",
+                regime_throttling=prod_cfg.regime_throttling,
+                inverse_volatility=prod_cfg.sizing_mode != "equal",
+                sizing_mode=prod_cfg.sizing_mode,
+                model_family="stock_only_ml",
                 config_profile="production",
-                total_allocation_pct=90.0,
-                rebalance_step=15,
-                max_positions=5,
-                max_per_sector=2,
-                max_position_pct=25.0,
-                turnover_hysteresis_pct=2.5,
+                horizon_sessions=prod_cfg.horizon_sessions,
+                total_allocation_pct=prod_cfg.total_allocation_pct,
+                rebalance_step=prod_cfg.rebalance_step,
+                max_positions=prod_cfg.max_positions,
+                max_per_sector=prod_cfg.max_per_sector,
+                max_position_pct=prod_cfg.max_position_pct,
+                turnover_hysteresis_pct=prod_cfg.turnover_hysteresis_pct,
+                max_vol_pct=prod_cfg.extreme_vol_threshold_pct,
                 auto_tune=True,
             )
             swing_summary = _summarize_swing_report(swing_report)
@@ -198,11 +226,11 @@ async def run_live_training_pipeline(
             deep_report = await asyncio.to_thread(
                 train_and_evaluate_deep_swing_net,
                 historical_data,
-                initial_capital=50_000.0,
-                holdout_sessions=250,
+                initial_capital=eval_capital,
+                holdout_sessions=SWING_HOLDOUT_SESSIONS,
                 epochs=max(1, int(epochs)),
                 save_artifacts=True,
-                total_allocation_pct=SWING_TOTAL_ALLOCATION_PCT,
+                total_allocation_pct=prod_cfg.total_allocation_pct,
             )
             deep_summary = _summarize_deep_report(deep_report)
 
@@ -310,7 +338,7 @@ async def run_live_training_pipeline(
         except Exception as exc:
             meta_snapshot = {"status": "error", "error": str(exc)}
 
-        active_capital = 50_000.0
+        active_capital = eval_capital
         try:
             from trading.bot_engine import engine
 

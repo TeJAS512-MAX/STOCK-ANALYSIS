@@ -111,21 +111,6 @@ class EventRadar:
                 valid_events.append(e)
                 
         return valid_events
-        
-    def inject_simulated_catalysts_for_dev(self):
-        """
-        Development only: injects mock catalysts.
-        These are strictly flagged as is_simulated=True.
-        """
-        now = datetime.now(timezone.utc).isoformat()
-        self.add_event(
-            symbol="RELIANCE", event_type="corporate_announcement", source="BSE_Filing", source_url="mock://bse",
-            headline="Reliance signs major $5B telecom expansion deal in rural India", published_at=now, is_simulated=True
-        )
-        self.add_event(
-            symbol="HDFCBANK", event_type="earnings_release", source="MoneyControl", source_url="mock://moneycontrol",
-            headline="HDFC Bank Q2 net profit misses estimates, NIM contracts by 10 bps", published_at=now, is_simulated=True
-        )
 
     def get_unprocessed_events(self) -> List[Dict[str, Any]]:
         return [e for e in self.events_db if e["status"] == "AWAITING_ANALYSIS"]

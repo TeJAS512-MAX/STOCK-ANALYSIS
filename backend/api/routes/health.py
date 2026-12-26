@@ -60,9 +60,40 @@ async def health_ready(db: AsyncIOMotorDatabase = Depends(get_db)) -> dict:
 
 
 @router.get("/metrics", summary="Prometheus metrics")
-async def metrics() -> dict:
-    """Dummy metrics endpoint."""
-    return {"metrics": "ok"}
+async def metrics(db: AsyncIOMotorDatabase = Depends(get_db)) -> dict:
+    """Live system, engine, model, and database operational metrics."""
+    from intelligence.readiness import get_readiness_snapshot
+    from intelligence.swing_alpha import get_swing_status
+    from trading.bot_engine import engine
+
+    db_status = "ok"
+    try:
+        await db.command("ping")
+    except Exception as exc:
+        db_status = f"error: {exc}"
+
+    swing_st = get_swing_status()
+    readiness = get_readiness_snapshot()
+    perf = engine.get_performance_metrics()
+    uptime_seconds = round(time.time() - _start_time, 1)
+
+    return {
+        "status": "ok" if db_status == "ok" else "degraded",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "uptime_seconds": uptime_seconds,
+        "metrics": {
+            "database_ok": db_status == "ok",
+            "bot_running": bool(engine.is_running),
+            "cycle_count": int(engine.cycle_count),
+            "total_closed_trades": int(perf.get("total_trades", 0)),
+            "total_realized_pnl_inr": float(perf.get("total_realized_pnl", 0.0)),
+            "swing_model_state": swing_st.get("state"),
+            "swing_oos_ready": bool(swing_st.get("swing_oos_ready")),
+            "paper_ready": bool(readiness.get("paper_ready")),
+            "live_capital_ready": bool(readiness.get("live_capital_ready")),
+            "live_trading_enabled": bool(settings.live_trading_enabled),
+        },
+    }
 
 
 @router.get("/health/detail", summary="Detailed system status")

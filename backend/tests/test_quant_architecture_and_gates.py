@@ -1011,7 +1011,12 @@ def test_cross_sectional_blend_and_production_config_profile(monkeypatch, tmp_pa
     n_rows = 120
     X = pd.DataFrame(rng.normal(0.0, 1.0, size=(n_rows, len(SWING_FEATURE_COLUMNS))), columns=SWING_FEATURE_COLUMNS)
     y = pd.Series(0.5 - 0.8 * X["sector_rel_mom_60"] + rng.normal(0.0, 1.0, size=n_rows))
-    pipe = sa._make_swing_pipeline(ridge_alpha=200.0, ensemble=True, model_family="cross_sectional_blend")
+    pipe = sa._make_swing_pipeline(
+        ridge_alpha=200.0,
+        ensemble=True,
+        model_family="stock_only_ml",
+        target_mode="cross_sectional_excess",
+    )
     pipe.fit(X, y)
     preds = pipe.predict(X)
     assert np.isfinite(preds).all()
@@ -1019,6 +1024,7 @@ def test_cross_sectional_blend_and_production_config_profile(monkeypatch, tmp_pa
     ridge_est = pipe.named_steps["regressor"].named_estimators_["ridge"]
     mkt_indices = [i for i, c in enumerate(SWING_FEATURE_COLUMNS) if c.startswith("mkt_")]
     assert mkt_indices and all(ridge_est.coef_[i] == 0.0 for i in mkt_indices)
+    assert not any(hasattr(pipe.named_steps["regressor"], attr) for attr in ("quality_blend", "bull_drift_cap_pct"))
 
     model_p = tmp_path / "swing_15d_model.joblib"
     rep_p = tmp_path / "swing_15d_report.json"

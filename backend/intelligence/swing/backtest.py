@@ -26,6 +26,10 @@ SWING_TRAILING_ARM_PCT = _CFG.trail_arm_pct
 SWING_TRAILING_LOCK_PCT = _CFG.trail_lock_pct
 SWING_ENTRY_MIN_GAP_PCT = _CFG.entry_min_gap_pct
 SWING_ENTRY_MAX_GAP_PCT = _CFG.entry_max_gap_pct
+SWING_TARGET_ANN_VOL_PCT = _CFG.target_ann_vol_pct
+SWING_EXTREME_VOL_THRESHOLD_PCT = _CFG.extreme_vol_threshold_pct
+SWING_DRAWDOWN_HALF_PCT = _CFG.drawdown_half_pct
+SWING_DRAWDOWN_HALT_PCT = _CFG.drawdown_halt_pct
 SWING_SLIPPAGE_BPS = 5.0
 SWING_MIN_ADDV_INR = 50_000_000.0
 SWING_MAX_ADDV_PARTICIPATION = 0.01
@@ -37,6 +41,7 @@ def _regime_allocation_pct(
     *,
     max_allocation_pct: float = SWING_TOTAL_ALLOCATION_PCT,
     target_ann_vol_pct: float = _CFG.target_ann_vol_pct,
+    max_vol_pct: float = _CFG.extreme_vol_threshold_pct,
 ) -> float:
     from intelligence.swing_alpha import _regime_allocation_pct as _fn
     return _fn(
@@ -44,6 +49,7 @@ def _regime_allocation_pct(
         mkt_vol_20,
         max_allocation_pct=max_allocation_pct,
         target_ann_vol_pct=target_ann_vol_pct,
+        max_vol_pct=max_vol_pct,
     )
 
 
@@ -161,6 +167,10 @@ def _simulate_swing_portfolio_chronological(
     hard_stop_pct: float = SWING_HARD_STOP_PCT,
     trail_arm_pct: float = SWING_TRAILING_ARM_PCT,
     trail_lock_pct: float = SWING_TRAILING_LOCK_PCT,
+    target_ann_vol_pct: float = SWING_TARGET_ANN_VOL_PCT,
+    drawdown_half_pct: float = SWING_DRAWDOWN_HALF_PCT,
+    drawdown_halt_pct: float = SWING_DRAWDOWN_HALT_PCT,
+    extreme_vol_pct: float = SWING_EXTREME_VOL_THRESHOLD_PCT,
     slippage_bps: float = SWING_SLIPPAGE_BPS,
     min_entry_gap_pct: float = SWING_ENTRY_MIN_GAP_PCT,
     max_entry_gap_pct: float = SWING_ENTRY_MAX_GAP_PCT,
@@ -532,17 +542,23 @@ def _simulate_swing_portfolio_chronological(
             ) = scored_by_dt[dt_val]
 
             deployed_pct = (
-                _regime_allocation_pct(mkt_up, mkt_v, max_allocation_pct=float(total_allocation_pct))
+                _regime_allocation_pct(
+                    mkt_up,
+                    mkt_v,
+                    max_allocation_pct=float(total_allocation_pct),
+                    target_ann_vol_pct=float(target_ann_vol_pct),
+                    max_vol_pct=float(extreme_vol_pct),
+                )
                 if regime_throttling
                 else float(total_allocation_pct)
             )
             if not equal_weight_benchmark:
-                if cur_dd_pct >= 12.0:
+                if cur_dd_pct >= float(drawdown_halt_pct):
                     deployed_pct = 0.0
-                elif cur_dd_pct >= 8.0:
+                elif cur_dd_pct >= float(drawdown_half_pct):
                     deployed_pct *= 0.5
                 elif not regime_throttling and (inverse_volatility or sizing_mode == "hrp") and mkt_v > 0:
-                    vol_scale = min(1.0, 16.0 / max(mkt_v, 1.0))
+                    vol_scale = min(1.0, float(target_ann_vol_pct) / max(mkt_v, 1.0))
                     deployed_pct *= max(0.5, vol_scale)
 
             held_syms = {p["symbol"] for p in positions}
@@ -704,6 +720,7 @@ def _simulate_swing_partition_all_offsets(
     max_positions: int = SWING_MAX_POSITIONS,
     max_per_sector: int = SWING_MAX_PER_SECTOR,
     max_position_pct: float = SWING_MAX_POSITION_PCT,
+    extreme_vol_pct: float = SWING_EXTREME_VOL_THRESHOLD_PCT,
     stcg_tax_rate_pct: float = 20.0,
 ) -> dict[str, Any]:
     """Run primary chronological Offset-0 daily-MTM sim + separate non-pooled weekday offset sensitivity."""
@@ -734,6 +751,7 @@ def _simulate_swing_partition_all_offsets(
         max_positions=max_positions,
         max_per_sector=max_per_sector,
         max_position_pct=max_position_pct,
+        extreme_vol_pct=extreme_vol_pct,
         stcg_tax_rate_pct=stcg_tax_rate_pct,
     )
     primary = _simulate_swing_portfolio_chronological(scored_df, rebalance_offset=0, **common_kw)

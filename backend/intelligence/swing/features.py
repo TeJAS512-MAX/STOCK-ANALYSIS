@@ -256,13 +256,6 @@ def build_swing_feature_panel(
     # Append strictly per-date normalized cross-sectional z-score columns (used by LambdaRank & baselines)
     cs_norm = cross_sectional_zscore_by_dt(panel)
     panel = pd.concat([panel, cs_norm], axis=1)
-    if {"sector_rel_mom_60_cs_z", "ret_60_cs_z", "low_vol_quality_cs_z", "mom_12_1_cs_z"}.issubset(panel.columns):
-        panel["quality_reversal"] = (
-            -panel["sector_rel_mom_60_cs_z"]
-            - 0.5 * panel["ret_60_cs_z"]
-            + 0.5 * panel["low_vol_quality_cs_z"]
-            + 0.5 * panel["mom_12_1_cs_z"]
-        ).fillna(0.0)
 
     if include_targets:
         fwd_col = f"fwd_{horizon}d"
