@@ -533,7 +533,7 @@ async def run_paper_arena_simulation(
     panel_labeled = build_swing_panel(historical_data, include_targets=True, pit_filter=apply_pit)
     if apply_pit and not panel_labeled.empty:
         panel_labeled = panel_labeled.loc[
-            [is_pit_constituent(s, d) for s, d in zip(panel_labeled["symbol"], panel_labeled["dt"])]
+            [is_pit_constituent(s, d, strict=True) for s, d in zip(panel_labeled["symbol"], panel_labeled["dt"])]
         ].copy()
 
     all_dates = sorted(panel_labeled["dt"].unique())
@@ -622,7 +622,7 @@ async def run_paper_arena_simulation(
     panel_full = build_swing_panel(historical_data, include_targets=False, pit_filter=apply_pit)
     if apply_pit and not panel_full.empty:
         panel_full = panel_full.loc[
-            [is_pit_constituent(s, d) for s, d in zip(panel_full["symbol"], panel_full["dt"])]
+            [is_pit_constituent(s, d, strict=True) for s, d in zip(panel_full["symbol"], panel_full["dt"])]
         ].copy()
     panel_arena = panel_full[panel_full["dt"] >= arena_start].dropna(subset=SWING_FEATURE_COLUMNS).copy()
     panel_arena["base_pred_15d"] = causal_swing.predict(panel_arena[SWING_FEATURE_COLUMNS])

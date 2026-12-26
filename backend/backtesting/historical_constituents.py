@@ -150,12 +150,22 @@ DROPPED_OR_EXTRA_PIT_SYMBOLS: tuple[str, ...] = (
 )
 
 
-def is_pit_constituent(symbol: str, dt_val: pd.Timestamp | date | str) -> bool:
-    """Return True if `symbol` belonged to the Nifty 50 historical membership window on `dt_val`."""
+def is_pit_constituent(
+    symbol: str,
+    dt_val: pd.Timestamp | date | str,
+    *,
+    strict: bool = False,
+) -> bool:
+    """Return True if `symbol` belonged to the Nifty 50 historical membership window on `dt_val`.
+
+    When `strict=True`, symbols missing from `NIFTY50_CONSTITUENT_WINDOWS` (e.g.
+    non-Nifty-50 mid/large-caps) are rejected rather than passed through, eliminating
+    ex-post survivorship bias in closed Nifty 50 PIT backtests.
+    """
     sym_u = str(symbol).upper()
     win = NIFTY50_CONSTITUENT_WINDOWS.get(sym_u)
     if win is None:
-        return True  # Non-Nifty custom/synthetic universe symbol passes through
+        return not strict
     d_str = pd.Timestamp(dt_val).strftime("%Y-%m-%d")
     start_s, end_s = win
     if d_str < start_s:

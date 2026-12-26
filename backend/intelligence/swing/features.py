@@ -240,8 +240,10 @@ def build_swing_feature_panel(
     if pit_filter:
         from backtesting.historical_constituents import NIFTY50_CONSTITUENT_WINDOWS, is_pit_constituent
         before = len(panel)
-        mask = [s in NIFTY50_CONSTITUENT_WINDOWS and is_pit_constituent(s, d)
-                for s, d in zip(panel["symbol"], panel["dt"])]
+        mask = [
+            s in NIFTY50_CONSTITUENT_WINDOWS and is_pit_constituent(s, d, strict=True)
+            for s, d in zip(panel["symbol"], panel["dt"])
+        ]
         panel = panel.loc[mask].copy()
         removed = before - len(panel)
 

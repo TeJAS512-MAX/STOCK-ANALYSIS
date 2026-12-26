@@ -56,9 +56,10 @@ class SwingExperimentConfig:
 
 
 def swing_batch_limits(max_positions: int, horizon: int, step: int) -> tuple[int, int]:
-    """Return simultaneous tranches and maximum new positions per tranche."""
-    tranches = max(1, math.ceil(horizon / step))
-    return tranches, math.ceil(max_positions / tranches)
+    """Return simultaneous tranches (capped at max_positions) and max new positions per tranche."""
+    cap = max(1, int(max_positions))
+    tranches = min(max(1, math.ceil(horizon / max(1, step))), cap)
+    return tranches, max(1, math.ceil(cap / tranches))
 
 
 def is_swing_entry_gap_acceptable(

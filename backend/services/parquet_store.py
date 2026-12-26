@@ -26,7 +26,7 @@ PARQUET_COLUMNS = ["timestamp", "open", "high", "low", "close", "volume", "symbo
 
 def _safe_symbol(symbol: str) -> str:
     clean = str(symbol or "").strip().upper()
-    return "".join(ch for ch in clean if ch.isalnum() or ch in ("-", "_")) or "UNKNOWN"
+    return "".join(ch for ch in clean if ch.isalnum() or ch in ("-", "_", "&")) or "UNKNOWN"
 
 
 def _normalize_timestamps_ist(series: pd.Series) -> pd.Series:
@@ -103,19 +103,37 @@ def load_symbol_candles_parquet(
     parquet_root: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Load one symbol's OHLCV candles from Parquet back into ISO-timestamp dicts."""
-    path = symbol_parquet_path(symbol, interval=interval, parquet_root=parquet_root)
-    if not path.is_file():
-        return []
+    requested = str(symbol).strip().upper()
+    path = symbol_parquet_path(requested, interval=interval, parquet_root=parquet_root)
+    paths = [path]
+    if "&" in requested:
+        paths.append(symbol_parquet_path(requested.replace("&", ""), interval=interval, parquet_root=parquet_root))
+    for candidate in paths:
+        if candidate.is_file():
+            stored, rows = _read_partition(candidate)
+            if stored == requested:
+                return rows
+    return []
+
+
+def _read_partition(path: Path) -> tuple[str, list[dict[str, Any]]]:
+    """Preserve the exchange symbol, including on legacy sanitized filenames."""
     df = pd.read_parquet(path, engine="pyarrow")
     if df.empty:
-        return []
+        return path.stem.upper(), []
+    symbol = path.stem.upper()
+    if "symbol" in df:
+        symbols = df["symbol"].dropna().unique()
+        if len(symbols) != 1:
+            raise ValueError(f"Expected a single symbol in {path.name}")
+        symbol = str(symbols[0]).strip().upper()
     df["timestamp"] = _normalize_timestamps_ist(df["timestamp"])
     df = df.sort_values("timestamp").reset_index(drop=True)
     ts_strs = df["timestamp"].dt.strftime("%Y-%m-%dT%H:%M:%S%z").str.replace(
         r"([+-]\d{2})(\d{2})$", r"\1:\2", regex=True
     )
     df = df.assign(timestamp=ts_strs)
-    return df[["timestamp", "open", "high", "low", "close", "volume"]].to_dict("records")
+    return symbol, df[["timestamp", "open", "high", "low", "close", "volume"]].to_dict("records")
 
 
 def save_universe_parquet(
@@ -151,15 +169,19 @@ def load_universe_parquet(
     )
     if not root.is_dir():
         return {}
-    wanted = {_safe_symbol(s) for s in symbols} if symbols else None
+    wanted = {str(s).strip().upper() for s in symbols} if symbols else None
+    stems = {_safe_symbol(s) for s in wanted} if wanted else set()
+    stems.update(s.replace("&", "") for s in list(stems))
     out: dict[str, list[dict[str, Any]]] = {}
     for pfile in sorted(root.glob("*.parquet")):
-        sym_stem = pfile.stem.upper()
-        if wanted is not None and sym_stem not in wanted:
+        if wanted and pfile.stem.upper() not in stems:
             continue
-        rows = load_symbol_candles_parquet(sym_stem, interval=interval, parquet_root=parquet_root)
-        if rows:
-            out[sym_stem] = rows
+        symbol, rows = _read_partition(pfile)
+        if not rows or (wanted and symbol not in wanted):
+            continue
+        # A newly written canonical partition supersedes its older alias.
+        if symbol not in out or pfile.stem.upper() == _safe_symbol(symbol):
+            out[symbol] = rows
     return out
 
 

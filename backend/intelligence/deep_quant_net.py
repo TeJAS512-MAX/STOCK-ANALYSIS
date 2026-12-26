@@ -340,7 +340,7 @@ def train_and_evaluate_deep_swing_net(
 
     panel = build_swing_panel(historical_data, include_targets=True, pit_filter=apply_pit)
     if apply_pit and not panel.empty:
-        panel = panel.loc[[is_pit_constituent(s, d) for s, d in zip(panel["symbol"], panel["dt"])]].copy()
+        panel = panel.loc[[is_pit_constituent(s, d, strict=True) for s, d in zip(panel["symbol"], panel["dt"])]].copy()
 
     X_seq, y_all, meta = build_swing_sequence_dataset(panel, seq_len=SEQ_LOOKBACK, include_targets=True)
     all_dates = sorted(meta["dt"].unique())

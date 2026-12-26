@@ -110,3 +110,15 @@ backend/data/parquet/
 ai_learning_memory.json
 backend/data/model_versions/
 validation_report.md
+
+# Local paper account backups & large local UI media assets
+backend/data/recovery/
+frontend/public/cinema/
+frontend/public/harbour/
+AECE-motion.mp4
+
+backend/data/sequence_observations/
+backend/data/paper_sequence.pt
+backend/data/paper_sequence.partial
+backend/data/paper_comparisons/
+backend/data/neural_review*.json

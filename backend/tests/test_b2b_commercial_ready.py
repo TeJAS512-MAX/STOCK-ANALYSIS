@@ -422,7 +422,7 @@ def test_signals_swing_exposes_universe_and_coefs(open_client):
     assert len(body.get("universe_symbols", [])) >= 67
     swing_model = body.get("swing_model", {})
     if swing_model.get("state") != "not_trained":
-        assert swing_model.get("schema_version") in (3, 4, 5)
+        assert swing_model.get("schema_version") in (3, 4, 5, 9)
         assert len(swing_model.get("dev_folds", [])) == 5
         assert len(swing_model.get("top_ridge_coefficients", {})) >= 28
 

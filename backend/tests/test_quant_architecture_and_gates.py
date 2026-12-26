@@ -225,6 +225,15 @@ def test_pit_constituents_dsr_cpcv_psi_and_attribution():
     assert is_pit_constituent("ADANIENT", "2024-06-15") is True
     assert is_pit_constituent("UPL", "2022-06-15") is True
     assert is_pit_constituent("UPL", "2025-06-15") is False
+    # Strict closed-universe PIT must reject non-Nifty-50 pass-through names (e.g. ABB, TORNTPHARM)
+    assert is_pit_constituent("ABB", "2022-06-15", strict=True) is False
+    assert is_pit_constituent("TORNTPHARM", "2022-06-15", strict=True) is False
+    assert is_pit_constituent("SYNTH_TEST_SYM", "2022-06-15", strict=False) is True
+    assert is_pit_constituent("SYNTH_TEST_SYM", "2022-06-15", strict=True) is False
+
+    from core.experiment_config import swing_batch_limits
+    assert swing_batch_limits(10, 15, 5) == (3, 4)
+    assert swing_batch_limits(3, 60, 5) == (3, 1)
 
     # DSR penalizes many search trials
     rets = np.random.default_rng(42).normal(0.0012, 0.01, size=250)

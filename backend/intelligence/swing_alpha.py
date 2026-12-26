@@ -1048,10 +1048,10 @@ def train_and_evaluate_swing_alpha(
                 tgt_h = fwd_h if target_mode == "absolute_return" else f"fwd_{h_days}d_excess"
                 c_h = p_h.dropna(subset=[*SWING_FEATURE_COLUMNS, fwd_h, tgt_h]).copy()
                 if apply_pit:
-                    c_h = c_h.loc[[is_pit_constituent(s, d) for s, d in zip(c_h["symbol"], c_h["dt"])]].copy()
+                    c_h = c_h.loc[[is_pit_constituent(s, d, strict=True) for s, d in zip(c_h["symbol"], c_h["dt"])]].copy()
                 c_h = c_h[c_h["symbol"].isin(evaluation_symbols)]
                 p_cut = dev_dates[-min(len(dev_dates), int(h_days) + 2)]
-                tr_h = c_h[c_h["dt"] <= p_cut]
+                tr_h = c_h[(c_h["dt"] <= p_cut) & (c_h["label_end"] < holdout_start)]
                 te_h = c_h[c_h["dt"] >= holdout_start].copy()
                 if len(tr_h) >= 200 and not te_h.empty:
                     m_h = _fit_swing_model(tr_h, tgt_h, selected_alpha, ensemble=False, model_family="default")
@@ -1390,6 +1390,7 @@ def score_latest_swing_universe(
     capital: float = 50_000.0,
     total_allocation_pct: float = SWING_TOTAL_ALLOCATION_PCT,
     held_symbols: set[str] | None = None,
+    paper_scan: bool = False,
 ) -> dict[str, Any]:
     """Score the NIFTY-50 universe for today's CNC swing rebalance tranche with rupee cost checks."""
     if not SWING_MODEL_PATH.is_file() or not SWING_REPORT_PATH.is_file():
@@ -1402,7 +1403,7 @@ def score_latest_swing_universe(
     if use_cache:
         if not DAILY_CACHE_PATH.is_file():
             return {"status": "no_daily_cache", "recommendations": [], "all_ranked": []}
-        cache_key = (
+        cache_key = (paper_scan,
             str(SWING_MODEL_PATH),
             SWING_MODEL_PATH.stat().st_mtime_ns,
             SWING_REPORT_PATH.stat().st_mtime_ns if SWING_REPORT_PATH.is_file() else 0,
@@ -1451,7 +1452,16 @@ def score_latest_swing_universe(
                 or hashlib.sha256(payload).hexdigest() != manifest.get("model_sha256")):
             return {"status": "stale_or_mismatched_artifact", "recommendations": [], "all_ranked": []}
         bundle = joblib.load(io.BytesIO(payload))
-        if not bundle.get("run_id") or bundle["run_id"] != manifest.get("run_id"):
+        # The archived schema-9 pair predates run IDs. Only this pinned,
+        # hash-verified pair may use its original feature builder in paper.
+        from intelligence.paper_features_v1 import SWING_FEATURE_COLUMNS as archived_columns
+        legacy = (paper_scan and not bundle.get("run_id") and not manifest.get("run_id")
+                  and manifest["model_sha256"] == "a02994d3150b3bf62ed89ecc7bdb49623ec10608e8ba18af64cff27d19e237c1"
+                  and bundle.get("schema_version") == 9
+                  and bundle.get("feature_cols") == archived_columns
+                  and bundle.get("data_through") == manifest.get("data_through")
+                  and datetime.fromisoformat(str(bundle["generated_at"])) == datetime.fromisoformat(str(manifest["generated_at"])))
+        if not legacy and (not bundle.get("run_id") or bundle["run_id"] != manifest.get("run_id")):
             return {"status": "run_mismatch", "recommendations": [], "all_ranked": []}
         model = bundle["model"]
         feat_cols = bundle["feature_cols"]
@@ -1459,7 +1469,11 @@ def score_latest_swing_universe(
         horizon_s = int(model_cfg.get("horizon_sessions") or SWING_HORIZON_SESSIONS)
         edge_buf = float(model_cfg.get("entry_edge_buffer_pct", SWING_MIN_EDGE_BUFFER_PCT))
         eligible_set = {str(s).upper() for s in (bundle.get("eligible_symbols") or [])}
-        panel = build_swing_panel(historical_data, include_targets=False, horizon_sessions=horizon_s, pit_filter=bundle.get("pit_filter") is True)
+        if legacy:
+            from intelligence.paper_features_v1 import build_swing_feature_panel
+            panel = build_swing_feature_panel(historical_data, include_targets=False, horizon_sessions=horizon_s)
+        else:
+            panel = build_swing_panel(historical_data, include_targets=False, horizon_sessions=horizon_s, pit_filter=bundle.get("pit_filter") is True)
         latest_rows = (
             panel.dropna(subset=feat_cols)
             .sort_values("dt")
@@ -1587,7 +1601,7 @@ def score_latest_swing_universe(
             net_after_cost = round(pred_pct - cost_pct, 3)
             clears_rupee_cost = bool(pred_pct > (cost_pct + edge_buf))
             is_liquid = bool(min_addv_req <= 0 or addv_inr >= min_addv_req)
-            is_core = sym_u in eligible_set
+            is_core = (legacy and sym_u != "NIFTY50") or sym_u in eligible_set
             factor_prof = get_symbol_factor_profile(sym_u, as_of_date=latest_dt.date(), allow_network=False)
             fund_info = factor_prof.get("fundamentals") or {}
             cal_info = factor_prof.get("calendar") or {}
@@ -1691,7 +1705,8 @@ def score_latest_swing_universe(
             "data_source": data_source,
             "as_of": latest_dt.isoformat(),
             "stale_days": stale_days,
-            "run_id": bundle["run_id"],
+            "run_id": None if legacy else bundle["run_id"],
+            "paper_legacy_digest": manifest["model_sha256"] if legacy else None,
             "paper_research_only": True,
             "entry_buffer_pct": edge_buf,
             "nifty_above_sma200": bool(float(latest_rows["mkt_above_sma200"].iloc[0]) >= 0.5),
