@@ -1,0 +1,347 @@
+.harbour {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse at 76% 45%, #173f45, transparent 55%), #0a2228;
+  isolation: isolate;
+}
+.harbour video {
+  width: auto;
+  max-width: 62%;
+  height: 100%;
+  margin-left: auto;
+  margin-right: 3%;
+  object-fit: contain;
+  mask-image: linear-gradient(
+    90deg,
+    transparent,
+    #000 16%,
+    #000 84%,
+    transparent
+  );
+}
+.harbour:after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    #092529 1%,
+    #0b292be8 22%,
+    #0924298a 36%,
+    transparent 52%
+  );
+}
+.desk-shell,
+.desk-login {
+  background: #f6f3eb;
+  color: #142f31;
+}
+.desk-page {
+  background: #f6f3eb;
+}
+.desk-shell > aside {
+  background: #102e31;
+  border: none;
+}
+.desk-shell > aside > div:first-of-type {
+  height: 80px;
+}
+.desk-shell > aside > div:first-of-type > div:first-child {
+  background: #d76240;
+  border-radius: 50%;
+}
+.desk-shell > aside > div:first-of-type .text-sm {
+  font:
+    23px Georgia,
+    serif;
+  color: #fff8eb;
+}
+.desk-shell > aside .text-slate-400,
+.desk-shell > aside .text-slate-500 {
+  color: #b1c3bf;
+}
+.desk-shell > aside > div {
+  border-color: #ffffff25;
+  background: transparent;
+}
+.desk-shell > aside nav button {
+  color: #e1e7df;
+  border-radius: 3px;
+}
+.desk-shell > aside nav button:hover,
+.desk-shell > aside nav button.bg-blue-50 {
+  color: white;
+  background: #285052;
+}
+.desk-shell > aside nav button.bg-blue-50 svg {
+  color: #ff9d74;
+}
+.desk-shell > aside nav .uppercase {
+  font:
+    10px Consolas,
+    monospace;
+  letter-spacing: 1.6px;
+  color: #d2bb94;
+}
+.desk-mast {
+  position: relative;
+  isolation: isolate;
+  padding-top: 1px;
+}
+.desk-mast .harbour {
+  height: clamp(150px, 15vw, 235px);
+  border-radius: 6px;
+}
+.desk-mast .harbour video,
+.finance-film video {
+  margin-right: 6%;
+}
+.desk-mast > div:nth-child(2) {
+  position: relative;
+  pointer-events: none;
+  height: clamp(150px, 15vw, 235px);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0 3%;
+}
+.desk-mast > div:nth-child(2) > div {
+  flex-direction: column-reverse;
+  align-items: flex-start;
+}
+.desk-mast .harbour:after {
+  background: linear-gradient(90deg, #0d292bf7, #0e2c30c9 38%, transparent 55%);
+}
+.desk-mast h1,
+.desk-login h1 {
+  font:
+    clamp(26px, 3vw, 44px)/1.1 Georgia,
+    serif;
+  color: #fff8eb;
+  letter-spacing: -1px;
+}
+.desk-mast p {
+  max-width: 48%;
+  color: #e6ece6;
+  line-height: 1.5;
+  margin-top: 10px;
+}
+.desk-actions {
+  padding-top: 14px;
+}
+.desk-actions button,
+.desk-actions > div {
+  border-radius: 4px;
+}
+.desk-actions button.bg-blue-600,
+.desk-login .btn-primary {
+  background: #155453;
+  color: white;
+}
+.desk-actions button.bg-blue-600:hover,
+.desk-login .btn-primary:hover {
+  background: #103b3e;
+}
+.desk-page .card {
+  border-radius: 5px;
+  border-color: #dbdcd4;
+  box-shadow: none;
+}
+.finance-film {
+  position: relative;
+  height: clamp(92px, 10vw, 150px);
+  flex: none;
+}
+.finance-film .harbour video {
+  margin-inline: auto;
+}
+.finance-film .harbour:after {
+  display: none;
+}
+.desk-login {
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  padding: 36px 8%;
+  position: relative;
+  isolation: isolate;
+}
+.desk-login .harbour {
+  position: fixed;
+}
+.desk-login .harbour video {
+  width: 100%;
+  max-width: none;
+  object-fit: cover;
+  object-position: 30% 50%;
+  mask-image: none;
+}
+.desk-login .harbour:after {
+  background: linear-gradient(90deg, #081c22f2, transparent);
+}
+.desk-login > div:last-child {
+  color: white;
+}
+.desk-login .card {
+  color: #113033;
+  border-radius: 5px;
+  background: #f8f5ed;
+  border: 0;
+}
+.desk-login .card input {
+  background: white;
+}
+.desk-login .card button {
+  border-radius: 3px;
+}
+.desk-login > div:last-child > div:last-child {
+  color: #ecf0e8;
+}
+.desk-menu {
+  display: none;
+}
+@media (max-width: 850px) {
+  .desk-shell {
+    flex-direction: column;
+  }
+  .desk-shell > aside {
+    width: 100%;
+    height: auto;
+    max-height: 75vh;
+  }
+  .desk-menu {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 12px 18px;
+    color: white;
+    font:
+      20px Georgia,
+      serif;
+  }
+  .desk-menu span {
+    font:
+      13px 'Segoe UI',
+      sans-serif;
+  }
+  .desk-shell > aside > div,
+  .desk-shell > aside[data-expanded='false'] nav {
+    display: none;
+  }
+  .desk-shell > aside[data-expanded='true'] nav {
+    flex: auto;
+  }
+  .desk-page {
+    padding: 12px;
+  }
+  .desk-mast .harbour video,
+  .finance-film video {
+    max-width: 66%;
+    margin-right: 0;
+  }
+  .finance-film .harbour video {
+    margin-inline: auto;
+    max-width: 100%;
+  }
+  .orbit .hero .harbour video {
+    max-width: 100%;
+    margin-inline: auto;
+  }
+  .desk-mast .harbour:after {
+    background: linear-gradient(90deg, #0d292bf7, #0e2c30ba 53%, transparent);
+  }
+  .desk-mast p {
+    font-size: 10px;
+    max-width: 55%;
+  }
+  .desk-mast h1 {
+    font-size: clamp(17px, 4.5vw, 24px);
+    max-width: 55%;
+  }
+  .desk-login {
+    justify-content: center;
+    padding: 45px 18px;
+  }
+  .desk-login .harbour video {
+    object-position: 50%;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .desk-login[aria-busy='true'] > div:last-child {
+    animation: pull-away 0.48s 0.31s ease-in both;
+  }
+  .desk-login[aria-busy='true'] .harbour video {
+    animation: enter-vault 0.8s cubic-bezier(0.52, 0, 0.3, 1) both;
+  }
+  @keyframes enter-vault {
+    to {
+      transform: scale(1.24);
+      transform-origin: 65% 50%;
+      filter: blur(3px);
+      opacity: 0.32;
+    }
+  }
+  ::view-transition-group(root) {
+    animation-duration: 540ms;
+  }
+  ::view-transition-old(root) {
+    animation: pull-away 390ms cubic-bezier(0.5, 0, 0.3, 1) both;
+  }
+  ::view-transition-new(root) {
+    animation: focus-in 540ms cubic-bezier(0.2, 0.74, 0.18, 1) both;
+  }
+  @keyframes pull-away {
+    to {
+      opacity: 0;
+      transform: scale(0.978) translateY(-8px);
+      filter: blur(4px);
+    }
+  }
+  @keyframes focus-in {
+    from {
+      opacity: 0;
+      transform: scale(1.022) translateY(10px);
+      filter: blur(5px);
+    }
+    62% {
+      opacity: 1;
+      filter: blur(0);
+    }
+    to {
+      transform: none;
+    }
+  }
+  .desk-content,
+  .orbit .balance,
+  .desk-login > div:last-child {
+    animation: settle-in 0.58s cubic-bezier(0.18, 0.78, 0.22, 1) both;
+  }
+  @keyframes settle-in {
+    from {
+      opacity: 0;
+      transform: translateY(12px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  .harbour video {
+    animation: develop 0.85s cubic-bezier(0.17, 0.73, 0.22, 1);
+  }
+  @keyframes develop {
+    from {
+      opacity: 0.65;
+      transform: scale(1.065);
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .desk-shell .animate-page-slide,
+  .desk-login .animate-slide-up {
+    animation: none;
+  }
+}
