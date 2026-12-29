@@ -233,10 +233,13 @@ def _simulate_swing_portfolio_chronological(
 
     # Pre-index OHLCV bars and cross-sectional rankings once per date
     ohlcv_by_dt: dict[pd.Timestamp, dict[str, tuple[float, float, float, float, float]]] = {}
+    regimes = {}
     scored_by_dt: dict[pd.Timestamp, tuple[np.ndarray, ...]] = {}
     for raw_dt, grp in scored_df.groupby("dt", sort=True):
         dt_val = pd.Timestamp(raw_dt)
         ordered = grp.sort_values(pred_col, ascending=False)
+        if "entry_regime" in ordered:
+            regimes[dt_val] = dict(zip(ordered.symbol, ordered.entry_regime))
         syms_arr = ordered["symbol"].astype(str).str.upper().to_numpy()
         closes_arr = ordered["close"].to_numpy(float)
         opens_arr = ordered["open"].to_numpy(float) if has_ohl else closes_arr
@@ -299,6 +302,7 @@ def _simulate_swing_portfolio_chronological(
     period_equity_start = float(initial_capital)
     excess_alphas: list[float] = []
     trade_pnls: list[float] = []
+    by_regime = {}
     stop_counts: dict[str, int] = {}
     skipped_unaffordable = 0
     skipped_cost_hurdle = 0
@@ -346,6 +350,8 @@ def _simulate_swing_portfolio_chronological(
         cash += net_proceeds - tax_delta
         trade_after_tax = trade_pretax - tax_delta
         trade_pnls.append(round(trade_after_tax, 2))
+        if pos.get("entry_regime"):
+            by_regime.setdefault(pos["entry_regime"], []).append(round(trade_after_tax, 2))
         stop_counts[reason] = stop_counts.get(reason, 0) + 1
         return trade_after_tax
 
@@ -398,6 +404,9 @@ def _simulate_swing_portfolio_chronological(
                     qty: float = qty_f
                 else:
                     qty_i = int(alloc // exec_buy)
+                    if target_column == "exit_net" and qty_i:
+                        from trading.paper_coordinator import affordable_quantity
+                        qty_i = affordable_quantity(open_px, alloc, qty_i)
                     if qty_i < 1:
                         skipped_unaffordable += 1
                         continue
@@ -433,6 +442,7 @@ def _simulate_swing_portfolio_chronological(
                 positions.append({
                     "symbol": sym,
                     "sector": order["sector"],
+                    "entry_regime": order.get("entry_regime"),
                     "qty": qty,
                     "entry_px": exec_buy,
                     "entry_notional": buy_notional,
@@ -642,6 +652,7 @@ def _simulate_swing_portfolio_chronological(
                             "sig_close": float(closes_arr[c_i]),
                             "signal_addv": float(addv_arr[c_i]),
                             "forecast": float(preds_arr[c_i]),
+                            "entry_regime": regimes.get(dt_val, {}).get(str(syms_arr[c_i])),
                         })
                     excess_alphas.append(float(np.mean([fwds_arr[k] for k in picked_indices])) - univ_mean)
 
@@ -700,6 +711,7 @@ def _simulate_swing_portfolio_chronological(
         "period_pnls": period_pnls,
         "excess_alpha_pct": excess_alphas,
         "trade_pnls": trade_pnls,
+        "by_regime": {k: {"trades": len(v), "net_inr": round(sum(v), 2)} for k, v in by_regime.items()},
     }
 
 
@@ -728,12 +740,17 @@ def _simulate_swing_partition_all_offsets(
     drawdown_halt_pct: float = SWING_DRAWDOWN_HALT_PCT,
     extreme_vol_pct: float = SWING_EXTREME_VOL_THRESHOLD_PCT,
     stcg_tax_rate_pct: float = 20.0,
+    hard_stop_pct: float = SWING_HARD_STOP_PCT,
+    trail_arm_pct: float = SWING_TRAILING_ARM_PCT,
+    trail_lock_pct: float = SWING_TRAILING_LOCK_PCT,
 ) -> dict[str, Any]:
     """Run primary chronological Offset-0 daily-MTM sim + separate non-pooled weekday offset sensitivity."""
     pred_col = "pred_15d" if "pred_15d" in scored_df.columns else f"pred_{horizon_sessions}d"
     daily_ics: list[float] = []
     if pred_col in scored_df.columns and target_column in scored_df.columns:
         for _, grp in scored_df.groupby("dt"):
+            if grp[pred_col].nunique() < 2 or grp[target_column].nunique() < 2:
+                continue
             ic = grp[pred_col].rank().corr(grp[target_column].rank())
             if pd.notna(ic):
                 daily_ics.append(float(ic))
@@ -762,6 +779,9 @@ def _simulate_swing_partition_all_offsets(
         drawdown_halt_pct=drawdown_halt_pct,
         extreme_vol_pct=extreme_vol_pct,
         stcg_tax_rate_pct=stcg_tax_rate_pct,
+        hard_stop_pct=hard_stop_pct,
+        trail_arm_pct=trail_arm_pct,
+        trail_lock_pct=trail_lock_pct,
     )
     primary = _simulate_swing_portfolio_chronological(scored_df, rebalance_offset=0, **common_kw)
     step_n = max(1, rebalance_step)
@@ -796,6 +816,8 @@ def _simulate_swing_partition_all_offsets(
         "worst_offset_max_drawdown_pct": round(float(np.max(off_dd_pcts)), 2) if off_dd_pcts else 0.0,
         "daily_mtm_max_drawdown_pct": float(primary["max_drawdown_pct"]),
         "mean_trades_per_offset": float(primary["trades"]),
+        "entry_regimes": primary.get("by_regime", {}),
+        "offset_net_inr": off_pnls,
         "total_charges_inr": float(primary["total_charges_inr"]),
         "total_stcg_tax_inr": float(primary["total_stcg_tax_inr"]),
         "skipped_unaffordable": int(primary["skipped_unaffordable"]),

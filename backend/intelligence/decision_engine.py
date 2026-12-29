@@ -458,14 +458,28 @@ async def answer_stock_question(
     )
 
     if swing_qualified_long and consensus["approved"] and eval_dir == "LONG":
+        rules = (swing_status.get("strategy_rules") or {}) if isinstance(swing_status, dict) else {}
+        try:
+            from core.experiment_config import PRODUCTION_SWING_CFG
+            default_stop = PRODUCTION_SWING_CFG.hard_stop_pct
+            default_arm = PRODUCTION_SWING_CFG.trail_arm_pct
+            default_lock = PRODUCTION_SWING_CFG.trail_lock_pct
+        except Exception:
+            default_stop, default_arm, default_lock = 12.0, 6.5, 3.0
+        eff_stop_pct = abs(float(rules.get("hard_stop_pct") or default_stop))
+        eff_arm_pct = float(rules.get("trailing_arm_pct") or default_arm)
+        eff_lock_pct = float(rules.get("trailing_lock_pct") or default_lock)
         action = "BUY"
         strategy_label = "CNC Delivery Swing Ensemble + PyTorch Conformal Blend"
-        stop_loss = round(ltp * 0.925, 2) if ltp > 0 else 0.0
+        stop_loss = round(ltp * (1.0 - eff_stop_pct / 100.0), 2) if ltp > 0 else 0.0
         target_gain_pct = max(2.0, float(pred_15d_gross or 2.0))
         target_price = round(ltp * (1.0 + target_gain_pct / 100.0), 2) if ltp > 0 else 0.0
-        budget = float(swing_rec["suggested_budget_inr"]) if swing_rec else round(capital * (50.0 / 5.0 / 3.0) / 100.0, 2)
-        qty = max(1, int(budget / ltp)) if (ltp > 0 and ltp <= capital * 0.15) else (int(budget / ltp) if ltp > 0 else 0)
-        holding_horizon = "CNC Swing horizon (trailing lock +2.2% activated at +5.5%, stop -7.5%)"
+        budget = float(swing_rec["suggested_budget_inr"]) if swing_rec else round(capital * (90.0 / 15.0) / 100.0, 2)
+        qty = max(1, int(budget / ltp)) if (ltp > 0 and ltp <= capital * 0.20) else (int(budget / ltp) if ltp > 0 else 0)
+        holding_horizon = (
+            f"CNC Swing horizon (trailing lock +{eff_lock_pct:.1f}% activated at +{eff_arm_pct:.1f}%, "
+            f"stop -{eff_stop_pct:.1f}%)"
+        )
     else:
         action = "NO_TRADE"
         strategy_label = "Abstain / Wait for Higher Edge"
@@ -522,7 +536,7 @@ async def answer_stock_question(
             from trading.bot_engine import engine as _eng_ref
 
             opt_cached = getattr(_eng_ref, "_latest_market_regime", None) or {}
-            swing_u = max(-1.0, min(1.0, float(pred_15d_net or 0.0) / 4.0))
+            swing_u = max(-1.0, min(1.0, float(pred_15d_net or 0.0) / 1.5))
             boss_eval = {
                 "fusion": fuse_specialist_signals(
                     micro_score=0.0,
@@ -531,6 +545,7 @@ async def answer_stock_question(
                     options_score=float(opt_cached.get("options_score", 0.0) or 0.0),
                     execution_cost=0.15,
                     confidence=0.72,
+                    decision_threshold=0.25,
                 ),
                 "specialists": {
                     "options_regime": {

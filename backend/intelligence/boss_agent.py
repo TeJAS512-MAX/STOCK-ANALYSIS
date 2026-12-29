@@ -237,9 +237,9 @@ async def evaluate_symbol_boss(
 
     swing_pred = float(sym_swing.get("predicted_15d_net_pct") or 0.0)
     deep_pred = sym_deep.get("deep_pred_15d_pct")
-    swing_unit = clip_unit(swing_pred / 4.0)
+    swing_unit = clip_unit(swing_pred / 1.5)
     if deep_pred is not None:
-        deep_unit = clip_unit(float(deep_pred) / 4.0)
+        deep_unit = clip_unit(float(deep_pred) / 1.5)
         trend_score = clip_unit(0.65 * swing_unit + 0.35 * deep_unit)
     else:
         trend_score = swing_unit
@@ -279,14 +279,16 @@ async def evaluate_symbol_boss(
         # Only the matching 15-session horizon votes on the swing entry.
         negatives = sum(v[-1] < 0 for v in values.values())
         sequence = {**values, "joint_veto": negatives == 2, "negative_votes": negatives}
-        trend_score = swing_unit - max(0.0, swing_unit) * .15 * negatives
+        trend_score = swing_unit - max(0.0, swing_unit) * .60 * negatives
         exec_penalty = 0.0  # Swing prediction already subtracts delivery costs.
+        # Unvalidated context may flag risk, never create a paper BUY.
+        # Keep the original readings for forward research and hard vetoes.
     fusion = fuse_specialist_signals(
-        decision_threshold=.20 if sequence is not None else .75,
+        decision_threshold=.25,
         micro_score=0.0,
         trend_score=trend_score,
-        news_score=news_score,
-        options_score=options_score,
+        news_score=min(0., news_score) if sequence is not None else news_score,
+        options_score=min(0., options_score) if sequence is not None else options_score,
         execution_cost=exec_penalty,
         confidence=base_conf,
         trading_halted=trading_halted,

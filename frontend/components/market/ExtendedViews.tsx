@@ -826,7 +826,7 @@ export function StrategyLabView() {
             ['Sector Concentration Cap', `<= ${rules.max_per_sector ?? 3} per sector · Factor Vetoes ON`],
             ['Total Capital Cap', `${rules.total_deployed_pct ?? 75}% CNC (VIX Regime Throttled)`],
             ['Rupee Cost & Tax Model', `Min(2.5%,₹20) + ₹23.60 DP + 20% STCG`],
-            ['Daily MTM Risk Stops', `${rules.hard_stop_pct ?? -7.5}% Hard Stop · +${rules.trailing_arm_pct ?? 5.5}%->+${rules.trailing_lock_pct ?? 2.2}% Trail`],
+            ['Daily MTM Risk Stops', `-${Math.abs(Number(rules.hard_stop_pct ?? 7.5))}% Hard Stop · +${rules.trailing_arm_pct ?? 5.5}%->+${rules.trailing_lock_pct ?? 2.2}% Trail`],
             ['Validation Gates', gatesObj.length ? `${passedGates}/${gatesObj.length} (${readiness?.swing_oos_ready ? 'VALIDATED' : 'RESEARCH/GATED'})` : (readiness?.swing_oos_ready ? 'VALIDATED' : 'BLOCKED')],
           ].map(([k, v]) => (
             <div key={k} className="border border-blue-100/80 rounded-xl p-3 bg-white/75 backdrop-blur-sm shadow-sm">

@@ -122,10 +122,34 @@ def load_bot_runtime_state() -> Dict[str, Any]:
     return {"should_run": False, "market_mode": "stocks", "auto_strategy": "swing_cnc"}
 
 
+def _resolve_swing_exit_rules() -> tuple[float, float, float]:
+    """Return active (-hard_stop_pct, trail_arm_pct, trail_lock_pct) aligned with the trained production artifact."""
+    if "PYTEST_CURRENT_TEST" not in os.environ:
+        try:
+            from intelligence.swing_alpha import get_swing_status
+
+            rules = (get_swing_status() or {}).get("strategy_rules") or {}
+            hard_stop = rules.get("hard_stop_pct")
+            trail_arm = rules.get("trailing_arm_pct")
+            trail_lock = rules.get("trailing_lock_pct")
+            if hard_stop is not None and trail_arm is not None and trail_lock is not None:
+                return (-abs(float(hard_stop)), float(trail_arm), float(trail_lock))
+        except Exception:
+            pass
+    return (
+        SWING_PROTECTIVE_STOP_PCT,
+        SWING_TRAILING_ACTIVATION_PCT,
+        SWING_TRAILING_LOCK_PCT,
+    )
+
+
 def _update_swing_trailing_stop(
     position: Dict[str, Any],
     entry_price: float,
     current_price: float,
+    *,
+    arm_pct: float = SWING_TRAILING_ACTIVATION_PCT,
+    lock_pct: float = SWING_TRAILING_LOCK_PCT,
 ) -> bool:
     """Persist the peak and activate the configured lock after the configured run-up."""
     if entry_price <= 0 or current_price <= 0:
@@ -135,7 +159,7 @@ def _update_swing_trailing_stop(
         4,
     )
     trailing_active = bool(position.get("trailing_stop_active", False)) or (
-        highest_price >= entry_price * (1.0 + SWING_TRAILING_ACTIVATION_PCT / 100.0)
+        highest_price >= entry_price * (1.0 + arm_pct / 100.0)
     )
     changed = (
         position.get("highest_price") != highest_price
@@ -144,7 +168,7 @@ def _update_swing_trailing_stop(
     position["highest_price"] = highest_price
     position["trailing_stop_active"] = trailing_active
     if trailing_active:
-        stop_price = round(entry_price * (1.0 + SWING_TRAILING_LOCK_PCT / 100.0), 4)
+        stop_price = round(entry_price * (1.0 + lock_pct / 100.0), 4)
         changed = changed or position.get("trailing_stop_price") != stop_price
         position["trailing_stop_price"] = stop_price
     return changed
@@ -972,6 +996,7 @@ class AITradingEngine:
         mismatches = {s for s, qty in expected.items() if qty <= 0 or pos_by_sym.get(s, {}).get("quantity") != qty}
         ledger_changed = False
         exit_order_pending = False
+        hard_stop_pct_active, trail_arm_pct_active, trail_lock_pct_active = _resolve_swing_exit_rules()
 
         for tranche in open_tranches:
             sessions_held = _trading_sessions_elapsed(str(tranche.get("entry_date", "")), now_dt)
@@ -1002,7 +1027,16 @@ class AITradingEngine:
 
                 entry_px = float(broker_pos.get("avg_price") or tpos.get("entry_close") or ltp)
                 pnl_pct = ((ltp - entry_px) / entry_px * 100.0) if entry_px > 0 else 0.0
-                ledger_changed = _update_swing_trailing_stop(tpos, entry_px, ltp) or ledger_changed
+                ledger_changed = (
+                    _update_swing_trailing_stop(
+                        tpos,
+                        entry_px,
+                        ltp,
+                        arm_pct=trail_arm_pct_active,
+                        lock_pct=trail_lock_pct_active,
+                    )
+                    or ledger_changed
+                )
                 trailing_active = bool(tpos.get("trailing_stop_active", False))
 
                 reason = None
@@ -1010,11 +1044,11 @@ class AITradingEngine:
                     reason = f"15D_HORIZON_MATURED ({sessions_held} sessions)"
                 elif trailing_active and ltp <= float(tpos.get("trailing_stop_price", 0.0)):
                     reason = (
-                        f"SWING_TRAILING_STOP (locked +{SWING_TRAILING_LOCK_PCT:.1f}% "
-                        f"after +{SWING_TRAILING_ACTIVATION_PCT:.1f}% peak)"
+                        f"SWING_TRAILING_STOP (locked +{trail_lock_pct_active:.1f}% "
+                        f"after +{trail_arm_pct_active:.1f}% peak)"
                     )
-                elif pnl_pct <= SWING_PROTECTIVE_STOP_PCT:
-                    reason = f"SWING_STOP_LOSS ({pnl_pct:.2f}% <= {SWING_PROTECTIVE_STOP_PCT:.1f}%)"
+                elif pnl_pct <= hard_stop_pct_active:
+                    reason = f"SWING_STOP_LOSS ({pnl_pct:.2f}% <= {hard_stop_pct_active:.1f}%)"
 
                 if reason:
                     qty_to_sell = min(int(tpos.get("suggested_qty") or 0), int(abs(float(broker_pos.get("quantity", 0)))))
@@ -1353,6 +1387,14 @@ class AITradingEngine:
             remaining = max(0.0, equity * allocation_cap_pct / 100 - deployed)
             max_cap_qty = int(min(remaining, equity * settings.max_position_size_pct / 100, cash * 0.97) / exec_price)
             qty = min(int(budget // (exec_price * (1 + SLIPPAGE_FRACTION))), max_cap_qty)
+
+            if is_paper_broker:
+                ceiling = min(budget, remaining, equity * settings.max_position_size_pct / 100, cash * .97)
+                affordable = coordinator.affordable_quantity(exec_price, ceiling, qty)
+                if qty and not affordable:
+                    summary.setdefault("skipped_cost", []).append({"symbol": sym, "reason": "fee_reserve"})
+                    continue
+                qty = affordable
 
             pred_gross_pct = float(
                 rec.get("predicted_15d_gross_pct")
@@ -1785,8 +1827,10 @@ class AITradingEngine:
                     fetch_live_options_regime(),
                     timeout=5.0,
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                # Never carry a previous cycle's directional vote through an outage.
+                self._latest_market_regime = {"status": "unavailable", "options_score": 0.0}
+                self.add_log("WARN", f"Options refresh failed ({type(exc).__name__}). Previous vote cleared.")
             now_mono = asyncio.get_running_loop().time()
             if (now_mono - self._last_news_sync) > 900.0:
                 self._last_news_sync = now_mono

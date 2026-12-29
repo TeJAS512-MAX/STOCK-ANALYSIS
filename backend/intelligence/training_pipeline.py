@@ -228,6 +228,9 @@ async def run_live_training_pipeline(
                 target_ann_vol_pct=prod_cfg.target_ann_vol_pct,
                 drawdown_half_pct=prod_cfg.drawdown_half_pct,
                 drawdown_halt_pct=prod_cfg.drawdown_halt_pct,
+                hard_stop_pct=prod_cfg.hard_stop_pct,
+                trail_arm_pct=prod_cfg.trail_arm_pct,
+                trail_lock_pct=prod_cfg.trail_lock_pct,
                 auto_tune=True,
             )
             swing_summary = _summarize_swing_report(swing_report)

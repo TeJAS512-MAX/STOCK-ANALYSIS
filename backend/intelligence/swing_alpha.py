@@ -540,6 +540,15 @@ def _force_xgb_cpu_inference(estimator: Any) -> None:
 
 
 def _model_columns(family):
+    if family == "paper_analog":
+        from intelligence.swing.market_analog import INPUTS
+        return INPUTS + ["dt"]
+    if family == "paper_exit_distribution":
+        from intelligence.swing.exit_distribution import INPUTS
+        return INPUTS
+    if family in {"paper_regime_net", "paper_pooled_exit", "paper_exit_distribution"}:
+        from intelligence.swing.regime_experts import COLUMNS
+        return COLUMNS
     if family == "paper_exit_rank":
         return ["rank_" + c for c in SWING_FEATURE_COLUMNS if not c.startswith("mkt_")]
     return SWING_FEATURE_COLUMNS
@@ -575,8 +584,19 @@ def _fit_swing_model(
     model_family: str = "default",
     target_mode: str = "absolute_return",
 ) -> Pipeline:
-    if model_family in {"paper_stock_exits", "paper_trend_exits", "paper_soft_entry"}:
+    if model_family == "paper_analog":
+        from intelligence.swing.market_analog import MarketAnalog
+        return Pipeline([("regressor", MarketAnalog().fit(frame))])
+    if model_family in {"paper_stock_exits", "paper_trend_exits", "paper_soft_entry", "paper_shrunk_exits", "paper_shrunk_trend", "paper_breadth"}:
         model_family = "paper_purged_ml"
+    if model_family in {"paper_regime_net", "paper_pooled_exit", "paper_exit_distribution"}:
+        from intelligence.swing.regime_experts import RegimeExperts
+        from intelligence.swing.pooled_exit import PooledExit
+        from intelligence.swing.exit_distribution import ExitDistribution
+        estimator = {"paper_regime_net": RegimeExperts, "paper_pooled_exit": PooledExit,
+                     "paper_exit_distribution": ExitDistribution}[model_family]
+        expert = estimator(ridge_alpha).fit(frame, *_inner_dates(frame))
+        return Pipeline([("regressor", expert)])
     target = frame[target_column].clip(-SWING_TARGET_CLIP_PCT, SWING_TARGET_CLIP_PCT)
     if target_mode == "cross_sectional_excess" and target_column.endswith("_excess"):
         gross_col = target_column[: -len("_excess")]
@@ -661,6 +681,9 @@ def _tune_hyperparameters_inner_cv(
     drawdown_half_pct: float = 8.0,
     drawdown_halt_pct: float = 12.0,
     extreme_vol_pct: float = SWING_EXTREME_VOL_THRESHOLD_PCT,
+    hard_stop_pct: float = SWING_HARD_STOP_PCT,
+    trail_arm_pct: float = SWING_TRAILING_ARM_PCT,
+    trail_lock_pct: float = SWING_TRAILING_LOCK_PCT,
 ) -> tuple[float, float, int, list[float]]:
     """Select (ridge_alpha, entry_buffer_pct) strictly on inner dev folds (zero holdout peek)."""
     usable = [d for d in dev_dates if d >= dev_dates[min(len(dev_dates) - 1, min(350, len(dev_dates) // 3))]]
@@ -724,6 +747,9 @@ def _tune_hyperparameters_inner_cv(
                     drawdown_half_pct=float(drawdown_half_pct),
                     drawdown_halt_pct=float(drawdown_halt_pct),
                     extreme_vol_pct=float(extreme_vol_pct),
+                    hard_stop_pct=float(hard_stop_pct),
+                    trail_arm_pct=float(trail_arm_pct),
+                    trail_lock_pct=float(trail_lock_pct),
                     total_allocation_pct=total_allocation_pct,
                     rebalance_offset=off,
                 )
@@ -780,6 +806,9 @@ def train_and_evaluate_swing_alpha(
     target_ann_vol_pct: float | None = None,
     drawdown_half_pct: float | None = None,
     drawdown_halt_pct: float | None = None,
+    hard_stop_pct: float | None = None,
+    trail_arm_pct: float | None = None,
+    trail_lock_pct: float | None = None,
 ) -> dict[str, Any]:
     """Evaluate a PIT CNC swing strategy with quality audit, Triple-Barrier Meta-Label, LambdaRank, Baseline, CPCV, HRP, DSR & immutable 2026 holdout."""
     from backtesting.historical_constituents import (
@@ -831,6 +860,15 @@ def train_and_evaluate_swing_alpha(
     effective_dd_halt_pct = float(
         drawdown_halt_pct if drawdown_halt_pct is not None else profile_cfg.drawdown_halt_pct
     )
+    effective_hard_stop_pct = float(
+        hard_stop_pct if hard_stop_pct is not None else profile_cfg.hard_stop_pct
+    )
+    effective_trail_arm_pct = float(
+        trail_arm_pct if trail_arm_pct is not None else profile_cfg.trail_arm_pct
+    )
+    effective_trail_lock_pct = float(
+        trail_lock_pct if trail_lock_pct is not None else profile_cfg.trail_lock_pct
+    )
     fwd_col = f"fwd_{horizon}d" if horizon != 15 else "fwd_15d"
     target_column = fwd_col if target_mode == "absolute_return" else (
         f"fwd_{horizon}d_excess" if horizon != 15 else "fwd_15d_excess"
@@ -867,21 +905,39 @@ def train_and_evaluate_swing_alpha(
 
     panel = build_swing_panel(combined_data, include_targets=True, horizon_sessions=horizon, pit_filter=apply_pit)
     feature_cols = _model_columns(model_family)
-    trend_filter = model_family == "paper_trend_exits"
+    trend_filter = model_family in {"paper_trend_exits", "paper_shrunk_trend", "paper_breadth"}
     weak_stock_discount = SWING_MIN_EDGE_BUFFER_PCT if model_family == "paper_soft_entry" else None
-    adjust_exits = model_family in {"paper_stock_exits", "paper_trend_exits", "paper_soft_entry"}
+    adjust_exits = model_family in {"paper_stock_exits", "paper_trend_exits", "paper_soft_entry", "paper_shrunk_exits", "paper_shrunk_trend", "paper_breadth"}
     if adjust_exits:
-        from intelligence.swing.paper_targets import ExitAdjustment
+        from intelligence.swing.paper_targets import ExitAdjustment, ShrunkExitAdjustment
+        adjustment_cls = ShrunkExitAdjustment if model_family in {"paper_shrunk_exits", "paper_shrunk_trend", "paper_breadth"} else ExitAdjustment
+        if model_family == "paper_breadth":
+            from intelligence.swing.paper_targets import BreadthExitAdjustment
+            adjustment_cls = BreadthExitAdjustment
         if (apply_pit or auto_tune or run_cpcv or evaluate_horizons or run_model_comparison
                 or turnover_hysteresis_pct != 0 or target_mode != "cross_sectional_excess"):
             raise ValueError("Stock exit calibration requires the fixed maturity paper configuration")
         _add_paper_features(panel, training=True, horizon=horizon)
+        if model_family in {"paper_shrunk_exits", "paper_shrunk_trend", "paper_breadth"}:
+            from intelligence.swing.regime_experts import prepare
+            reference_budget = initial_capital * min(effective_max_position_pct, total_allocation_pct / effective_max_positions) / 100
+            prepare(panel, reference_budget, compute_swing_trade_cost_inr, SWING_SLIPPAGE_BPS, panel[f"exit_{horizon}d"])
     if model_family == "paper_exit_rank":
         if apply_pit or auto_tune or run_cpcv or evaluate_horizons or run_model_comparison:
             raise ValueError("Use the fixed paper research configuration for exit-aware ranks")
         _add_paper_features(panel, training=True, horizon=horizon)
         target_column = f"exit_{horizon}d" + ("_excess" if target_mode == "cross_sectional_excess" else "")
+    if model_family in {"paper_regime_net", "paper_pooled_exit", "paper_exit_distribution", "paper_analog"}:
+        from intelligence.swing.regime_experts import prepare
+        if auto_tune or run_cpcv or evaluate_horizons or run_model_comparison or target_mode != "absolute_return":
+            raise ValueError("Use fixed net-return paper configuration")
+        _add_paper_features(panel, training=True, horizon=horizon)
+        reference_budget = initial_capital * min(effective_max_position_pct, total_allocation_pct / effective_max_positions) / 100
+        prepare(panel, reference_budget, compute_swing_trade_cost_inr, SWING_SLIPPAGE_BPS, panel[f"exit_{horizon}d"])
+        target_column = "exit_net"
     required_columns = [*feature_cols, fwd_col, target_column]
+    if model_family in {"paper_shrunk_exits", "paper_shrunk_trend", "paper_breadth"}:
+        required_columns.append("exit_net")
     clean_all = panel.dropna(subset=required_columns).copy()
 
     pit_meta["filtered_non_constituent_rows"] = int(panel.attrs.get("pit_removed", 0))
@@ -961,15 +1017,32 @@ def train_and_evaluate_swing_alpha(
                 drawdown_half_pct=effective_dd_half_pct,
                 drawdown_halt_pct=effective_dd_halt_pct,
                 extreme_vol_pct=effective_max_vol_pct,
+                hard_stop_pct=effective_hard_stop_pct,
+                trail_arm_pct=effective_trail_arm_pct,
+                trail_lock_pct=effective_trail_lock_pct,
             )
             n_trials += trials
             trial_sharpes.extend(sharpes)
         else:
             alpha = float(SWING_RIDGE_ALPHA if ridge_alpha is None else ridge_alpha)
-            buffer = SWING_MIN_EDGE_BUFFER_PCT if target_mode == "absolute_return" or model_family in {"paper_purged_ml", "paper_stock_exits", "paper_trend_exits", "paper_soft_entry"} else 0.0
+            buffer = SWING_MIN_EDGE_BUFFER_PCT if target_mode == "absolute_return" or model_family in {"paper_purged_ml", "paper_stock_exits", "paper_trend_exits", "paper_soft_entry", "paper_shrunk_exits", "paper_shrunk_trend", "paper_breadth"} else 0.0
             n_trials = 1
         tr = pd.concat([base, extra], ignore_index=True) if extra is not None else base
         return tr, alpha, buffer
+
+    def paired_metrics(train, evaluation):
+        results = adjustment_cls.metrics(evaluation, horizon)
+        if model_family == "paper_shrunk_trend":
+            from intelligence.swing.exit_distribution import ExitDistribution, INPUTS
+            # Refit the prior sign model on identical dates, stocks and net labels.
+            if train[INPUTS].isna().any().any() or evaluation[INPUTS].isna().any().any():
+                raise ValueError("Missing input in matched accuracy comparison")
+            baseline = ExitDistribution(selected_alpha).fit(train, *_inner_dates(train))
+            previous = baseline.probability(evaluation)
+            actual = evaluation.exit_net.to_numpy() > 0
+            results["paired_baseline_accuracy_pct"] = float(((previous > .5) == actual).mean()*100)
+            results["paired_baseline_brier"] = float(np.mean((previous-actual)**2))
+        return results
 
     dev_folds: list[dict[str, Any]] = []
     oof_dev_frames: list[pd.DataFrame] = []
@@ -998,7 +1071,7 @@ def train_and_evaluate_swing_alpha(
         model = _fit_swing_model(tr, target_column, selected_alpha, ensemble, model_family=model_family, target_mode=target_mode)
         oos["pred_15d"] = model.predict(oos[feature_cols])
         if adjust_exits:
-            ExitAdjustment(trend_filter=trend_filter, weak_stock_discount=weak_stock_discount).fit(tr, horizon).apply(oos)
+            adjustment_cls(trend_filter=trend_filter, weak_stock_discount=weak_stock_discount).fit(tr, horizon).apply(oos)
         oof_dev_frames.append(oos)
 
         fold_res = _simulate_swing_partition_all_offsets(
@@ -1023,6 +1096,9 @@ def train_and_evaluate_swing_alpha(
             drawdown_halt_pct=effective_dd_halt_pct,
             extreme_vol_pct=effective_max_vol_pct,
             stcg_tax_rate_pct=stcg_rate_pct,
+            hard_stop_pct=effective_hard_stop_pct,
+            trail_arm_pct=effective_trail_arm_pct,
+            trail_lock_pct=effective_trail_lock_pct,
         )
         bench_ew = _simulate_swing_portfolio_chronological(
             oos,
@@ -1053,7 +1129,9 @@ def train_and_evaluate_swing_alpha(
         oos_trades.extend(fold_res.pop("_trade_pnls"))
         all_ics.append(fold_res["mean_daily_spearman_ic"])
         if adjust_exits:
-            fold_res["exit_prediction"] = ExitAdjustment.metrics(oos, horizon)
+            fold_res["exit_prediction"] = paired_metrics(tr, oos)
+        if model_family in {"paper_pooled_exit", "paper_exit_distribution", "paper_analog"}:
+            fold_res["net_accuracy"] = model.named_steps["regressor"].diagnostics(oos, selected_buffer)
         fold_res["fold"] = f"dev_fold_{idx}"
         fold_res["training_label_end"] = tr["label_end"].max().isoformat()
         fold_res["first_test_date"] = pd.Timestamp(oos_start).isoformat()
@@ -1073,7 +1151,7 @@ def train_and_evaluate_swing_alpha(
     ho_test["pred_15d"] = ho_model.predict(ho_test[feature_cols])
 
     if adjust_exits:
-        ExitAdjustment(trend_filter=trend_filter, weak_stock_discount=weak_stock_discount).fit(ho_train, horizon).apply(ho_test)
+        adjustment_cls(trend_filter=trend_filter, weak_stock_discount=weak_stock_discount).fit(ho_train, horizon).apply(ho_test)
     holdout_res = _simulate_swing_partition_all_offsets(
         ho_test,
         initial_capital=initial_capital,
@@ -1096,6 +1174,9 @@ def train_and_evaluate_swing_alpha(
         drawdown_halt_pct=effective_dd_halt_pct,
         extreme_vol_pct=effective_max_vol_pct,
         stcg_tax_rate_pct=stcg_rate_pct,
+        hard_stop_pct=effective_hard_stop_pct,
+        trail_arm_pct=effective_trail_arm_pct,
+        trail_lock_pct=effective_trail_lock_pct,
     )
     holdout_ew = _simulate_swing_portfolio_chronological(
         ho_test,
@@ -1126,7 +1207,11 @@ def train_and_evaluate_swing_alpha(
     oos_periods.extend(holdout_res.pop("_period_pnls"))
     oos_trades.extend(holdout_res.pop("_trade_pnls"))
     if adjust_exits:
-        holdout_res["exit_prediction"] = ExitAdjustment.metrics(ho_test, horizon)
+        holdout_res["exit_prediction"] = paired_metrics(ho_train, ho_test)
+        holdout_res["training_label_end"] = ho_train["label_end"].max().isoformat()
+    if model_family in {"paper_pooled_exit", "paper_exit_distribution", "paper_analog"}:
+        holdout_res["net_accuracy"] = ho_model.named_steps["regressor"].diagnostics(ho_test, selected_buffer)
+        holdout_res["training_label_end"] = ho_train["label_end"].max().isoformat()
     holdout_res["benchmark_equal_weight_profit"] = holdout_ew["net_profit"]
     holdout_res["benchmark_equal_weight_return_pct"] = holdout_ew["return_pct"]
     holdout_res["benchmark_nifty50_buy_hold_profit"] = holdout_nifty["net_profit"]
@@ -1159,6 +1244,9 @@ def train_and_evaluate_swing_alpha(
                 total_allocation_pct=total_allocation_pct,
                 rebalance_offset=0,
                 stcg_tax_rate_pct=stcg_rate_pct,
+                hard_stop_pct=effective_hard_stop_pct,
+                trail_arm_pct=effective_trail_arm_pct,
+                trail_lock_pct=effective_trail_lock_pct,
             )
             ic_s = df_sc.groupby("dt").apply(lambda g: g["pred_15d"].rank().corr(g[target_column].rank()), include_groups=False)
             return {
@@ -1310,6 +1398,9 @@ def train_and_evaluate_swing_alpha(
                     total_allocation_pct=total_allocation_pct,
                     rebalance_offset=0,
                     stcg_tax_rate_pct=stcg_rate_pct,
+                    hard_stop_pct=effective_hard_stop_pct,
+                    trail_arm_pct=effective_trail_arm_pct,
+                    trail_lock_pct=effective_trail_lock_pct,
                 ),
                 n_blocks=6,
                 n_test_blocks=2,
@@ -1320,7 +1411,7 @@ def train_and_evaluate_swing_alpha(
 
     # PSI feature distribution shift audit (dev train vs blind holdout)
     psi_feature_drift = (
-        evaluate_feature_drift(ho_train, ho_test, feature_cols)
+        evaluate_feature_drift(ho_train, ho_test, [c for c in feature_cols if c != "dt"])
         if not ho_train.empty and not ho_test.empty
         else {"drift_detected": False, "max_psi": 0.0, "mean_psi": 0.0}
     )
@@ -1350,6 +1441,9 @@ def train_and_evaluate_swing_alpha(
                 total_allocation_pct=total_allocation_pct,
                 rebalance_offset=0,
                 stcg_tax_rate_pct=stcg_rate_pct,
+                hard_stop_pct=effective_hard_stop_pct,
+                trail_arm_pct=effective_trail_arm_pct,
+                trail_lock_pct=effective_trail_lock_pct,
             )
             gross_plus_fees = float(c_sim["pretax_net_profit"]) + float(c_sim["total_charges_inr"])
             fee_drag_pct = (
@@ -1435,6 +1529,9 @@ def train_and_evaluate_swing_alpha(
                         total_allocation_pct=total_allocation_pct,
                         rebalance_offset=0,
                         stcg_tax_rate_pct=stcg_rate_pct,
+                        hard_stop_pct=effective_hard_stop_pct,
+                        trail_arm_pct=effective_trail_arm_pct,
+                        trail_lock_pct=effective_trail_lock_pct,
                     )
                     horizon_sensitivity[f"{h_days}d"] = {
                         "horizon_sessions": int(h_days),
@@ -1462,7 +1559,7 @@ def train_and_evaluate_swing_alpha(
     coefs = {
         col: round(float(val), 4)
         for col, val in sorted(
-            zip(feature_cols, ridge_model.coef_),
+            zip(feature_cols, getattr(ridge_model, "coef_", ())),
             key=lambda kv: abs(kv[1]),
             reverse=True,
         )
@@ -1492,6 +1589,15 @@ def train_and_evaluate_swing_alpha(
         if weak_stock_discount is not None:
             # Earlier trend experiments, six revised entry rules, two sign models.
             combined_trials += 5 + 6 + 2
+    if model_family in {"paper_shrunk_exits", "paper_shrunk_trend", "paper_breadth"}:
+        combined_trials = max(combined_trials, 35 if trend_filter else 34)
+        if model_family == "paper_breadth":
+            combined_trials = max(combined_trials, 37)
+    if model_family == "paper_exit_distribution":
+        # Include earlier paper research trials when assessing the new candidate.
+        combined_trials = max(combined_trials, 33)
+    if model_family == "paper_analog":
+        combined_trials = max(combined_trials, 38)
     all_trial_sharpes = list(trial_sharpes) + list(cpcv_summary.get("path_sharpes") or [])
     dsr_result = deflated_sharpe_ratio(
         oos_daily_returns,
@@ -1542,6 +1648,9 @@ def train_and_evaluate_swing_alpha(
         extreme_vol_threshold_pct=effective_max_vol_pct,
         drawdown_half_pct=effective_dd_half_pct,
         drawdown_halt_pct=effective_dd_halt_pct,
+        hard_stop_pct=effective_hard_stop_pct,
+        trail_arm_pct=effective_trail_arm_pct,
+        trail_lock_pct=effective_trail_lock_pct,
         regime_throttling=bool(regime_throttling),
         sizing_mode=effective_sizing_mode,
         fallback_mode=fallback_mode if fallback_mode in ("nifty_etf", "cash") else "cash",
@@ -1550,7 +1659,7 @@ def train_and_evaluate_swing_alpha(
     )
     report = {
         "schema_version": SWING_SCHEMA_VERSION,
-            "architecture": f"{model_family}_{horizon}d" if adjust_exits else (
+            "architecture": f"{model_family}_{horizon}d" if adjust_exits or model_family in {"paper_regime_net", "paper_pooled_exit", "paper_exit_distribution", "paper_analog"} else (
                 f"long_only_{horizon}d_cnc_stock_only_ml_staggered_{effective_rebalance_step}d"
                 if model_family in {"cross_sectional_blend", "stock_only_ml", "paper_purged_ml"}
                 else (
@@ -1592,6 +1701,9 @@ def train_and_evaluate_swing_alpha(
             "target_ann_vol_pct": effective_target_ann_vol_pct,
             "drawdown_half_pct": effective_dd_half_pct,
             "drawdown_halt_pct": effective_dd_halt_pct,
+            "hard_stop_pct": effective_hard_stop_pct,
+            "trail_arm_pct": effective_trail_arm_pct,
+            "trail_lock_pct": effective_trail_lock_pct,
             "max_vol_pct": effective_max_vol_pct,
             "total_allocation_pct": float(total_allocation_pct),
             "initial_capital_inr": float(initial_capital),
@@ -1611,9 +1723,9 @@ def train_and_evaluate_swing_alpha(
             "max_per_sector": effective_max_per_sector,
             "max_position_pct": effective_max_position_pct,
             "total_deployed_pct": float(total_allocation_pct),
-            "hard_stop_pct": SWING_HARD_STOP_PCT,
-            "trailing_arm_pct": SWING_TRAILING_ARM_PCT,
-            "trailing_lock_pct": SWING_TRAILING_LOCK_PCT,
+            "hard_stop_pct": effective_hard_stop_pct,
+            "trailing_arm_pct": effective_trail_arm_pct,
+            "trailing_lock_pct": effective_trail_lock_pct,
             "entry_min_gap_pct": SWING_ENTRY_MIN_GAP_PCT,
             "entry_max_gap_pct": SWING_ENTRY_MAX_GAP_PCT,
             "execution_fill": "next_session_open_plus_5bps",
@@ -1660,6 +1772,9 @@ def train_and_evaluate_swing_alpha(
         "top_ridge_coefficients": coefs,
     }
 
+    if model_family in {"paper_regime_net", "paper_pooled_exit", "paper_exit_distribution", "paper_analog"}:
+        report["expert_validation"] = final_regressor.audit
+        report["model_configuration"]["reference_budget"] = reference_budget
     log_experiment_run("swing_alpha_eval", exp_cfg, report["summary"], tags={"holdout_policy": holdout_policy})
 
     if save_artifacts:
@@ -1669,7 +1784,7 @@ def train_and_evaluate_swing_alpha(
         joblib.dump(
             {
                 "model": final_model,
-                "exit_adjustment": ExitAdjustment(trend_filter=trend_filter, weak_stock_discount=weak_stock_discount).fit(full_train, horizon) if adjust_exits else None,
+                "exit_adjustment": adjustment_cls(trend_filter=trend_filter, weak_stock_discount=weak_stock_discount).fit(full_train, horizon) if adjust_exits else None,
                 "prediction_policy": "validated_base_only",
                 "run_id": report["run_id"],
                 "pit_filter": apply_pit,
@@ -1927,8 +2042,12 @@ def score_latest_swing_universe(
                 historical_data = {s: bars for s, bars in historical_data.items()
                                    if s.upper() in eligible_set or s.upper() == "NIFTY50"}
             panel = build_swing_panel(historical_data, include_targets=False, horizon_sessions=horizon_s, pit_filter=pit)
-            if model_cfg.get("model_family") in {"paper_exit_rank", "paper_stock_exits", "paper_trend_exits", "paper_soft_entry"}:
+            if model_cfg.get("model_family") in {"paper_exit_rank", "paper_stock_exits", "paper_trend_exits", "paper_soft_entry", "paper_shrunk_exits", "paper_shrunk_trend", "paper_breadth"}:
                 _add_paper_features(panel)
+            if model_cfg.get("model_family") in {"paper_regime_net", "paper_pooled_exit", "paper_exit_distribution", "paper_analog"}:
+                from intelligence.swing.regime_experts import prepare
+                _add_paper_features(panel)
+                prepare(panel, model_cfg["reference_budget"], compute_swing_trade_cost_inr, SWING_SLIPPAGE_BPS)
             latest_rows = (
                 panel.dropna(subset=feat_cols)
                 .sort_values("dt")
@@ -1948,7 +2067,12 @@ def score_latest_swing_universe(
                 return {"status": "universe_mismatch", "recommendations": [], "all_ranked": []}
 
             latest_rows["pred_15d"] = model.predict(latest_rows[feat_cols])
-            if model_cfg.get("model_family") in {"paper_stock_exits", "paper_trend_exits", "paper_soft_entry"}:
+            if model_cfg.get("model_family") == "paper_analog":
+                scores, _ = model.named_steps["regressor"].estimate(latest_rows)
+                latest_rows["positive_exit_probability"] = scores[:, 1].clip(0, 1)
+            if model_cfg.get("model_family") == "paper_exit_distribution":
+                latest_rows["positive_exit_probability"] = model.named_steps["regressor"].probability(latest_rows)
+            if model_cfg.get("model_family") in {"paper_stock_exits", "paper_trend_exits", "paper_soft_entry", "paper_shrunk_exits", "paper_shrunk_trend", "paper_breadth"}:
                 bundle["exit_adjustment"].apply(latest_rows)
             if not np.isfinite(latest_rows["pred_15d"]).all():
                 return {"status": "invalid_predictions", "recommendations": [], "all_ranked": []}
@@ -2033,7 +2157,12 @@ def score_latest_swing_universe(
         eff_hyst_pct = float(model_cfg.get("turnover_hysteresis_pct", SWING_TURNOVER_HYSTERESIS_PCT))
         eff_vol_gate = float(model_cfg.get("max_vol_pct") or SWING_EXTREME_VOL_THRESHOLD_PCT)
         eff_profile = str(model_cfg.get("config_profile") or "default")
-        eff_target_vol = float(model_cfg.get("target_ann_vol_pct") or DEFAULT_SWING_CFG.target_ann_vol_pct)
+        from core.experiment_config import get_swing_experiment_config
+        live_profile_cfg = get_swing_experiment_config(eff_profile)
+        eff_target_vol = float(model_cfg.get("target_ann_vol_pct") or live_profile_cfg.target_ann_vol_pct)
+        eff_hard_stop_pct = abs(float(model_cfg.get("hard_stop_pct") or live_profile_cfg.hard_stop_pct))
+        eff_trail_arm_pct = float(model_cfg.get("trail_arm_pct") or live_profile_cfg.trail_arm_pct)
+        eff_trail_lock_pct = float(model_cfg.get("trail_lock_pct") or live_profile_cfg.trail_lock_pct)
         if eff_profile == "production" and abs(float(total_allocation_pct) - SWING_TOTAL_ALLOCATION_PCT) < 1e-6:
             total_allocation_pct = float(model_cfg.get("total_allocation_pct") or total_allocation_pct)
 
@@ -2134,9 +2263,22 @@ def score_latest_swing_universe(
                 "core_eligible": is_core,
                 "observation_only": bool(row["observation_only"]),
                 "direction": "LONG" if actionable else "NO_TRADE",
+                "entry_blocks": [reason for blocked, reason in (
+                    (not is_core, "Outside eligible universe"),
+                    (qty <= 0, "Budget below one share"),
+                    (not clears_rupee_cost, "Forecast below cost plus entry buffer"),
+                    (not is_liquid, "Liquidity below minimum"),
+                    (risk_veto, "; ".join(risk_reasons) or "Entry risk veto"),
+                    (sym_u in held_upper, "Already held"),
+                ) if blocked],
                 "product": "D",
                 "horizon_sessions": horizon_s,
                 "last_close": close_px,
+                "stop_loss_inr": round(close_px * (1.0 - eff_hard_stop_pct / 100.0), 2) if close_px > 0 else 0.0,
+                "target_price_inr": round(close_px * (1.0 + max(0.0, pred_pct) / 100.0), 2) if close_px > 0 else 0.0,
+                "hard_stop_pct": eff_hard_stop_pct,
+                "trail_arm_pct": eff_trail_arm_pct,
+                "trail_lock_pct": eff_trail_lock_pct,
                 "predicted_15d_gross_pct": pred_pct,
                 "trend_entry_allowed": bool(row.get("trend_entry_allowed", True)),
                 "weak_stock_discount_pct": row.get("weak_stock_discount_pct"),
@@ -2228,6 +2370,11 @@ def score_latest_swing_universe(
             "paper_research_only": True,
             "paper_model": paper_scan and model_path != SWING_MODEL_PATH,
             "config_profile": eff_profile,
+            "strategy_rules": {
+                "hard_stop_pct": eff_hard_stop_pct,
+                "trailing_arm_pct": eff_trail_arm_pct,
+                "trailing_lock_pct": eff_trail_lock_pct,
+            },
             "entry_buffer_pct": edge_buf,
             "nifty_above_sma200": bool(float(latest_rows["mkt_above_sma200"].iloc[0]) >= 0.5),
             "nifty_above_sma50": bool(float(latest_rows["mkt_above_sma50"].iloc[0]) >= 0.5),
